@@ -647,6 +647,29 @@ export class HarnessService extends TypertRemoteService {
     })));
   }
 
+  /** Listed Sessions' last own task ends (null: none yet); a Session that cannot be read is left out. */
+  async completions(raw: unknown): Promise<Record<string, number | null>> {
+    const { sessionIds } = harnessesRequest.parse(raw);
+    const query = this.ctx.get('sessionQuery'), found: Record<string, number | null> = {};
+    if (!query) return found;
+    let next = 0;
+    // A few cold log reads at a time bound the computer's work.
+    const read = async (): Promise<void> => {
+      while (next < sessionIds.length) {
+        const id = sessionIds[next++]!;
+        try {
+          const observation = await query.observeSession(SessionId(id));
+          try {
+            const at = observation.projections?.values.harnessTaskCompletedAt;
+            if (at !== undefined) found[id] = at;
+          } finally { observation[Symbol.dispose](); }
+        } catch { /* missing or corrupt: no completion to show */ }
+      }
+    };
+    await Promise.all(Array.from({ length: 4 }, read));
+    return found;
+  }
+
   async state(raw: unknown) {
     const { sessionId } = address.parse(raw);
     const agent = await this.agent(sessionId); // Same authorization/ownership rules as native Session commands.

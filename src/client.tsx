@@ -57,6 +57,7 @@ type Api = {
   directories(request: {sessionId: string; path?: string}): Promise<RemoteResult<Directories>>;
   usage(request: {sessionId: string}): Promise<RemoteResult<Usage>>;
   harnesses(request: {sessionIds: string[]}): Promise<RemoteResult<Record<string, {harness: State['harness']; delegated: boolean; running: boolean; cwd?: string}>>>;
+  completions(request: {sessionIds: string[]}): Promise<RemoteResult<Record<string, number | null>>>;
   quota(request: {sessionId: string}): Promise<RemoteResult<Quota>>;
   viewing(request: {sessionId: string}): Promise<RemoteResult<null>>;
   subagents(request: {sessionId: string}): Promise<RemoteResult<Subagents>>;
@@ -2451,11 +2452,7 @@ export async function apply(ctx: Context): Promise<void> {
     };
     scope.effect(() => scope.slots.inject('shell.overlay', () => scope.slots.register({ name: 'shell.overlay', id: 'harness-agents', locale: 'harness',
       inject: (): AgentBoardInjected => ({
-        refreshCompletion: async sessionId => {
-          const sessions = ctx.get('sessions');
-          if (!sessions) throw new Error('sessions is not mounted');
-          await sessions.refreshProjections(sessionId);
-        },
+        loadCompletions: sessionIds => value(scope.remote.harness.completions({ sessionIds })),
         openSession: sessionId => { (ctx.get('uiWorkspace') as UiWorkspace | undefined)?.openSession(sessionId); },
         pinSession: sessionId => workspace().pinSession(sessionId),
         unpinSession: sessionId => workspace().unpinSession(sessionId),

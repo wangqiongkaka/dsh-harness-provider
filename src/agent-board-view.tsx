@@ -224,7 +224,8 @@ export function revealInSidebar(sessionId: string, items: readonly { workspaceId
 /** Host commands passed through the slot injection face. */
 export interface AgentBoardInjected {
   openSession: (sessionId: SessionId) => void
-  refreshCompletion: (sessionId: SessionId) => Promise<void>
+  /** Last own task end of each cold Session, in one call; a Session left out has none to show. */
+  loadCompletions: (sessionIds: SessionId[]) => Promise<Readonly<Record<string, number | null>>>
   /** Each Session's harness (dsh, codex, claude-code…) and liveness; empty where harness-provider is absent. */
   harnesses: (sessionIds: SessionId[]) => Promise<Readonly<Record<string, HarnessMark>>>
   pinSession: (sessionId: SessionId) => Promise<void>
@@ -563,7 +564,6 @@ export function AgentBoard(props: AgentBoardProps): React.JSX.Element | null {
   }, [mainSession])
   const statuses = useSessionStatus(value => value)
   const rows = useMemo(() => agentRows(list, statuses), [list, statuses])
-  const completed = useMemo(() => completedRows(list, statuses), [list, statuses])
   const candidates = useMemo(() => host === null ? []
     : list.ids.filter(id => list.byId[id]?.blank === false && list.byId[id]?.origin !== 'subagent'), [host, list])
   const marks = useMarks(candidates, props.harnesses)
@@ -572,24 +572,34 @@ export function AgentBoard(props: AgentBoardProps): React.JSX.Element | null {
   const [completionLoading, setCompletionLoading] = useState(false)
   const [completionError, setCompletionError] = useState(false)
   const [completionAttempt, retryCompletions] = useState(0)
+  // Task ends read for cold Sessions; the list's own value, once it has one, is newer.
+  const [loaded, setLoaded] = useState<Readonly<Record<string, number | null>>>({})
+  const completed = useMemo(() => completedRows({ ids: list.ids, byId: Object.fromEntries(list.ids.map(id => {
+    const row = list.byId[id]
+    const at = row.projectionValues?.harnessTaskCompletedAt
+    return [id, at !== undefined || loaded[id] === undefined ? row
+      : { ...row, projectionValues: { ...row.projectionValues, harnessTaskCompletedAt: loaded[id] } }]
+  })) as typeof list.byId }, statuses), [list, statuses, loaded])
   const completionIds = JSON.stringify(candidates)
-  const refreshCompletion = props.refreshCompletion
+  const loadCompletions = props.loadCompletions
   useEffect(() => {
     if (list.phase !== 'ready' || workspaces.phase !== 'ready') return
     let active = true
-    const missing = candidates.filter(id => list.byId[id].projectionValues?.harnessTaskCompletedAt === undefined)
+    const missing = candidates.filter(id => list.byId[id].projectionValues?.harnessTaskCompletedAt === undefined && loaded[id] === undefined)
     setCompletionError(false)
     setCompletionLoading(missing.length > 0)
-    void (async () => {
-      // Cold projection reads do not load agents; read sequentially to bound startup work.
-      for (const id of missing) {
-        if (!active) return
-        await refreshCompletion(id)
-      }
-    })().catch(() => { if (active) setCompletionError(true) })
+    if (missing.length === 0) return
+    // The computer reads every cold Session at once: a slow link cannot afford a round trip per Session.
+    const batches = []
+    for (let start = 0; start < missing.length; start += MARK_BATCH) batches.push(loadCompletions(missing.slice(start, start + MARK_BATCH)))
+    Promise.all(batches).then((batches) => {
+      const found: Readonly<Record<string, number | null>> = Object.assign({}, ...batches)
+      // Kept even if the list changed meanwhile: a slow link should not pay twice for the same answers.
+      setLoaded(previous => ({ ...previous, ...Object.fromEntries(missing.map(id => [id, found[id] ?? null])) }))
+    }, () => { if (active) setCompletionError(true) })
       .finally(() => { if (active) setCompletionLoading(false) })
     return () => { active = false }
-  }, [completionIds, completionAttempt, refreshCompletion, list.phase, workspaces.phase])
+  }, [completionIds, completionAttempt, loadCompletions, list.phase, workspaces.phase])
 
   const [dialog, setDialog] = useState<ActionDialog | null>(null)
   const [toast, setToast] = useState<{ text: string; seq: number } | null>(null)
@@ -646,7 +656,7 @@ export function AgentBoard(props: AgentBoardProps): React.JSX.Element | null {
           ))}
         </div>
         <div className="hp-agents-list" role="region" aria-label={t(`agents.${filter}`)}>
-          {filter === 'done' && completionLoading && <p role="status">{t('agents.completionsLoading')}</p>}
+          {filter === 'done' && completionLoading && shown.length === 0 && <p role="status">{t('agents.completionsLoading')}</p>}
           {filter === 'done' && completionError && <div role="alert">{t('agents.completionsError')}
             <button type="button" onClick={() => { retryCompletions(value => value + 1) }}>{t('agents.completionsRetry')}</button>
           </div>}

@@ -94,8 +94,8 @@ const statuses = new Map([
 const workspaces = { phase: 'ready', archivedSessionIds: [], pinnedSessionIds: [], items: [] };
 const opened = [], asked = [], calls = [], fail = {};
 const refreshed = [];
-let completionLoader = async id => { refreshed.push(id); };
-const refreshCompletion = id => completionLoader(id);
+let completionLoader = async ids => { refreshed.push(...ids); return {}; };
+const loadCompletions = ids => completionLoader(ids);
 const mount = document.createElement('div');
 document.body.append(mount);
 let root = createRoot(mount);
@@ -116,7 +116,7 @@ function render(sessions = list, marks = {}, snapshot = statuses, workspaceSnaps
       useSessionStatus: select => select(snapshot),
       useWorkspaces: select => select(workspaceSnapshot),
       openSession: id => { opened.push(id); },
-      refreshCompletion,
+      loadCompletions,
       ...Object.fromEntries(['pinSession', 'unpinSession', 'renameSession', 'forkSession', 'archiveSession'].map(name =>
         [name, async (...args) => {
           calls.push([name, ...args]);
@@ -272,10 +272,10 @@ test('cold completion reads fail visibly and can retry without inventing a times
   column();
   let failRead = true;
   const sessions = { ...list, ids: ['idle'], byId: { ...list.byId, idle: { ...list.byId.idle, projectionValues: undefined } } };
-  setCompletionLoader(async id => {
-    refreshed.push(id);
+  setCompletionLoader(async ids => {
+    refreshed.push(...ids);
     if (failRead) throw Error('offline');
-    render({ ...sessions, byId: { ...sessions.byId, idle: { ...sessions.byId.idle, projectionValues: { harnessTaskCompletedAt: 10 } } } });
+    return { idle: 10 };
   });
   render(sessions);
   click(host().querySelector('.hp-agents-tile[data-state="done"]'));
@@ -288,6 +288,39 @@ test('cold completion reads fail visibly and can retry without inventing a times
   expect(host().querySelector('[role="alert"]')).toBeNull();
   expect(host().querySelector('.hp-agents-title').textContent).toBe('空闲');
   expect(refreshed).toEqual(['idle', 'idle']);
+}));
+
+test('one read covers every cold Session, quiet once completed rows are shown', () => inPage(async () => {
+  column();
+  const ids = ['a', 'b', 'c'];
+  const cold = { ...list, ids: ['done', ...ids], byId: { ...list.byId,
+    ...Object.fromEntries(ids.map(id => [id, { ...list.byId.idle, displayTitle: id, projectionValues: undefined }])) } };
+  const releases = [];
+  setCompletionLoader(batch => new Promise(resolve => { refreshed.push(batch); releases.push(resolve); }));
+  render(cold);
+  click(host().querySelector('.hp-agents-tile[data-state="done"]'));
+  await settle();
+  // A slow link pays one round trip, not one per Session.
+  expect(refreshed).toEqual([['a', 'b', 'c']]);
+  // '完成了' is already listed, so no loading line sits above it.
+  expect(host().querySelector('.hp-agents-title').textContent).toBe('完成了');
+  expect(host().querySelector('[role="status"]')).toBeNull();
+  // The list changes while the first answer is still on its way; that answer still counts.
+  render({ ...cold, ids: [...ids, 'done'] });
+  await settle();
+  releases[0]({ b: 5, c: null });
+  await settle();
+  expect([...host().querySelectorAll('.hp-agents-title')].map(row => row.textContent)).toEqual(['b', '完成了']);
+  // Answered Sessions, completed or not, are not asked again when the list changes.
+  render(cold);
+  await settle();
+  expect(refreshed).toHaveLength(2);
+  // With nothing to show yet, the loading line still explains the empty list.
+  setCompletionLoader(batch => new Promise(() => { refreshed.push(batch); }));
+  render({ ...cold, ids: ['z'], byId: { ...cold.byId, z: { ...cold.byId.a, displayTitle: 'z' } } });
+  await settle();
+  expect(refreshed[2]).toEqual(['z']);
+  expect(host().querySelector('[role="status"]').textContent).toBe('agents.completionsLoading');
 }));
 
 test('the agent card defaults to running details below four tiles, right after New Session', () => inPage(() => {

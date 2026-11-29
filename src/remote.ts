@@ -64,6 +64,8 @@ export const quotaSchema = z.discriminatedUnion('kind', [
 ]).nullable();
 /** Sidebar marks: the Harness of each listed session and whether it was delegated, read from bindings only (no agent load, no remembered-Harness binding). */
 export const harnessesRequest = z.object({ sessionIds: z.array(z.string().min(1)).max(1000) }).strict();
+/** Agent card: each Session's last own task end (null: none yet), read on the computer so a slow link pays one round trip. */
+export const completionsSchema = z.record(z.string(), z.number().finite().nonnegative().nullable());
 export const harnessesSchema = z.record(z.string(), z.object({ harness: selection, delegated: z.boolean(), running: z.boolean(), cwd: z.string().optional() }));
 const delegationAttachmentSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('image'), mediaType: z.enum(['image/png', 'image/jpeg', 'image/webp', 'image/gif']), data: z.string().min(1), name: z.string().min(1).max(255).optional() }).strict(),
@@ -135,7 +137,7 @@ export const descriptors: InvocationDescriptor[] = [
   ['state', address, stateSchema], ['select', selectRequest, stateSchema], ['availableHarnesses', z.object({}).strict(), z.array(selection)],
   ['models', modelsRequest, modelsSchema], ['selectModel', modelRequest, stateSchema],
   ['selectThinking', thinkingRequest, stateSchema], ['selectPermission', permissionRequest, stateSchema], ['selectConfig', configRequest, stateSchema], ['linkProjects', linkRequest, stateSchema], ['directories', directoriesRequest, directoriesSchema],
-  ['usage', address, usageSchema], ['harnesses', harnessesRequest, harnessesSchema], ['quota', address, quotaSchema],
+  ['usage', address, usageSchema], ['harnesses', harnessesRequest, harnessesSchema], ['completions', harnessesRequest, completionsSchema], ['quota', address, quotaSchema],
   ['delegateFromUser', delegateFromUserRequest, delegationAcceptedSchema],
   ['startDiscussionFromUser', startDiscussionFromUserRequest, discussionAcceptedSchema], ['workspaces', address, workspacesSchema],
   ['subagents', address, subagentsSchema], ['plugins', address, pluginsSchema], ['viewing', address, z.null()],

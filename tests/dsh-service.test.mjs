@@ -159,9 +159,15 @@ test('thinking selection validates against the catalog, persists, and quota read
   ];
   ctx.provide('subagents',{listDescendants:async id=>id==='started'?[{kind:'child',id:'child',parentId:'started',depth:1,mode:'one-shot',label:'explorer'},{kind:'diagnostic',id:'bad',reason:'corrupt'},{kind:'child',id:'grandchild',parentId:'child',depth:2,mode:'one-shot'}]:[]});
   // A child log times the subagent; a log that could not be read falls back to when its session was created.
-  ctx.provide('sessionQuery',{observeSession:async id=>({events:id==='child'?childEvents:[],inheritedEventCount:id==='child'?1:0,header:{createdAt:Date.parse('2026-01-02T03:00:00.000Z')},[Symbol.dispose](){}})});
+  const completions={child:{asOfSeq:5,values:{harnessTaskCompletedAt:42}},bound:{asOfSeq:0,values:{harnessTaskCompletedAt:null}}};
+  ctx.provide('sessionQuery',{observeSession:async id=>{
+   if(id==='gone')throw new Error('not found');
+   return {events:id==='child'?childEvents:[],inheritedEventCount:id==='child'?1:0,header:{createdAt:Date.parse('2026-01-02T03:00:00.000Z')},projections:completions[id],[Symbol.dispose](){}};
+  }});
   await ctx.plugin({inject,apply(scope){new HarnessService(scope,root,{codex:adapter,'claude-code':adapter});}});
   const h=ctx.harness;
+  // The Agent card's cold task ends, in one call: an unreadable Session or one without the projection is left out.
+  assert.deepEqual(await h.completions({sessionIds:['child','bound','gone','started']}),{child:42,bound:null});
   // DSH's own subagents: the descendant tree read from child logs, without loading the parent-owned child Agents.
   assert.deepEqual(await h.subagents({sessionId:'started'}),[
    {id:'child',parentId:null,name:'explorer',task:'Map the repo\nthoroughly',status:'completed',
