@@ -11,6 +11,7 @@ import type {} from '@deepseek-ai/dsh-attachment';
 import type { Context } from '@deepseek-ai/cordis';
 import type { SessionEventMap } from '@deepseek-ai/dsh-session';
 import type { HostItem, HostItemSnapshot, HostItemUpdate } from './contracts.js';
+import { rewriteLocalFileLinks } from './file-links.js';
 
 declare module '@deepseek-ai/dsh-llm' {
   interface MessageSourceMap {
@@ -102,7 +103,7 @@ export class DshOutput {
     const entry = this.active.get(item.itemId)!;
     if (entry.item.type !== item.type) throw new Error('Harness item changed type');
     if (item.type === 'agentMessage' || item.type === 'reasoning') {
-      const block: ContentBlock = { type: item.type === 'reasoning' ? 'reasoning' : 'text', text: item.text };
+      const block: ContentBlock = { type: item.type === 'reasoning' ? 'reasoning' : 'text', text: rewriteLocalFileLinks(item.text) };
       this.push(item.itemId, { type: 'block-end', index: 0, block });
       this.push(item.itemId, { type: 'finish', reason: interrupted ? { kind: 'aborted', failure: { code: 'UNKNOWN', message: 'Harness item interrupted' } } : { kind: 'stop' } });
       this.flush();

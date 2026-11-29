@@ -23,6 +23,7 @@ import type { ChatNodeViewProps } from '@deepseek-ai/dsh-client-ui-chat/client';
 import type { Settings } from './settings.js';
 import type { UiWorkspace } from '@deepseek-ai/dsh-client-ui-workspace/client';
 import { AgentBoard, agentsEn, agentsZh, type AgentBoardInjected } from './agent-board-view.js';
+import { parseLocalFileUrl, sessionFileResource } from './file-links.js';
 import { contribution, SETTINGS_ENTRY, type stateSchema, type modelsSchema, type usageSchema, type quotaSchema, type secretStatusSchema, type subagentsSchema, type pluginsSchema, type settingsViewSchema, type updateSettingsRequest, type workspacesSchema, type directoriesSchema } from './remote.js';
 import type { z } from 'zod';
 import type { rewindPreviewSchema } from './remote.js';
@@ -2519,5 +2520,34 @@ export async function apply(ctx: Context): Promise<void> {
     scope.effect(() => { const timer = setInterval(sync, 1000); return () => clearInterval(timer); }, 'harness: draft attachment sessions (poll)');
     scope.effect(() => () => { disposed = true; for (const reference of held.values()) reference.release(); held.clear(); }, 'harness: draft attachment references');
     sync();
+  });
+  // Persisted history written before server-side rewriting may still hold `file://` links; open them in the right sidebar.
+  ctx.inject(['sessions', 'sidebarRight'], scope => {
+    if (typeof document === 'undefined' || typeof document.addEventListener !== 'function'
+      || typeof scope.sidebarRight?.openResource !== 'function' || typeof scope.sessions?.list?.getSnapshot !== 'function') return;
+    const onClick = (event: MouseEvent) => {
+      if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      const target = event.target as { closest?: (selector: string) => unknown } | null;
+      if (!target || typeof target.closest !== 'function') return;
+      const anchor = target.closest('a[href]') as { tagName?: string; getAttribute?: (name: string) => string | null; closest?: (selector: string) => unknown } | null;
+      if (!anchor || anchor.tagName?.toUpperCase() !== 'A' || typeof anchor.getAttribute !== 'function'
+        || typeof anchor.closest !== 'function' || !anchor.closest('[data-chat-flow]')) return;
+      const raw = anchor.getAttribute('href');
+      if (!raw || !/^file:/i.test(raw)) return;
+      const file = parseLocalFileUrl(raw);
+      if (!file) return;
+      const { byId } = scope.sessions.list.getSnapshot();
+      const current = Object.values(byId).find(session => (session.retainedBy.mainView ?? 0) > 0);
+      if (!current) return;
+      event.preventDefault();
+      const url = sessionFileResource(current.id, current.cwd, file.path);
+      const sidebar = scope.sidebarRight as { openResource(address: string, options?: { params?: { line?: number } }): void };
+      if (file.line === undefined) sidebar.openResource(url);
+      else sidebar.openResource(url, { params: { line: file.line } });
+    };
+    scope.effect(() => {
+      document.addEventListener('click', onClick);
+      return () => { document.removeEventListener('click', onClick); };
+    }, 'harness: persisted file:// link preview');
   });
 }
