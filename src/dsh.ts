@@ -35,7 +35,7 @@ import type { SessionEvent } from '@deepseek-ai/dsh-session';
 import type { HarnessPlugin, HarnessSubagent } from './contracts.js';
 import { BUILTIN_EXTERNAL_HARNESSES, harnessModelRefSchema, harnessThinkingOptionIdSchema, harnessPermissionModeIdSchema, supportsModelConfig, type HarnessAccountSnapshot } from './contracts.js';
 import { z } from 'zod';
-import { Bindings, DISCUSSION_PERMISSION, rememberedDefaults, type Binding } from './bindings.js';
+import { Bindings, DISCUSSION_PERMISSION, rememberedDefaults, type Binding, type StashedHarness } from './bindings.js';
 import { AcpAdapter, SUBAGENT_ENTRY_LIMIT, SUBAGENT_LIMIT, SUBAGENT_OUTPUT_LIMIT } from './acp-adapter.js';
 import { antigravityProfile, claudeProfile, codexProfile } from './acp-profiles.js';
 import { ClaudeDshModels, isDshModel, dshModelRoute } from './claude-dsh-models.js';
@@ -55,6 +55,19 @@ import { confirmRewindRequest, rewindRequest } from './remote.js';
 const HARNESS_COMMANDS = new Set(['goal', 'plan', 'compact', 'clear']);
 const managedSelection = modelPick.extend({ fast: z.boolean().optional() }).strict();
 const CLEAR_COMMAND: CommandDescriptor = { name: 'clear', description: 'Clear the Harness context' };
+const SWITCH_NOTICE_SUMMARY = 'Harness 已切换';
+const REWIND_NOTICE_SUMMARIES = new Set(['对话已回滚', '消息已编辑', '文件与对话已恢复']);
+/** Events belonging to the real dialogue rather than Harness switch notices or session setting metadata. */
+const isConversationEvent = (event: SessionEvent): boolean => {
+  if (event.type === 'turn/start' || event.type === 'turn/end') return true;
+  if (event.type !== 'user/message') return false;
+  const source = event.data.source as { kind?: string; form?: string; summary?: string };
+  return source.kind === 'user' || (source.kind === 'dsh-harness-provider' && source.form === 'notice' && REWIND_NOTICE_SUMMARIES.has(source.summary ?? ''));
+};
+const conversationAnchor = (events: readonly SessionEvent[]): number => {
+  for (let i = events.length - 1; i >= 0; i--) if (isConversationEvent(events[i]!)) return events[i]!.seq;
+  return -1;
+};
 
 export const inject = ['sessionController', 'sessions', 'agents', 'typert', 'userQuestions', 'attachments', 'fileUploads'];
 export { Config };
@@ -499,6 +512,7 @@ export class HarnessService extends TypertRemoteService {
     if (ref) binding.nativeRef = ref; else delete binding.nativeRef;
     binding.turns = (binding.turns ?? []).slice(0, index ?? -1);
     delete binding.usage;
+    delete binding.stashed;
     await this.bindings.write(binding);
   }
   private async forkBefore(binding: Binding, index?: number) {
@@ -514,11 +528,12 @@ export class HarnessService extends TypertRemoteService {
     });
   }
   private async notice(agent: Awaited<ReturnType<HarnessService['agent']>>, summary: string, text: string, rewindFromSeq?: number, rewindToken?: string) {
+    if (typeof agent.session.append !== 'function') return;
     agent.session.append('user/message', createUserMessage({ source: { kind: 'dsh-harness-provider', form: 'notice', summary,
       ...(rewindToken === undefined ? {} : { rewindToken }),
       ...(rewindFromSeq === undefined ? {} : { rewindFromSeq }) },
       content: [{ type: 'text', text }] }), { surfaceOp: 'append' });
-    await this.ctx.sessions.flush(agent.session);
+    await this.ctx.sessions.flush?.(agent.session);
   }
 
   private rewindIdentity(binding: Binding): string { return JSON.stringify([binding.cwd, binding.nativeRef, binding.turns]); }
@@ -582,6 +597,7 @@ export class HarnessService extends TypertRemoteService {
         if (recovery.target) binding.nativeRef = recovery.target; else delete binding.nativeRef;
         binding.turns = (binding.turns ?? []).slice(0, recovery.keep);
         delete binding.usage;
+        delete binding.stashed;
         recovery.applied = true;
         await this.bindings.write(binding);
       }
@@ -755,11 +771,12 @@ export class HarnessService extends TypertRemoteService {
     }
     this.checks.delete(sessionId);
     const nativeDelegation = binding ? undefined : await this.bindings.readDelegated(sessionId);
-    if (binding || nativeDelegation || !this.fresh(agent)) return this.view(binding, nativeDelegation?.locked || (!binding && !this.unstarted(agent)), agent.session.snapshotEvents());
+    if (binding || nativeDelegation || !this.fresh(agent)) return this.view(binding, Boolean(nativeDelegation), agent.session.snapshotEvents());
     // Initialize only an untouched session; a manual native choice must also survive later state reads.
     return this.bindings.serial(sessionId, async () => {
       const current = await this.bindings.read(sessionId);
-      if (current || await this.bindings.isNative(sessionId) || !this.fresh(agent)) return this.view(current, !current && !this.unstarted(agent), agent.session.snapshotEvents());
+      const delegated = current ? undefined : await this.bindings.readDelegated(sessionId);
+      if (current || delegated || await this.bindings.isNative(sessionId) || !this.fresh(agent)) return this.view(current, Boolean(delegated), agent.session.snapshotEvents());
       const configured = this.settings().defaultHarness;
       const preferred = configured === 'last' ? (await this.bindings.readDefaults()).harness : configured;
       if (!preferred) return this.view();
@@ -1197,28 +1214,174 @@ export class HarnessService extends TypertRemoteService {
     });
   }
 
+  private sessionCwd(agent: Awaited<ReturnType<HarnessService['agent']>>, current?: Binding): string | undefined {
+    const dir = agent.ctx && typeof agent.ctx.get === 'function' ? workingDirectory(agent) : undefined;
+    return dir?.get?.(agent.session) ?? current?.cwd ?? agent.session.header.cwd;
+  }
+
+  /** Maps permission conservatively by security tier across external Harnesses without silent elevation. */
+  private mapPermission(fromHarness: string, fromPermission: string | undefined, toKind: BuiltinExternalHarness): string {
+    const fromKind = this.kindOf(fromHarness);
+    if (fromKind && fromPermission && fromPermission === FULL_ACCESS[fromKind]) return FULL_ACCESS[toKind];
+    if (fromPermission === 'read-only' || fromPermission === 'plan') return toKind === 'antigravity' ? 'blocked' : DISCUSSION_PERMISSION[toKind];
+    return AUTOMATIC_PERMISSION[toKind];
+  }
+
+  /** Resets an invalid external model route (e.g. from a prior Harness request header) back to DSH's default model. */
+  private async ensureNativeModelRoute(agent: Awaited<ReturnType<HarnessService['agent']>>): Promise<void> {
+    const modelApi = (agent as unknown as { model?: { current?: () => { provider: string; model: string } | undefined; select?: (selection: { provider: string; model: string; reasoningEffort?: unknown }) => void } }).model;
+    const current = modelApi?.current?.();
+    if (!current || typeof modelApi?.select !== 'function') return;
+    const providers = (this.ctx.get('llm') as { listProviders?: () => Array<{ id: string }> } | undefined)?.listProviders?.();
+    const valid = providers ? providers.some(provider => provider.id === current.provider) : !Object.hasOwn(this.adapters, current.provider);
+    if (valid) return;
+    const fallback = this.ctx.get('agentDefaultModel')?.currentSelection?.();
+    if (!fallback?.provider || !fallback?.model) return;
+    if (providers && !providers.some(provider => provider.id === fallback.provider)) return;
+    modelApi.select(fallback);
+    await this.ctx.sessions.flush?.(agent.session);
+  }
+
   async select(raw: unknown) {
     const request = selectRequest.parse(raw);
     return this.bindings.serial(request.sessionId, async () => {
       const agent = await this.agent(request.sessionId);
       const current = await this.bindings.read(request.sessionId);
       if (await this.bindings.managedOwner(request.sessionId)) throw new Error('受控会话的 Harness 由工单管理方决定');
-      if (await this.bindings.readDelegated(request.sessionId) || current?.locked || !this.unstarted(agent)) throw new Error('开始对话后不能切换 Harness，请新建会话或从消息新建分支');
-      if (request.harness !== 'dsh' && !this.adapters[request.harness]) throw new Error(this.missingAdapterMessage(request.harness));
-      if (this.kindOf(request.harness) === 'antigravity' && agent.session.inheritedEventCount) throw new Error('Antigravity 无法接收继承的宿主上下文，请新建会话');
+      const delegated = await this.bindings.readDelegated(request.sessionId);
+      if (delegated) throw new Error(delegated.delegation.discussion ? '讨论会话不能切换 Harness' : '委派会话不能切换 Harness');
+      if (agent.status === 'running' || agent.inbox.nextTurn.length || agent.inbox.nextStep.length) throw new Error('请先等待当前请求结束');
+      if (current?.pending) throw new Error('请先等待当前请求结束并处理未确认结果');
+      if (current?.fileRewind) throw new Error('请先完成文件与对话恢复，再切换 Harness');
+      const live = this.runner.live.get(request.sessionId);
+      if (live?.session.hasBackgroundTasks?.()) throw new Error('当前会话有后台任务，请等待任务结束后再切换 Harness');
+
+      const fromHarness = current?.harness ?? 'dsh';
+      if (fromHarness !== request.harness && request.harness !== 'dsh') {
+        if (!this.adapters[request.harness]) throw new Error(this.missingAdapterMessage(request.harness));
+        if (!this.isHarnessInstalled(request.harness)) throw new Error(`${this.labelOf(request.harness)} 未安装，请先安装对应 CLI`);
+      }
+      const cwd = this.sessionCwd(agent, current);
+      if (fromHarness !== request.harness && request.harness !== 'dsh' && !cwd) throw new Error('请先连接工作目录');
+
+      const events = agent.session.snapshotEvents();
+      const inherited = agent.session.inheritedEventCount ?? 0;
+      const started = !this.unstarted(agent);
+      const anchor = conversationAnchor(events);
+      const nativeSel = current ? undefined : await this.bindings.readNativeSelection(request.sessionId);
+      const existingStash = current?.stashed ?? nativeSel?.stashed;
+      const validStash = existingStash && existingStash.anchorSeq === anchor ? existingStash : undefined;
+      const clearedThroughSeq = current?.clearedThroughSeq ?? nativeSel?.clearedThroughSeq;
+      const linked = current?.linked ?? nativeSel?.linked;
+      const linkedPaths = current?.linkedPaths ?? nativeSel?.linkedPaths;
+
       const defaults = await this.bindings.readDefaults();
       await this.bindings.writeDefaults({ ...defaults, harness: request.harness });
-      // A branch keeps its forked native session while it stays on the source's Harness; on another Harness the inherited
-      // history goes along as a transcript, and native DSH reads the inherited events directly.
-      const inherited = agent.session.inheritedEventCount ?? 0;
-      let binding: Binding | undefined = current?.harness === request.harness ? current : undefined;
-      if (request.harness === 'dsh') await this.bindings.writeNativeSelection(request.sessionId);
-      else binding ??= await this.bind(agent, request.sessionId, request.harness, { ...(inherited ? { carry: { throughSeq: inherited } } : {}), ...(current?.linked ? { linked: current.linked } : {}), ...(current?.linkedPaths ? { linkedPaths: current.linkedPaths } : {}) });
+
+      let binding: Binding | undefined = fromHarness === request.harness ? current : undefined;
+      let restoredOriginal = false;
+
+      if (fromHarness === request.harness) {
+        if (request.harness === 'dsh' && !nativeSel) {
+          await this.bindings.writeNativeSelection(request.sessionId, undefined, {
+            ...(validStash ? { stashed: validStash } : {}),
+            ...(clearedThroughSeq !== undefined ? { clearedThroughSeq } : {}),
+            ...(linked?.length ? { linked } : {}),
+            ...(linkedPaths?.length ? { linkedPaths } : {}),
+          });
+        }
+      } else {
+        if (live) { await live.session.close(); this.runner.live.delete(request.sessionId); }
+        this.runner.retainedSubagents.delete(request.sessionId);
+        this.rewindPreviews.delete(request.sessionId);
+
+        if (validStash && validStash.harness === request.harness && this.adapters[validStash.harness]) {
+          const restored: Binding = {
+            version: 1,
+            sessionId: request.sessionId,
+            harness: validStash.harness,
+            cwd: cwd!,
+            locked: started,
+            ...(validStash.model ? { model: validStash.model } : {}),
+            ...(validStash.thinking ? { thinking: validStash.thinking } : {}),
+            ...(validStash.permission ? { permission: validStash.permission } : {}),
+            ...(validStash.beforePlan ? { beforePlan: validStash.beforePlan } : {}),
+            ...(validStash.configs ? { configs: validStash.configs } : {}),
+            ...(validStash.nativeRef ? { nativeRef: validStash.nativeRef } : {}),
+            ...(validStash.turns ? { turns: validStash.turns } : {}),
+            ...(validStash.usage ? { usage: validStash.usage } : {}),
+            ...(validStash.carry ? { carry: validStash.carry } : {}),
+            ...(validStash.clearedThroughSeq !== undefined ? { clearedThroughSeq: validStash.clearedThroughSeq } : {}),
+            ...(linked?.length ? { linked } : {}),
+            ...(linkedPaths?.length ? { linkedPaths } : {}),
+          };
+          await this.bindings.write(restored);
+          binding = restored;
+          restoredOriginal = true;
+        } else {
+          const nextStash: StashedHarness | undefined = current && (current.nativeRef || current.turns?.length) ? {
+            harness: current.harness,
+            anchorSeq: anchor,
+            ...(current.nativeRef ? { nativeRef: current.nativeRef } : {}),
+            ...(current.turns ? { turns: current.turns } : {}),
+            ...(current.usage ? { usage: current.usage } : {}),
+            ...(current.carry ? { carry: current.carry } : {}),
+            ...(current.clearedThroughSeq !== undefined ? { clearedThroughSeq: current.clearedThroughSeq } : {}),
+            ...(current.model ? { model: current.model } : {}),
+            ...(current.thinking ? { thinking: current.thinking } : {}),
+            ...(current.permission ? { permission: current.permission } : {}),
+            ...(current.beforePlan ? { beforePlan: current.beforePlan } : {}),
+            ...(current.configs ? { configs: current.configs } : {}),
+          } : validStash;
+
+          if (request.harness === 'dsh') {
+            await this.bindings.writeNativeSelection(request.sessionId, undefined, {
+              ...(nextStash ? { stashed: nextStash } : {}),
+              ...(clearedThroughSeq !== undefined ? { clearedThroughSeq } : {}),
+              ...(linked?.length ? { linked } : {}),
+              ...(linkedPaths?.length ? { linkedPaths } : {}),
+            });
+            await this.ensureNativeModelRoute(agent);
+          } else {
+            let carry: Binding['carry'];
+            if (!started) {
+              carry = inherited ? { throughSeq: inherited } : undefined;
+            } else {
+              const minSeq = clearedThroughSeq ?? 0;
+              const throughSeq = events.length;
+              const hasContent = events.some(event => event.seq >= minSeq && event.seq < throughSeq
+                && ((event.type === 'user/message' && event.data.source.kind === 'user') || event.type === 'assistant/message'));
+              if (hasContent) carry = { throughSeq, ...(minSeq > 0 ? { fromSeq: minSeq } : {}), reason: 'switch' };
+            }
+            const toKind = this.kindOf(request.harness);
+            const permissionHint = current?.permission && toKind ? this.mapPermission(current.harness, current.permission, toKind) : undefined;
+            binding = await this.bind(agent, request.sessionId, request.harness, {
+              locked: started,
+              ...(cwd ? { cwd } : {}),
+              ...(carry ? { carry } : {}),
+              ...(clearedThroughSeq !== undefined ? { clearedThroughSeq } : {}),
+              ...(nextStash ? { stashed: nextStash } : {}),
+              ...(linked?.length ? { linked } : {}),
+              ...(linkedPaths?.length ? { linkedPaths } : {}),
+            }, permissionHint);
+          }
+        }
+
+        if (started) {
+          const fromLabel = this.labelOf(fromHarness), toLabel = this.labelOf(request.harness);
+          const detail = restoredOriginal ? `已从 ${fromLabel} 切换回 ${toLabel}（保留原原生上下文）。`
+            : request.harness === 'dsh' ? `已从 ${fromLabel} 切换至 ${toLabel}，后续将基于当前会话记录继续对话。`
+            : binding?.carry ? `已从 ${fromLabel} 切换至 ${toLabel}，已携带此前对话记录（不含工具原始输出）；此前轮次不支持编辑或文件恢复。`
+            : `已从 ${fromLabel} 切换至 ${toLabel}，将以空白上下文开始新对话。`;
+          await this.notice(agent, SWITCH_NOTICE_SUMMARY, detail);
+        }
+      }
+
       // ponytail: DSH 0.1.6 only exposes preset-event invalidation; use a skill-specific event when available.
       // Re-announce the unchanged preset; no preset selection or durable event is written.
       const preset = this.ctx.get('sessionProjections')?.stateOf(agent.session, 'agentPreset') ?? agent.session.header.agentPreset;
       this.ctx.emit('agent-preset/selected', SessionId(request.sessionId), preset ?? '');
-      return this.view(binding);
+      return this.view(binding, false, agent.session.snapshotEvents());
     });
   }
 
@@ -1230,19 +1393,19 @@ export class HarnessService extends TypertRemoteService {
   private unstarted(agent: Awaited<ReturnType<HarnessService['agent']>>): boolean {
     const inherited = agent.session.inheritedEventCount ?? 0;
     return agent.status !== 'running' && agent.inbox.nextTurn.length === 0 && agent.inbox.nextStep.length === 0
-      && !agent.session.snapshotEvents().some(event => event.seq >= inherited && (event.type === 'turn/start' || event.type === 'user/message'));
+      && !agent.session.snapshotEvents().some(event => event.seq >= inherited && isConversationEvent(event));
   }
 
   /** Bind a fresh session to a Harness, seeding permission from the native sandbox and model / thinking from the last pick. */
-  private async bind(agent: Awaited<ReturnType<HarnessService['agent']>>, sessionId: string, harness: Binding['harness'], overrides: Partial<Pick<Binding, 'permission' | 'delegation' | 'cwd' | 'model' | 'thinking' | 'configs' | 'carry' | 'linked' | 'linkedPaths'>> = {}): Promise<Binding> {
-    const cwd = agent.session.header.cwd;
+  private async bind(agent: Awaited<ReturnType<HarnessService['agent']>>, sessionId: string, harness: Binding['harness'], overrides: Partial<Pick<Binding, 'permission' | 'delegation' | 'cwd' | 'model' | 'thinking' | 'configs' | 'carry' | 'linked' | 'linkedPaths' | 'clearedThroughSeq' | 'stashed' | 'locked'>> = {}, permissionHint?: string): Promise<Binding> {
+    const cwd = overrides.cwd ?? this.sessionCwd(agent);
     if (!cwd) throw new Error('请先连接工作目录');
     const binding: Binding = { version: 1, sessionId, harness, cwd, locked: false };
     const kind = this.kindOf(harness);
     const sandbox = this.ctx.get('sessionProjections')?.stateOf(agent.session, 'permissions')?.sandbox ?? this.ctx.get('shell')?.sandboxMode;
-    const seeded = sandbox && kind ? NATIVE_PERMISSION_MODES[kind][sandbox] : undefined;
+    const seeded = permissionHint ?? (sandbox && kind ? NATIVE_PERMISSION_MODES[kind][sandbox] : undefined);
     const remembered = rememberedDefaults(await this.bindings.readDefaults(), harness);
-    if (kind === 'antigravity') binding.permission = harnessPermissionModeIdSchema.parse(seeded ?? 'blocked');
+    if (kind === 'antigravity') binding.permission = harnessPermissionModeIdSchema.parse(seeded === 'default' ? 'default' : 'blocked');
     if (kind === 'claude-code') binding.permission = harnessPermissionModeIdSchema.parse(AUTOMATIC_PERMISSION[kind]);
     if (seeded || remembered) {
       const inspection = await this.inspection(binding);
@@ -1308,10 +1471,12 @@ export class HarnessService extends TypertRemoteService {
   private inspection(binding: Binding, live = true): Promise<Ready | { error: string }> {
     const pushed = live ? this.pushed(binding) : undefined;
     if (pushed) return Promise.resolve(pushed);
+    const adapter = this.requireAdapter(binding.harness);
+    if (typeof adapter.inspect !== 'function') return Promise.resolve({ error: 'Harness 未提供能力目录' });
     const key = `${binding.harness}\0${binding.cwd}`;
     const cached = this.catalogs.get(key);
     if (cached && cached.until > Date.now()) return cached.work;
-    const entry = { until: Infinity, work: this.requireAdapter(binding.harness).inspect({ cwd: binding.cwd }).then(result => {
+    const entry = { until: Infinity, work: adapter.inspect({ cwd: binding.cwd }).then(result => {
       entry.until = Date.now() + (result.status === 'ready' ? this.settings().catalogCacheSeconds * 1000 : 10_000);
       return result.status === 'ready' ? result : { error: result.error.message };
     }, error => { if (this.catalogs.get(key) === entry) this.catalogs.delete(key); throw error; }) };
@@ -1543,9 +1708,11 @@ export class HarnessService extends TypertRemoteService {
         if (binding.pending || agent.status === 'running' || agent.inbox.nextTurn.length || agent.inbox.nextStep.length) throw new Error('请先结束当前请求并处理未确认结果');
         const live = this.runner.live.get(sessionId);
         if (live?.session.hasBackgroundTasks?.()) throw new Error('当前会话有后台任务，请等待任务结束后再清理上下文');
+        const events = agent.session.snapshotEvents();
         if (live) { await live.session.close(); this.runner.live.delete(sessionId); }
         this.runner.retainedSubagents.delete(sessionId);
-        delete binding.nativeRef; delete binding.usage; delete binding.turns; delete binding.pendingNative; delete binding.carry;
+        delete binding.nativeRef; delete binding.usage; delete binding.turns; delete binding.pendingNative; delete binding.carry; delete binding.stashed;
+        if (events.length) binding.clearedThroughSeq = events.length; else delete binding.clearedThroughSeq;
         await this.bindings.write(binding);
       });
       return;
@@ -1736,9 +1903,10 @@ export class HarnessService extends TypertRemoteService {
     return apiKey ? { provider, baseURL, apiKey, source: provider } : null;
   }
 
-  private view(binding?: Binding, nativeLocked = false, events: readonly SessionEvent[] = []) {
+  private view(binding?: Binding, permanentLocked = false, events: readonly SessionEvent[] = []) {
     const authStatus = binding ? this.accountStatuses.get(binding.harness) : undefined;
-    return { ...(authStatus ? { authStatus } : {}), harness: binding?.harness ?? 'dsh' as const, availableHarnesses: ['dsh' as const, ...this.availableExternalHarnesses()], harnessCatalog: this.buildHarnessCatalog(), locked: binding?.locked ?? nativeLocked,
+    return { ...(authStatus ? { authStatus } : {}), harness: binding?.harness ?? 'dsh' as const, availableHarnesses: ['dsh' as const, ...this.availableExternalHarnesses()], harnessCatalog: this.buildHarnessCatalog(),
+      locked: Boolean(binding?.managedBy || binding?.delegation || permanentLocked),
       model: binding?.model?.id ?? null, thinking: binding?.thinking ?? null, permission: binding?.permission ?? null,
       configs: binding?.configs ?? {}, linked: binding ? linkedWorkspaces(this.ctx, binding).map(workspace => workspace.id as string) : [], linkedPaths: binding?.linkedPaths ?? [], recoveryRequired: !!binding?.pending, editableTurns: binding?.turns?.map(entry => entry.turn) ?? [],
       rewindRecoveryToken: binding?.fileRewind?.token ?? null,
@@ -1812,17 +1980,25 @@ export class HarnessService extends TypertRemoteService {
         if (binding.delegation?.discussion) throw new Error('讨论会话不能创建分支');
         const agent = await this.agent(request.sessionId);
         if (binding.pending || binding.fileRewind || agent.status === 'running' || agent.inbox.nextTurn.length || agent.inbox.nextStep.length) throw new Error('请先等待当前请求结束或完成恢复');
-        if (request.atSeq !== undefined && binding.carry && request.atSeq < binding.carry.throughSeq) {
-          // This prefix predates the current Harness, so it has no native turn to fork.
+        const events = agent.session.snapshotEvents();
+        if (!binding.nativeRef || (request.atSeq !== undefined && binding.carry && request.atSeq < binding.carry.throughSeq)) {
+          // Either the selected prefix predates the current Harness, or this switched/cleared session has not started a native turn yet.
+          const cut = request.atSeq !== undefined ? request.atSeq + 1 : events.length;
+          const limit = binding.carry ? (request.atSeq === undefined ? binding.carry.throughSeq : Math.min(binding.carry.throughSeq, cut)) : cut;
+          const minSeq = binding.carry?.fromSeq ?? binding.clearedThroughSeq;
+          const clearedOnly = !binding.carry && binding.clearedThroughSeq !== undefined && (request.atSeq === undefined || request.atSeq >= binding.clearedThroughSeq);
+          const fromSeq = minSeq !== undefined && minSeq > 0 && (request.atSeq === undefined || request.atSeq >= minSeq) ? minSeq : undefined;
+          const carry = !clearedOnly && limit > (fromSeq ?? 0) ? { throughSeq: limit, ...(fromSeq !== undefined ? { fromSeq } : {}) } : undefined;
           const child = await native.fork(request);
-          await this.bindings.serial(child.sessionId, async () => this.bindings.write({ ...binding, sessionId: child.sessionId,
-            locked: false, nativeRef: undefined, turns: undefined, usage: undefined, delegation: undefined,
-            carry: { throughSeq: request.atSeq! + 1 } }));
+          await this.bindings.serial(child.sessionId, async () => this.bindings.write({
+            ...binding, sessionId: child.sessionId, locked: false, nativeRef: undefined, turns: undefined, usage: undefined,
+            delegation: undefined, stashed: undefined, clearedThroughSeq: fromSeq, ...(carry ? { carry } : { carry: undefined }),
+          }));
           return child;
         }
         let throughTurn: string | undefined;
         if (request.atSeq !== undefined) {
-          const boundary = agent.session.snapshotEvents().find(event => event.type === 'turn/end' && event.seq >= request.atSeq!);
+          const boundary = events.find(event => event.type === 'turn/end' && event.seq >= request.atSeq!);
           throughTurn = boundary?.type === 'turn/end' ? binding.turns?.find(entry => entry.turn === boundary.data.turn)?.key : undefined;
           if (!throughTurn) throw new Error('所选位置没有可确认的原生轮次边界，请选择更新后的已完成轮次');
         }
@@ -1842,7 +2018,7 @@ export class HarnessService extends TypertRemoteService {
         await this.bindings.serial(child.sessionId, async () => {
           const cut = throughTurn ? (binding.turns ?? []).findIndex(entry => entry.key === throughTurn) + 1 : binding.turns?.length;
           // Unlocked: until its first message the branch may switch to another Harness.
-          await this.bindings.write({ ...binding, sessionId: child.sessionId, locked: false, nativeRef, delegation: undefined, turns: binding.turns?.slice(0, cut) });
+          await this.bindings.write({ ...binding, sessionId: child.sessionId, locked: false, nativeRef, delegation: undefined, stashed: undefined, turns: binding.turns?.slice(0, cut) });
         });
         return child;
       });

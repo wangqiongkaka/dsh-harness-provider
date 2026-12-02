@@ -50,8 +50,7 @@ test('a branch of a Harness session may switch Harness until its own first messa
     const { h } = f;
     f.agentOf('session', history.map(event => ({ ...event })));
     await h.bindings.write({ version: 1, sessionId: 'session', harness: 'codex', cwd: f.root, locked: true, nativeRef: { harnessId: 'codex', nativeSessionId: 'native', formatVersion: 1 }, turns: [{ turn: 1, key: 'first' }] });
-    assert.equal((await h.state({ sessionId: 'session' })).locked, true);
-    await assert.rejects(h.select({ sessionId: 'session', harness: 'claude-code' }), /开始对话后不能切换/);
+    assert.equal((await h.state({ sessionId: 'session' })).locked, false);
     const { sessionId: branch } = await f.ctx.sessionController.fork({ sessionId: 'session', atSeq: 1 });
     // The branch keeps its forked native session on the same Harness, and its selector is open.
     assert.equal((await h.bindings.read(branch)).nativeRef.nativeSessionId, 'forked');
@@ -67,10 +66,14 @@ test('a branch of a Harness session may switch Harness until its own first messa
     assert.equal((await h.select({ sessionId: branch, harness: 'dsh' })).harness, 'dsh');
     assert.equal(await h.bindings.read(branch), undefined);
     assert.equal((await h.state({ sessionId: branch })).locked, false);
-    // The branch's own first message fixes its Harness.
+    // Even after its own first message, an ordinary branch remains switchable in-session and carries its full history.
     f.ctx.get('agents').get(branch).session.append('user/message', { content: [{ type: 'text', text: 'own' }], source: { kind: 'user', rpcId: 'own' } });
-    assert.equal((await h.state({ sessionId: branch })).locked, true);
-    await assert.rejects(h.select({ sessionId: branch, harness: 'codex' }), /开始对话后不能切换/);
+    assert.equal((await h.state({ sessionId: branch })).locked, false);
+    assert.equal((await h.select({ sessionId: branch, harness: 'codex' })).harness, 'codex');
+    assert.deepEqual((await h.bindings.read(branch)).carry, { throughSeq: 3, reason: 'switch' });
+    // And an already started main session can switch Harness in place too.
+    assert.equal((await h.select({ sessionId: 'session', harness: 'claude-code' })).harness, 'claude-code');
+    assert.equal((await h.bindings.read('session')).carry.reason, 'switch');
   } finally { await f.close(); }
 });
 
@@ -80,7 +83,7 @@ test('a branch of a native DSH session stays native until the user picks a Harne
     const { h } = f;
     await h.bindings.writeDefaults({ harness: 'codex' });
     f.agentOf('native', history.map(event => ({ ...event })));
-    assert.equal((await h.state({ sessionId: 'native' })).locked, true, 'a started native session stays locked');
+    assert.equal((await h.state({ sessionId: 'native' })).locked, false, 'a started ordinary native session remains switchable');
     const { sessionId: branch } = await f.ctx.sessionController.fork({ sessionId: 'native', atSeq: 1 });
     // Unlike a new empty session, the branch is not moved onto the remembered Harness.
     assert.deepEqual(await h.state({ sessionId: branch }).then(state => [state.harness, state.locked]), ['dsh', false]);

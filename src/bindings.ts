@@ -15,6 +15,25 @@ const delegationSchema = z.object({ parentSessionId: z.string(), requestHash: z.
 }).strict();
 type Delegation = z.infer<typeof delegationSchema>;
 const checkpointSchema = z.object({ repo: z.string().min(1), commit: z.string().regex(/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/) }).strict();
+const usageSchema = z.object({ contextUsedTokens: z.number().optional(), contextWindowTokens: z.number().optional(), totalTokens: z.number().optional(),
+  inputTokens: z.number().optional(), cachedInputTokens: z.number().optional(), cacheWriteInputTokens: z.number().optional(), outputTokens: z.number().optional() });
+const turnEntrySchema = z.object({ turn: z.number().int(), key: z.string(), checkpoint: z.object({ before: checkpointSchema, after: checkpointSchema }).strict().optional() });
+const carrySchema = z.object({ throughSeq: z.number().int().nonnegative(), fromSeq: z.number().int().nonnegative().optional(), reason: z.enum(['branch', 'switch']).optional() }).strict();
+const stashedHarnessSchema = z.object({
+  harness: harnessChoice,
+  anchorSeq: z.number().int(),
+  nativeRef: nativeSessionRefSchema.optional(),
+  turns: z.array(turnEntrySchema).optional(),
+  usage: usageSchema.optional(),
+  carry: carrySchema.optional(),
+  clearedThroughSeq: z.number().int().nonnegative().optional(),
+  model: harnessModelRefSchema.optional(),
+  thinking: harnessThinkingOptionIdSchema.optional(),
+  permission: harnessPermissionModeIdSchema.optional(),
+  beforePlan: harnessPermissionModeIdSchema.optional(),
+  configs: z.record(z.string(), z.union([z.string(), z.boolean()])).optional(),
+}).strict().refine(value => !value.nativeRef || value.nativeRef.harnessId === value.harness, 'Stashed Harness identity mismatch');
+export type StashedHarness = z.infer<typeof stashedHarnessSchema>;
 const bindingSchema = z.object({
   version: z.literal(1), sessionId: z.string().min(1), harness: harnessChoice,
   cwd: z.string().min(1), locked: z.boolean(),
@@ -26,8 +45,7 @@ const bindingSchema = z.object({
   configs: z.record(z.string(), z.union([z.string(), z.boolean()])).optional(),
   nativeRef: nativeSessionRefSchema.optional(),
   /** Last usage the Harness reported: the context reading a cold-resumed session still shows, and the cumulative baseline for per-turn deltas. */
-  usage: z.object({ contextUsedTokens: z.number().optional(), contextWindowTokens: z.number().optional(), totalTokens: z.number().optional(),
-    inputTokens: z.number().optional(), cachedInputTokens: z.number().optional(), cacheWriteInputTokens: z.number().optional(), outputTokens: z.number().optional() }).optional(),
+  usage: usageSchema.optional(),
   pending: z.string().optional(),
   pendingNative: z.string().optional(),
   pendingCheckpoint: checkpointSchema.optional(),
@@ -35,13 +53,17 @@ const bindingSchema = z.object({
     target: nativeSessionRefSchema.nullable(), applied: z.boolean(),
     plan: z.object({ repo: z.string(), current: z.string(), merged: z.string(), paths: z.array(z.string()), conflicts: z.array(z.string()) }).strict(),
   }).strict().optional(),
-  turns: z.array(z.object({ turn: z.number().int(), key: z.string(), checkpoint: z.object({ before: checkpointSchema, after: checkpointSchema }).strict().optional() })).optional(),
+  turns: z.array(turnEntrySchema).optional(),
   delegation: delegationSchema.optional(),
   /**
-   * A branch switched to this Harness from its source's: the DSH history before `throughSeq` goes to the Harness as a
+   * A branch or in-session switch to this Harness: the DSH history in `[fromSeq, throughSeq)` goes to the Harness as a
    * transcript in its session instructions, rebuilt from the session on every open, since no native session carries it.
    */
-  carry: z.object({ throughSeq: z.number().int().nonnegative() }).strict().optional(),
+  carry: carrySchema.optional(),
+  /** Sequence boundary established by `/clear` so a later Harness switch never revives cleared history. */
+  clearedThroughSeq: z.number().int().nonnegative().optional(),
+  /** Snapshot of the previous Harness before an in-session switch, restored if the user switches back before sending. */
+  stashed: stashedHarnessSchema.optional(),
   /** Ids of other registered projects whose directories the Harness may use beside `cwd`; resolved on every open. */
   linked: z.array(z.string().min(1)).optional(),
   /** Absolute directories outside the registered projects, picked for this session alone. */
@@ -56,7 +78,12 @@ const nativeDelegationSchema = z.object({
 const nativeSelectionSchema = z.object({
   version: z.literal(1), sessionId: z.string().min(1), harness: z.literal('dsh'), locked: z.literal(false), delegation: z.never().optional(),
   managedBy: z.string().min(1).optional(),
+  stashed: stashedHarnessSchema.optional(),
+  clearedThroughSeq: z.number().int().nonnegative().optional(),
+  linked: z.array(z.string().min(1)).optional(),
+  linkedPaths: z.array(z.string().min(1)).optional(),
 }).strict();
+export type NativeSelection = z.infer<typeof nativeSelectionSchema>;
 const storedBindingSchema = z.union([bindingSchema, nativeDelegationSchema, nativeSelectionSchema]);
 type StoredBinding = z.infer<typeof storedBindingSchema>;
 export type DelegatedBinding = (Omit<Binding, 'delegation'> & { delegation: Delegation }) | z.infer<typeof nativeDelegationSchema>;
@@ -96,13 +123,23 @@ export class Bindings {
   async isNative(id: string): Promise<boolean> {
     return (await this.stored(id))?.harness === 'dsh';
   }
+  async readNativeSelection(id: string): Promise<NativeSelection | undefined> {
+    const stored = await this.stored(id);
+    return stored?.harness === 'dsh' && !stored.delegation ? stored as NativeSelection : undefined;
+  }
   /** Callers hold serial(sessionId), just as for an external Harness choice. */
   async managedOwner(id: string): Promise<string | undefined> {
     const stored = await this.stored(id);
     return stored && 'managedBy' in stored ? stored.managedBy : undefined;
   }
-  async writeNativeSelection(sessionId: string, managedBy?: string): Promise<void> {
-    await this.save(this.path(sessionId), nativeSelectionSchema.parse({ version: 1, sessionId, harness: 'dsh', locked: false, managedBy }));
+  async writeNativeSelection(sessionId: string, managedBy?: string, extra?: Pick<NativeSelection, 'stashed' | 'clearedThroughSeq' | 'linked' | 'linkedPaths'>): Promise<void> {
+    await this.save(this.path(sessionId), nativeSelectionSchema.parse({
+      version: 1, sessionId, harness: 'dsh', locked: false, managedBy,
+      ...(extra?.stashed ? { stashed: extra.stashed } : {}),
+      ...(extra?.clearedThroughSeq !== undefined ? { clearedThroughSeq: extra.clearedThroughSeq } : {}),
+      ...(extra?.linked?.length ? { linked: extra.linked } : {}),
+      ...(extra?.linkedPaths?.length ? { linkedPaths: extra.linkedPaths } : {}),
+    }));
   }
   /** Callers that can race with native delegation creation must hold serial(sessionId). */
   async write(binding: Binding): Promise<void> {

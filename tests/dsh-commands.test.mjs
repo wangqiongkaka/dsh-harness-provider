@@ -44,7 +44,7 @@ test('public command wrapper preserves native routing, deduplicates external adm
 
   await controller.prompt({...request,requestId:'valid-file-request',content:[{type:'file',receiptId:'valid-file'}]},signal);
   assert.deepEqual(agent.inbox.nextTurn.at(-1).content[0],{type:'file',attachment:file});
-  await assert.rejects(ctx.harness.select({sessionId:'bound',harness:'claude-code'}),/新建会话/);
+  await assert.rejects(ctx.harness.select({sessionId:'bound',harness:'claude-code'}),/请先等待当前请求结束/);
   assert.equal(ctx.typert.local.get('harness/state').service,'harness');
   await fiber.dispose();
   for(const name of ['prompt','fork','selectModel','updateQueue'])assert.equal(Object.hasOwn(controller,name),false);

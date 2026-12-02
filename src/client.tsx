@@ -75,7 +75,7 @@ type Api = {
 const zh = {
   workingDirectory: '工作目录', noWorkingDirectory: '未连接工作目录', collapseAllProjects: '折叠所有项目',
   harness: '选择 Harness', model: '选择 Harness 模型', native: 'DSH 原生', defaultModel: '默认模型',
-  retry: '重试', locked: '开始对话后 Harness 固定；可新建会话，或从消息新建分支后在发送前切换',
+  retry: '重试', locked: '委派、讨论或受控会话不支持切换 Harness', switchBusy: '请先等待当前请求或恢复完成后再切换 Harness',
   recovery: '上次请求结果未确认，已暂停发送以避免重复执行。', loading: '加载中',
   menuModel: '模型', menuEffort: '强度', effortDefault: '默认', emptyModels: '没有可用模型', emptyEfforts: '当前模型不支持调整强度',
   fastMode: '快速模式', collaborationMode: '协作模式', enabled: '开启', disabled: '关闭',
@@ -116,7 +116,7 @@ const zh = {
   settingsRejected: '未保存：取值无效或超出范围。',
   'settingsGroup.sessions': '会话', 'settingsGroup.delegation': '委派与讨论', 'settingsGroup.feedback': '进展反馈', 'settingsGroup.advanced': '高级',
   lastHarness: '沿用上次选择',
-  'setting.defaultHarness': '新会话默认 Harness', 'setting.defaultHarness.hint': '新会话首次打开时使用此 Harness；可在发送前手动切换，已有会话保持原选择。',
+  'setting.defaultHarness': '新会话默认 Harness', 'setting.defaultHarness.hint': '新会话首次打开时使用此 Harness；可随时手动切换，已有会话保持原选择。',
   'setting.idleCloseSeconds': '空闲回收（秒）', 'setting.idleCloseSeconds.hint': '会话不在屏幕上且空闲超过该时长后关闭原生进程，下一轮按原生会话恢复；仍有后台任务时保留。',
   'setting.delegateHarnesses': '委派默认目标', 'setting.delegateHarnesses.hint': '进入委派模式时预选的 Harness。',
   'setting.delegateReportBack': '委派默认回传', 'setting.delegateReportBack.hint': '进入委派模式时预选“完成后回传到当前会话”。',
@@ -130,7 +130,7 @@ const zh = {
   'setting.toolOutputChars': '工具输出上限（字符）', 'setting.toolOutputChars.hint': '单个工具输出超过该长度时截断显示。',
   'setting.peerReviewChars': '讨论互评摘录（字符）', 'setting.peerReviewChars.hint': '互评时每位参与者的结果交给其他参与者的最大长度。',
   'setting.discussionResultChars': '讨论结果读取（字符）', 'setting.discussionResultChars.hint': '汇总时读取每位参与者结果末尾的长度，最多 64,000。',
-  'setting.branchContextChars': '分支携带记录上限（字符）', 'setting.branchContextChars.hint': '分支切换到另一个 Harness 时，交给它的分支前对话记录保留最近的这么多字符，最多 120,000。',
+  'setting.branchContextChars': '切换或分支携带记录上限（字符）', 'setting.branchContextChars.hint': '分支或同一会话切换到另一个 Harness 时，交给它的此前对话记录保留最近的这么多字符，最多 120,000。',
   'setting.catalogCacheSeconds': '模型目录缓存（秒）', 'setting.catalogCacheSeconds.hint': '模型、推理强度和权限模式列表的缓存时长；0 表示每次重新读取。',
   'setting.quotaCacheSeconds': '额度缓存（秒）', 'setting.quotaCacheSeconds.hint': 'DSH 原生模型账户额度的缓存时长，最少 10 秒。',
   'setting.pluginCacheSeconds': '插件目录缓存（秒）', 'setting.pluginCacheSeconds.hint': '@ 菜单中 Harness 插件列表的缓存时长。',
@@ -143,7 +143,7 @@ const zh = {
 const en: Record<keyof typeof zh,string> = {
   workingDirectory: 'Working directory', noWorkingDirectory: 'No working directory connected', collapseAllProjects: 'Collapse all projects',
   harness:'Select Harness', model:'Select Harness model', native:'Native DSH', defaultModel:'Default model',
-  retry:'Retry', locked:'Harness is fixed after the first prompt. Start a new session, or branch from a message and switch before sending.',
+  retry:'Retry', locked:'Delegated, discussion, and managed sessions cannot switch Harness.', switchBusy:'Wait for the current request or recovery to finish before switching Harness.',
   recovery:'The previous request was not confirmed. Sending is paused to avoid duplicate execution.', loading:'Loading',
   menuModel:'Model', menuEffort:'Effort', effortDefault:'Default', emptyModels:'No models available', emptyEfforts:'This model has no effort levels',
   fastMode:'Fast mode', collaborationMode:'Collaboration mode', enabled:'On', disabled:'Off',
@@ -184,7 +184,7 @@ const en: Record<keyof typeof zh,string> = {
   settingsRejected:'Not saved: the value is invalid or out of range.',
   'settingsGroup.sessions':'Sessions', 'settingsGroup.delegation':'Delegation and discussion', 'settingsGroup.feedback':'Progress feedback', 'settingsGroup.advanced':'Advanced',
   lastHarness: 'Use last selection',
-  'setting.defaultHarness':'Default Harness for new sessions', 'setting.defaultHarness.hint':'Used when a new session first opens. Switch manually before sending; existing sessions keep their selection.',
+  'setting.defaultHarness':'Default Harness for new sessions', 'setting.defaultHarness.hint':'Used when a new session first opens. You can switch manually; existing sessions keep their selection.',
   'setting.idleCloseSeconds':'Idle close (seconds)', 'setting.idleCloseSeconds.hint':'An off-screen session idle this long closes its native process and resumes on the next turn; background tasks keep it open.',
   'setting.delegateHarnesses':'Default delegation targets', 'setting.delegateHarnesses.hint':'Harnesses preselected when delegation mode opens.',
   'setting.delegateReportBack':'Report back by default', 'setting.delegateReportBack.hint':'Preselects "Report back to this session when complete".',
@@ -198,7 +198,7 @@ const en: Record<keyof typeof zh,string> = {
   'setting.toolOutputChars':'Tool output limit (characters)', 'setting.toolOutputChars.hint':'Longer tool output is truncated in the transcript.',
   'setting.peerReviewChars':'Peer review excerpt (characters)', 'setting.peerReviewChars.hint':'How much of each participant\'s result the others review.',
   'setting.discussionResultChars':'Discussion result read (characters)', 'setting.discussionResultChars.hint':'How much of the end of each result the synthesis reads; at most 64,000.',
-  'setting.branchContextChars':'Branch history limit (characters)', 'setting.branchContextChars.hint':'When a branch switches Harness, the most recent part of the earlier conversation it hands over; at most 120,000.',
+  'setting.branchContextChars':'History handoff limit (characters)', 'setting.branchContextChars.hint':'When branching or switching Harness in a session, the most recent part of the earlier conversation handed over; at most 120,000.',
   'setting.catalogCacheSeconds':'Model catalog cache (seconds)', 'setting.catalogCacheSeconds.hint':'Cache for model, effort and permission lists; 0 reads them every time.',
   'setting.quotaCacheSeconds':'Quota cache (seconds)', 'setting.quotaCacheSeconds.hint':'Cache for native DSH account quota; at least 10 seconds.',
   'setting.pluginCacheSeconds':'Plugin catalog cache (seconds)', 'setting.pluginCacheSeconds.hint':'Cache for the Harness plugins in the @ menu.',
@@ -1215,11 +1215,13 @@ export function HarnessSelect({ sessionId, useSessions, read, select, quota, vie
   const current = state?.harness ?? 'dsh';
   const baseAvailable = state?.availableHarnesses ?? ALL_HARNESSES;
   const menuHarnesses = baseAvailable.includes(current) ? baseAvailable : [...baseAvailable, current];
-  // The service decides: a started session is locked, while a branch stays switchable until its own first message.
-  const disabled = !state || busy || state.locked || !!summary?.running;
+  // Ordinary sessions can switch anytime while idle; delegated, discussion, and managed sessions stay locked.
+  const waitBusy = !!summary?.running || !!state?.recoveryRequired || !!state?.rewindRecoveryToken;
+  const disabled = !state || busy || state.locked || waitBusy;
+  const disabledTitle = state?.locked ? t('locked') : waitBusy ? t('switchBusy') : undefined;
   return <div className="hp-root" aria-busy={busy || !state}>
     <div ref={root} className="hp-anchor">
-      <button type="button" className="hp-chip" aria-label={t('harness')} aria-haspopup="menu" aria-expanded={open} title={disabled && state ? t('locked') : undefined}
+      <button type="button" className="hp-chip" aria-label={t('harness')} aria-haspopup="menu" aria-expanded={open} title={disabled ? disabledTitle : undefined}
         disabled={disabled} onClick={() => setOpen(v => !v)}>
         <span className="hp-chip-label">{harnessLabel(current, t)}</span><Chevron open={open} />
       </button>
@@ -1244,7 +1246,7 @@ export function HarnessSelect({ sessionId, useSessions, read, select, quota, vie
 // ---- permission seat (external Harness only): Claude Code switches modes, Codex only reports its sandbox policy ----
 export function HarnessPermission({ sessionId, locked, useSessions, read, models, selectPermission, subscribe, t }: PermissionProps) {
   const [state,setState] = useState<State>();
-  const [catalog,setCatalog] = useState<Models>();
+  const [catalogState,setCatalog] = useState<{ harness: State['harness']; data: Models }>();
   const [error,setError] = useState<string>();
   const [busy,setBusy] = useState(false);
   const [open,setOpen] = useState(false);
@@ -1263,13 +1265,14 @@ export function HarnessPermission({ sessionId, locked, useSessions, read, models
     void read(sessionId).then(async next => {
       if (generation.current !== version) return;
       setState(next);
-      if (next.harness === 'dsh') return;
+      if (next.harness === 'dsh') { setCatalog(undefined); return; }
       const list = await models(sessionId);
-      if (generation.current === version) setCatalog(list);
+      if (generation.current === version) setCatalog({ harness: next.harness, data: list });
     }).catch(error => { if (generation.current === version) setError(error instanceof Error ? error.message : String(error)); });
     return () => { generation.current++; };
   }, [sessionId,summary?.running,reload,read,models]);
   if (!state || state.harness === 'dsh') return null;
+  const catalog = catalogState?.harness === state.harness ? catalogState.data : undefined;
   const modes = catalog?.permissionModes ?? [];
   const current = modes.find(mode => mode.id === state.permission) ?? (state.permission ? { id: state.permission, label: state.permission, dangerous: false }
     : modes.find(mode => mode.id === catalog?.defaultPermissionModeId) ?? modes[0]);
@@ -1304,7 +1307,7 @@ export function HarnessPermission({ sessionId, locked, useSessions, read, models
 // ---- model seat (external Harness only): context ring + "model · effort" chip with the host's two-level menu ----
 export function HarnessModel({ sessionId, locked, useSessions, read, models, selectModel, selectThinking, selectConfig, subscribe, t }: ModelProps) {
   const [state,setState] = useState<State>();
-  const [catalog,setCatalog] = useState<Models>();
+  const [catalogState,setCatalog] = useState<{ harness: State['harness']; data: Models }>();
   const [error,setError] = useState<string>();
   const [busy,setBusy] = useState(false);
   const [open,setOpen] = useState(false);
@@ -1323,9 +1326,9 @@ export function HarnessModel({ sessionId, locked, useSessions, read, models, sel
     void read(sessionId).then(async next => {
       if (generation.current !== version) return;
       setState(next);
-      if (next.harness === 'dsh') return;
+      if (next.harness === 'dsh') { setCatalog(undefined); return; }
       const list = await models(sessionId);
-      if (generation.current === version) setCatalog(list);
+      if (generation.current === version) setCatalog({ harness: next.harness, data: list });
     }).catch(error => { if (generation.current === version) setError(error instanceof Error ? error.message : String(error)); });
     return () => { generation.current++; };
   }, [sessionId,summary?.running,reload,read,models]);
@@ -1336,6 +1339,7 @@ export function HarnessModel({ sessionId, locked, useSessions, read, models, sel
     finally { if (generation.current === version) setBusy(false); }
   }
   if (!state || state.harness === 'dsh') return null;
+  const catalog = catalogState?.harness === state.harness ? catalogState.data : undefined;
   const modelEntry = catalog?.models.find(model => model.id === (state.model ?? catalog.defaultModel?.id));
   const shown = modelEntry ?? (state.model ? undefined : catalog?.defaultModel ?? undefined);
   const modelLabel = state.model ? shown?.label ?? state.model : catalog ? shown?.label ?? t('defaultModel') : t('loading');
@@ -1854,6 +1858,7 @@ interface EditInjected {
   edit(id: string, seq: number, text: string, requestId: string): Promise<State>;
   previewRewind(id: string, turn: number): Promise<RewindPreview>;
   confirmRewind(id: string, token: string): Promise<State>;
+  subscribe?: Injected['subscribe'];
   /** The user renderer this one shadows (the host's bubble). */
   host(): ComponentType<ChatNodeViewProps<'user'>> | undefined;
   ht: T;
@@ -1887,19 +1892,21 @@ export function wrapUserRenderers(slots: Pick<Context['slots'], 'entries' | 'sub
   };
 }
 export function EditableUserMessage(props: ChatNodeViewProps<'user'> & InjectFace<EditInjected>) {
-  const { sessionId, useSessions, node, read, edit, previewRewind, confirmRewind, host, ht } = props;
+  const { sessionId, useSessions, node, read, edit, previewRewind, confirmRewind, subscribe, host, ht } = props;
   const Host = host();
   const running = !!useSessions(s => s.byId[sessionId]?.running);
   const [state, setState] = useState<State>();
   const [draft, setDraft] = useState<string>();
   const [busy, setBusy] = useState(false), [error, setError] = useState('');
   const [preview, setPreview] = useState<RewindPreview>();
+  const [reload, setReload] = useState(0);
   const requestId = useRef('');
+  useEffect(() => subscribe?.(() => setReload(n => n + 1)), [subscribe]);
   useEffect(() => {
     let live = true;
     void read(sessionId).then(next => { if (live) setState(next); }, () => {});
     return () => { live = false; };
-  }, [sessionId, running, read]);
+  }, [sessionId, running, reload, read]);
   const content = node.data.content;
   const text = content.flatMap(part => part.type === 'text' ? [part.text] : []).join('');
   const attached = content.some(part => part.type !== 'text');
@@ -2165,6 +2172,7 @@ export async function apply(ctx: Context): Promise<void> {
     refreshAvailable(scope.remote.harness);
     let nativeSeats: Array<()=>void> = [];
     const known = new Map<string,State['harness']>();
+    const knownVersion = new Map<string, number>();
     // Harness, delegation and running state per session id for sidebar marks; visible rows are re-read on an interval and when the session list changes.
     const fetched = new Set<string>(), delegated = new Set<string>(), running = new Set<string>();
     let frame = 0, loading = false;
@@ -2189,16 +2197,28 @@ export async function apply(ctx: Context): Promise<void> {
       }
       if (!missing.length || loading) return;
       loading=true;
+      const versions = new Map(missing.map(id => [id, knownVersion.get(id) ?? 0]));
       void value(scope.remote.harness.harnesses({sessionIds:missing})).then(result => {
         for (const [id,mark] of Object.entries(result)) {
+          if ((knownVersion.get(id) ?? 0) !== versions.get(id)) continue;
           fetched.add(id); if (mark.delegated) delegated.add(id);
           if (mark.running) running.add(id); else running.delete(id);
-          if (!known.has(id) || mark.harness !== 'dsh') known.set(id,mark.harness);
+          known.set(id,mark.harness);
         }
       }, () => {}).finally(() => { loading=false; schedule(); });
     }
     const schedule = () => { if (!frame) frame=requestAnimationFrame(paint); };
     const listeners = new Set<() => void>();
+    const reads = new Map<string, Promise<State>>();
+    const hiddenStyle = document.createElement('style');
+    hiddenStyle.setAttribute('data-plugin', 'dsh-harness-provider-edits');
+    let activeSession: string | undefined;
+    const hiddenTurns = new Set<number>();
+    function paintEditedTurns(id: string, state: State) {
+      if (id !== activeSession) return;
+      for (const turn of state.supersededTurns) hiddenTurns.add(turn);
+      hiddenStyle.textContent = [...hiddenTurns].map(turn => `[data-chat-flow] > [data-chat-turn="${turn}"],[data-chat-flow] > [data-slot="conversation.chat.flow"] > [data-chat-turn="${turn}"]{display:none!important}`).join('\n');
+    }
     // The host's per-session model directory is the one shared, durable view of "which provider this session is on":
     // both the /model popup and the composer seat write it, so the quota chip follows a switch without waiting a poll.
     // Handles are cached per session so React keeps one subscription across renders; a missing service (older host)
@@ -2224,8 +2244,8 @@ export async function apply(ctx: Context): Promise<void> {
       confirmRewind:(sessionId,token)=>value(scope.remote.harness.confirmRewind({sessionId,token})),
       secretStatus:id=>value(scope.remote.harness.secretStatus({sessionId:id})),
       answerSecret:(sessionId,id,answers,cancelled)=>value(scope.remote.harness.answerSecret({sessionId,id,answers,cancelled})),
-      read:id=>value(scope.remote.harness.state({sessionId:id})),
-      select:(id,harness)=>value(scope.remote.harness.select({sessionId:id,harness})),
+      read:async id=>{ const next = await value(scope.remote.harness.state({sessionId:id})); paintEditedTurns(id, next); return next; },
+      select:async (id,harness)=>{ const next = await value(scope.remote.harness.select({sessionId:id,harness})); paintEditedTurns(id, next); return next; },
       models:id=>value(scope.remote.harness.models({sessionId:id})),
       selectModel:async(id,model)=>{ const next = await value(scope.remote.harness.selectModel({sessionId:id,model})); for (const listener of listeners) listener(); return next; },
       selectThinking:(id,thinking)=>value(scope.remote.harness.selectThinking({sessionId:id,thinking})),
@@ -2241,24 +2261,23 @@ export async function apply(ctx: Context): Promise<void> {
       quota:id=>value(scope.remote.harness.quota({sessionId:id})),
       viewing:id=>value(scope.remote.harness.viewing({sessionId:id})),
       modelProvider,
-      changed:(id,harness)=>{known.set(id,harness);harnesses.set(id,Promise.resolve(harness));syncModel();schedule();for (const listener of listeners) listener();},
+      changed:(id,harness)=>{
+        knownVersion.set(id, (knownVersion.get(id) ?? 0) + 1);
+        known.set(id,harness);
+        harnesses.set(id,Promise.resolve(harness));
+        reads.delete(id);
+        fetched.delete(id);
+        if (harness === 'dsh') { running.delete(id); setLinkPanel(id, false); }
+        syncModel();
+        schedule();
+        for (const listener of listeners) listener();
+      },
       subscribe:listener=>{listeners.add(listener);return ()=>{listeners.delete(listener);};},
     };
-    // Every user bubble reads the same state after a turn; concurrent reads share one request.
-    const reads = new Map<string, Promise<State>>();
-    const hiddenStyle = document.createElement('style');
-    hiddenStyle.setAttribute('data-plugin', 'dsh-harness-provider-edits');
-    let activeSession: string | undefined;
-    const hiddenTurns = new Set<number>();
-    function paintEditedTurns(id: string, state: State) {
-      if (id !== activeSession) return;
-      for (const turn of state.supersededTurns) hiddenTurns.add(turn);
-      hiddenStyle.textContent = [...hiddenTurns].map(turn => `[data-chat-flow] > [data-chat-turn="${turn}"],[data-chat-flow] > [data-slot="conversation.chat.flow"] > [data-chat-turn="${turn}"]{display:none!important}`).join('\n');
-    }
     const editApi: EditInjected = {
       read: id => {
         let read = reads.get(id);
-        if (!read) { reads.set(id, read = api.read(id).then(state => { paintEditedTurns(id, state); return state; })); read.finally(() => reads.delete(id)).catch(() => {}); }
+        if (!read) { reads.set(id, read = api.read(id)); read.finally(() => reads.delete(id)).catch(() => {}); }
         return read;
       },
       edit: (sessionId, seq, text, requestId) => value(scope.remote.harness.edit({ sessionId, seq, text, requestId }))
@@ -2266,6 +2285,7 @@ export async function apply(ctx: Context): Promise<void> {
       previewRewind: (sessionId, turn) => value(scope.remote.harness.previewRewind({ sessionId, turn })),
       confirmRewind: (sessionId, token) => value(scope.remote.harness.confirmRewind({ sessionId, token }))
         .then(state => { paintEditedTurns(sessionId, state); return state; }),
+      subscribe: api.subscribe,
       host: () => scope.slots.entries('conversation.chat.node').filter(entry => entry.options.key === 'user' && entry.component !== EditableUserMessage)
         .sort((a, b) => (a.options.priority ?? 0) - (b.options.priority ?? 0))[0]?.component as ComponentType<ChatNodeViewProps<'user'>> | undefined,
       ht: ctx.locale.bind('harness'),

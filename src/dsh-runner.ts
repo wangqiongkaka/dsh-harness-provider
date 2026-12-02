@@ -230,6 +230,12 @@ export class DshRunner {
     let live = this.live.get(agent.id);
     // A session the adapter closed on its own (a wedged native turn) is reopened like a reclaimed one.
     if (live?.ended) { this.live.delete(agent.id); live = undefined; }
+    if (live && live.session.harnessId && live.session.harnessId !== binding.harness) {
+      if (live.session.hasBackgroundTasks?.()) throw new Error('当前会话有后台任务，请等待任务结束后再切换 Harness');
+      await live.session.close();
+      this.live.delete(agent.id);
+      live = undefined;
+    }
     if (live && managedKey !== live.managedKey) {
       if (live.session.hasBackgroundTasks?.()) throw new Error('工单上下文已更新，请等待后台任务结束后继续');
       await live.session.close(); this.live.delete(agent.id); live = undefined;
@@ -251,7 +257,7 @@ export class DshRunner {
     if (!live) {
       // The adapter places the instructions: the agent's system prompt, or Codex's developer instructions at launch. A branch
       // switched from another Harness gets its inherited history there on every open, since its native session lacks it.
-      const carried = binding.carry ? branchTranscript(agent.session.snapshotEvents(), binding.carry.throughSeq, this.branchContextChars()) : '';
+      const carried = binding.carry ? branchTranscript(agent.session.snapshotEvents(), binding.carry.throughSeq, this.branchContextChars(), binding.carry) : '';
       // Named for the model as well: the directories alone do not say which project each one is.
       const linked = discussion ? [] : linkedDirectories(this.ctx, binding);
       const linkedNote = linked.length ? `\n\n[DSH 关联项目]\n本会话除工作目录外还关联了以下项目，可按当前权限直接访问其目录：\n${linked.map(workspace => `- ${workspace.title}：${workspace.path}`).join('\n')}\n[/DSH 关联项目]` : '';
@@ -338,6 +344,7 @@ export class DshRunner {
           catch { /* A missing checkpoint leaves this turn unavailable for file rewind. */ }
         }
         if (before) binding.pendingCheckpoint = before; else delete binding.pendingCheckpoint;
+        delete binding.stashed;
         binding.pending = turnId; await this.saveBinding(binding);
       }
       signal.throwIfAborted();
