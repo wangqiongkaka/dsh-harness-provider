@@ -22,12 +22,15 @@ import {
   type HostItemOutcome, type HostItemSnapshot, type HostQuestion, type HostQuestionInteraction, type HostTurnId, type HostTurnSnapshot,
   type HostUsage, type HarnessSubagent, type HarnessSubagentEntry, type HarnessBackgroundTask, type InteractionRespondCommand, type JsonValue, type ModelSelectCommand, type NativeSessionRef, type OpenSessionInput,
   type PermissionModeSelectCommand, type ThinkingSelectCommand, type TurnCancelCommand, type TurnOutcome, type TurnStartCommand,
+  type BuiltinExternalHarness,
 } from './contracts.js';
 
 // ── Profile ─────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 export interface AcpProfile {
   harnessId: string;
+  /** Underlying built-in adapter kind when this profile serves a custom Harness. */
+  kind?: BuiltinExternalHarness;
   /** Production profiles use v2; v1 remains available for protocol fixtures. */
   protocolVersion?: 2;
   /** Whether ACP thought chunks should be exposed as DSH reasoning rows. */
@@ -52,6 +55,7 @@ export interface AcpProfile {
   sessionMeta?(kind: 'create' | 'resume', instructions?: string, discussion?: true, modelEnvironment?: NodeJS.ProcessEnv): Record<string, unknown> | undefined;
   modelCatalog?(): Promise<HarnessModelCatalog>;
   modelEnvironment?(model?: HarnessModelRef, thinkingOptionId?: string): Promise<NodeJS.ProcessEnv>;
+  authRequest?(environment: NodeJS.ProcessEnv): Record<string, unknown> | undefined;
   close?(): Promise<void>;
   /** Ids persisted by the previous, non-ACP adapters mapped onto the agent's ids. */
   legacyPermissionModes?: Record<string, string>;
@@ -82,6 +86,7 @@ export interface AcpLimits { requestTimeoutMs: number; loadTimeoutMs: number; to
 
 const clientCapabilities = (profile: AcpProfile): acp.ClientCapabilities => ({
   session: { compaction: {}, notices: {}, configOptions: { boolean: {} } }, elicitation: { form: {}, url: {} }, plan: {},
+  ...(profile.authRequest ? { auth: { _meta: { gateway: true } } } : {}),
   // `subagent-transcript`: Claude Code forwards a tagged subagent's text and reasoning too, not only its tool calls.
   _meta: { steering: { supported: true }, 'subagent-transcript': true, terminal_output_delta: true,
     // `asyncTasks`: both agents then announce backgrounded shells, which outlive the turn and die with the process.
@@ -444,6 +449,8 @@ class AcpProcess {
         if (response.protocolVersion !== 2) throw new Error('ACP v2 协商失败');
         process_.initialized = { protocolVersion: 1, agentCapabilities: { sessionCapabilities: { ...(response.capabilities?.session?.fork ? { fork: {} } : {}) } }, ...(response._meta ? { _meta: response._meta } : {}) };
       } else process_.initialized = await request<acp.InitializeResponse>(process_, 'initialize', { protocolVersion: 1, clientCapabilities: clientCapabilities(profile), clientInfo: info });
+      const auth = profile.authRequest?.(environment);
+      if (auth) await request(process_, v2 ? 'auth/login' : 'authenticate', auth);
       return process_;
     } catch (cause) { await process_.close(); throw cause; }
   }
@@ -497,7 +504,7 @@ function pendingModels(profile: AcpProfile) {
       if (event.update.sessionUpdate === 'config_option_update' && event.update.configOptions.some(option => option.category === 'model')) pushed = event;
     },
     async apply(opened: Opened, sessionId: string) {
-      if (profile.harnessId !== 'antigravity' || opened.configOptions?.some(option => option.category === 'model')) return;
+      if ((profile.kind ?? profile.harnessId) !== 'antigravity' || opened.configOptions?.some(option => option.category === 'model')) return;
       const event = await waitFor(() => pushed?.sessionId === sessionId ? pushed : undefined, Math.min(limitsOf(profile).requestTimeoutMs, 15_000));
       if (event?.update.sessionUpdate === 'config_option_update') opened.configOptions = event.update.configOptions;
     },
@@ -951,7 +958,8 @@ class AcpSession implements HarnessSession {
 
   static async open(options: SessionOptions): Promise<AcpSession> {
     const { profile, input } = options;
-    if (profile.harnessId === 'antigravity') {
+    const kind = profile.kind ?? profile.harnessId;
+    if (kind === 'antigravity') {
       if (input.discussion) {
         if (input.permissionModeId !== 'plan') throw new Error('Antigravity 讨论会话需要计划模式');
       } else if (input.permissionModeId !== 'default') {
@@ -994,7 +1002,7 @@ class AcpSession implements HarnessSession {
           ...(process_.protocolVersion === 2 ? { replayFrom: { type: 'start' } } : {}), ...(meta ? { _meta: meta } : {}) }, limitsOf(profile).loadTimeoutMs);
       }
       await models.apply(opened, sessionId);
-      const catalogs = catalogsOf(opened, options.additionalCatalog, input.thinkingOptionId, profile.harnessId === 'antigravity');
+      const catalogs = catalogsOf(opened, options.additionalCatalog, input.thinkingOptionId, kind === 'antigravity');
       const responseCommands = record(opened).availableCommands;
       const skills = (Array.isArray(responseCommands) ? responseCommands as acp.AvailableCommand[] : await waitFor(() => commands, 3_000)) ?? [];
       session = new AcpSession(options, process_, sessionId, opened, catalogs, skillsOf(profile, skills));
@@ -1018,20 +1026,20 @@ class AcpSession implements HarnessSession {
       let requestedModel = input.model ? modelValue(input.model) : undefined;
       let requestedThinking = thinking;
       // Legacy bindings saved under `agy-acp` may hold a compound model id like `gemini-4-neon-medium`.
-      if (profile.harnessId === 'antigravity' && requestedModel && !this.#catalogs.catalog.models.some(model => modelValue(model.ref) === requestedModel)) {
+      if ((profile.kind ?? profile.harnessId) === 'antigravity' && requestedModel && !this.#catalogs.catalog.models.some(model => modelValue(model.ref) === requestedModel)) {
         const parsed = parseCompoundModel(requestedModel, requestedModel);
         if (parsed.effort && this.#catalogs.catalog.models.some(model => modelValue(model.ref) === parsed.model)) {
           requestedModel = parsed.model;
           requestedThinking ??= parsed.effort;
         }
       }
-      if (requestedModel && this.#catalogs.modelConfigId && requestedModel !== this.#catalogs.currentModel) await this.#setConfig(this.#catalogs.modelConfigId, requestedModel);
       const external = this.#additionalCatalog.models.some(model => model.ref.id === input.model?.id);
+      if (requestedModel && this.#catalogs.modelConfigId && requestedModel !== this.#catalogs.currentModel && !(input.model?.id.startsWith('dsh~') && (profile.kind ?? profile.harnessId) === 'codex')) await this.#setConfig(this.#catalogs.modelConfigId, requestedModel);
       if (!external && requestedThinking && this.#catalogs.thinkingConfigId && requestedThinking !== this.#catalogs.currentThinking && this.#catalogs.catalog.thinkingOptions.some(option => option.id === requestedThinking)) await this.#setConfig(this.#catalogs.thinkingConfigId, requestedThinking);
     }
     const mode = input.permissionModeId ? profile.legacyPermissionModes?.[input.permissionModeId] ?? input.permissionModeId : undefined;
     // agy-acp persists a new session binding on set_config_option, even before its first prompt.
-    if (profile.harnessId === 'antigravity') {
+    if ((profile.kind ?? profile.harnessId) === 'antigravity') {
       await this.#setConfig('mode', input.discussion ? 'plan' : 'default');
       if (input.discussion && this.#catalogs.configOptions.get('sandbox')?.currentValue === false) {
         await this.#setConfig('sandbox', true);
@@ -1039,7 +1047,7 @@ class AcpSession implements HarnessSession {
     }
     else if (mode && this.#catalogs.permissionModes?.modes.some(entry => entry.id === mode) && mode !== this.#catalogs.currentMode) await this.#setMode(mode);
     for (const [id, value] of Object.entries(input.configValues ?? {})) {
-      if (!supportsModelConfig(this.harnessId, this.#state.effectiveModel?.id ?? input.model?.id, id)) continue;
+      if (!supportsModelConfig(this.harnessId, this.#state.effectiveModel?.id ?? input.model?.id, id, profile.kind)) continue;
       const option = this.#catalogs.configOptions.get(id);
       if (option && option.currentValue !== value) await this.#setConfig(id, value);
     }
@@ -1162,7 +1170,7 @@ class AcpSession implements HarnessSession {
         }
         case 'config.select': {
           if (this.#active) return failed('sessionBusy', 'Configuration selection requires an idle session', true);
-          if (!supportsModelConfig(this.harnessId, this.#state.effectiveModel?.id, command.configId)) return failed('unsupported', '当前模型不支持这个配置');
+          if (!supportsModelConfig(this.harnessId, this.#state.effectiveModel?.id, command.configId, this.#profile.kind)) return failed('unsupported', '当前模型不支持这个配置');
           const option = this.#catalogs.configOptions.get(command.configId);
           if (!option || typeof option.currentValue !== typeof command.value
             || (isSelect(option) && !selectOptions(option).some(entry => entry.value === command.value))) return failed('invalidRequest', 'Unknown configuration value');
@@ -1184,7 +1192,7 @@ class AcpSession implements HarnessSession {
     this.#configChanged(response.configOptions);
   }
   async #setMode(modeId: string): Promise<void> {
-    if (this.#profile.harnessId === 'antigravity') {
+    if ((this.#profile.kind ?? this.#profile.harnessId) === 'antigravity') {
       if (modeId !== 'default') throw new Error('Antigravity 仅支持完全访问');
       await this.#setConfig('mode', modeId);
       return;
@@ -1217,7 +1225,7 @@ class AcpSession implements HarnessSession {
     return compound.defaultVariant.get(base);
   }
   #configChanged(options: acp.SessionConfigOption[]): void {
-    const catalogs = this.#catalogs = catalogsOf({ configOptions: options, ...(this.#modes ? { modes: this.#modes } : {}), ...(this.#models ? { models: this.#models } : {}) } as Opened, this.#additionalCatalog, this.#requestedThinking ?? this.#state.effectiveThinkingOptionId, this.#profile.harnessId === 'antigravity');
+    const catalogs = this.#catalogs = catalogsOf({ configOptions: options, ...(this.#modes ? { modes: this.#modes } : {}), ...(this.#models ? { models: this.#models } : {}) } as Opened, this.#additionalCatalog, this.#requestedThinking ?? this.#state.effectiveThinkingOptionId, (this.#profile.kind ?? this.#profile.harnessId) === 'antigravity');
     this.capabilities = capabilitiesOf(this.#process.initialized.agentCapabilities, catalogs);
     const { effectiveModel: _model, resolvedModelLabel: _label, effectiveThinkingOptionId: _thinking, availableThinkingOptions: _options,
       effectivePermissionModeId: _mode, configValues: _configs, ...base } = this.#state;
@@ -1836,7 +1844,7 @@ class AcpSession implements HarnessSession {
   }
   #closedClaudeQuery(failure: HarnessError): boolean {
     // Old live connections may reject the next prompt without the AIR failure that originally closed the Query.
-    if (this.harnessId !== 'claude-code' || !/The Claude Agent (?:session has ended|process exited unexpectedly)\. Please start a new session\.$/.test(failure.message)) return false;
+    if ((this.#profile.kind ?? this.harnessId) !== 'claude-code' || !/The Claude Agent (?:session has ended|process exited unexpectedly)\. Please start a new session\.$/.test(failure.message)) return false;
     this.#faulted(failure);
     return true;
   }
@@ -1907,7 +1915,7 @@ export class AcpAdapter implements HarnessAdapter {
       const startedAt = Date.now();
       try {
         return await this.#probe(input.cwd ?? process.cwd(), async (process_, opened): Promise<HarnessInspection> => {
-          const catalogs = catalogsOf(opened, await this.#options.profile.modelCatalog?.(), undefined, this.#options.profile.harnessId === 'antigravity');
+          const catalogs = catalogsOf(opened, await this.#options.profile.modelCatalog?.(), undefined, (this.#options.profile.kind ?? this.#options.profile.harnessId) === 'antigravity');
           return { status: 'ready', catalog: catalogs.catalog, ...(catalogs.permissionModes ? { permissionModes: catalogs.permissionModes } : {}),
             capabilities: capabilitiesOf(process_.initialized.agentCapabilities, catalogs) };
         });

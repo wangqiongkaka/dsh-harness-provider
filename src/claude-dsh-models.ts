@@ -26,6 +26,17 @@ const requestSchema = z.object({
   temperature: z.number().optional(), stop_sequences: z.array(z.string()).optional(),
   tool_choice: z.object({ type: z.string() }).loose().optional(),
 }).loose();
+const responsesRequestSchema = z.object({
+  model: z.string().min(1),
+  input: z.union([z.string(), z.array(blockSchema)]),
+  instructions: z.string().nullable().optional(),
+  tools: z.array(blockSchema).optional(),
+  tool_choice: z.union([z.string(), z.object({ type: z.string() }).loose()]).nullable().optional(),
+  previous_response_id: z.string().nullable().optional(),
+  max_output_tokens: z.number().int().positive().nullable().optional(),
+  temperature: z.number().nullable().optional(),
+  stream: z.boolean().nullable().optional(),
+}).loose();
 type Block = z.infer<typeof blockSchema>;
 class GatewayError extends Error { constructor(readonly status: number, message: string) { super(message); } }
 const object = (value: unknown) => z.record(z.string(), z.unknown()).parse(value);
@@ -33,6 +44,11 @@ const string = (value: unknown) => z.string().parse(value);
 const blocks = (value: string | Block[]) => typeof value === 'string' ? [{ type: 'text', text: value }] : value;
 const wireUsage = (usage: TokenUsage) => ({ input_tokens: usage.inputTokens, output_tokens: usage.outputTokens,
   cache_read_input_tokens: usage.cacheReadTokens ?? 0, cache_creation_input_tokens: usage.cacheWriteTokens ?? 0 });
+const wireResponsesUsage = (usage: TokenUsage) => ({
+  input_tokens: usage.inputTokens, output_tokens: usage.outputTokens, total_tokens: usage.inputTokens + usage.outputTokens,
+  input_tokens_details: { cached_tokens: usage.cacheReadTokens ?? 0 }, output_tokens_details: { reasoning_tokens: 0 },
+});
+const DATA_IMAGE_URL = /^data:(image\/(?:png|jpeg|webp|gif));base64,([A-Za-z0-9+/=]+)$/i;
 
 export class ClaudeDshModels {
   readonly #token = randomBytes(32).toString('hex');
@@ -41,13 +57,26 @@ export class ClaudeDshModels {
     void this.#handle(request, response).catch(cause => {
       if (response.destroyed) return;
       const status = cause instanceof GatewayError ? cause.status : cause instanceof z.ZodError || cause instanceof SyntaxError ? 400 : 502;
-      const error = { type: 'error', error: { type: status === 401 ? 'authentication_error' : status === 400 ? 'invalid_request_error' : 'api_error',
-        message: status === 502 ? 'DSH 模型调用失败，请检查服务商配置。' : cause instanceof Error ? cause.message : '请求失败' } };
+      const message = status === 502 ? 'DSH 模型调用失败，请检查服务商配置。' : cause instanceof Error ? cause.message : '请求失败';
+      if (request.url?.split('?')[0]?.endsWith('/v1/responses')) {
+        const code = status === 401 ? 'invalid_api_key' : status === 400 ? 'invalid_request_error' : status === 404 ? 'model_not_found' : 'server_error';
+        if (response.headersSent) {
+          response.write(`event: error\ndata: ${JSON.stringify({ type: 'error', code, message })}\n\n`);
+          response.write(`event: response.failed\ndata: ${JSON.stringify({ type: 'response.failed', response: { id: 'resp_error', object: 'response', status: 'failed', error: { code, message } } })}\n\n`);
+          response.end();
+        } else {
+          response.writeHead(status, { 'content-type': 'application/json' });
+          response.end(JSON.stringify({ error: { type: code, code, message } }));
+        }
+        return;
+      }
+      const error = { type: 'error', error: { type: status === 401 ? 'authentication_error' : status === 400 ? 'invalid_request_error' : 'api_error', message } };
       if (response.headersSent) { response.write(`event: error\ndata: ${JSON.stringify(error)}\n\n`); response.end(); }
       else { response.writeHead(status, { 'content-type': 'application/json' }); response.end(JSON.stringify(error)); }
     });
   });
   #listening?: Promise<string>;
+  #closing?: Promise<void>;
   #closed = false;
   constructor(readonly llm: Pick<LlmRuntime, 'listProviders' | 'listModels' | 'resolveModelInfo' | 'stream'>, readonly attachments?: Pick<AttachmentStore, 'saveImage'>) {}
 
@@ -75,12 +104,8 @@ export class ClaudeDshModels {
     if (!effort) throw new GatewayError(400, '当前模型不支持这个推理强度');
     return effort.id;
   }
-  async environment(id: string, thinking?: string): Promise<NodeJS.ProcessEnv> {
-    if (this.#closed) throw new Error('DSH 模型转接已关闭');
-    const info = await this.#model(id);
-    this.#effort(info, thinking);
-    if (this.#closed) throw new Error('DSH 模型转接已关闭');
-    this.#listening ??= (async () => {
+  #listen(): Promise<string> {
+    return this.#listening ??= (async () => {
       this.#server.listen(0, '127.0.0.1');
       await once(this.#server, 'listening');
       this.#server.unref();
@@ -88,8 +113,14 @@ export class ClaudeDshModels {
       if (!address || typeof address === 'string') throw new Error('无法启动 DSH 模型转接');
       return `http://127.0.0.1:${address.port}`;
     })();
+  }
+  async environment(id: string, thinking?: string): Promise<NodeJS.ProcessEnv> {
+    if (this.#closed) throw new Error('DSH 模型转接已关闭');
+    const info = await this.#model(id);
+    this.#effort(info, thinking);
+    if (this.#closed) throw new Error('DSH 模型转接已关闭');
     return {
-      ANTHROPIC_BASE_URL: await this.#listening + (thinking ? `/thinking/${thinking}` : ''), ANTHROPIC_API_KEY: this.#token, ANTHROPIC_AUTH_TOKEN: this.#token,
+      ANTHROPIC_BASE_URL: await this.#listen() + (thinking ? `/thinking/${thinking}` : ''), ANTHROPIC_API_KEY: this.#token, ANTHROPIC_AUTH_TOKEN: this.#token,
       CLAUDE_CODE_OAUTH_TOKEN: '', CLAUDE_CODE_USE_BEDROCK: '', CLAUDE_CODE_USE_VERTEX: '', CLAUDE_CODE_USE_FOUNDRY: '',
       ANTHROPIC_MODEL: id, ANTHROPIC_SMALL_FAST_MODEL: id,
       ANTHROPIC_DEFAULT_OPUS_MODEL: id, ANTHROPIC_DEFAULT_SONNET_MODEL: id, ANTHROPIC_DEFAULT_HAIKU_MODEL: id,
@@ -100,13 +131,27 @@ export class ClaudeDshModels {
       ENABLE_TOOL_SEARCH: 'false', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
     };
   }
-  async close() {
+  async codexEnvironment(id: string, thinking?: string): Promise<NodeJS.ProcessEnv> {
+    if (this.#closed) throw new Error('DSH 模型转接已关闭');
+    const info = await this.#model(id);
+    this.#effort(info, thinking);
+    if (this.#closed) throw new Error('DSH 模型转接已关闭');
+    return {
+      DSH_CODEX_GATEWAY_URL: `${await this.#listen()}${thinking ? `/thinking/${thinking}` : ''}/v1`,
+      DSH_CODEX_GATEWAY_TOKEN: this.#token,
+      DSH_CODEX_MODEL: id,
+      ...info.context?.contextWindow ? { DSH_CODEX_CONTEXT_WINDOW: String(info.context.contextWindow) } : {},
+    };
+  }
+  close() {
     this.#closed = true;
     for (const controller of this.#requests) controller.abort();
-    if (!this.#listening) return;
-    await this.#listening;
-    this.#server.closeAllConnections();
-    await new Promise<void>((resolve, reject) => this.#server.close(error => error ? reject(error) : resolve()));
+    return this.#closing ??= (async () => {
+      if (!this.#listening) return;
+      await this.#listening;
+      this.#server.closeAllConnections();
+      await new Promise<void>((resolve, reject) => this.#server.close(error => error ? reject(error) : resolve()));
+    })();
   }
 
   async #content(block: Block): Promise<ContentBlock[]> {
@@ -164,11 +209,252 @@ export class ClaudeDshModels {
       maxTokens: body.max_tokens, ...(body.temperature !== undefined ? { temperature: body.temperature } : {}), ...(body.stop_sequences ? { stop: body.stop_sequences } : {}) };
   }
 
+  async #responsesContent(part: Block): Promise<ContentBlock[]> {
+    switch (part.type) {
+      case 'input_text':
+      case 'output_text':
+      case 'text':
+        return [{ type: 'text', text: string(part.text) }];
+      case 'refusal':
+        return [{ type: 'text', text: string(part.refusal) }];
+      case 'input_image': {
+        const match = typeof part.image_url === 'string' ? DATA_IMAGE_URL.exec(part.image_url) : null;
+        if (!match || !this.attachments) throw new GatewayError(400, 'DSH 转接仅支持内嵌图片');
+        const mediaType = match[1]!.toLowerCase() as 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif';
+        return [{ type: 'image', attachment: await this.attachments.saveImage({ data: Buffer.from(match[2]!, 'base64'), mediaType }) }];
+      }
+      default:
+        throw new GatewayError(400, `DSH 无法转换内容类型：${part.type}`);
+    }
+  }
+
+  async #responsesOptions(body: z.infer<typeof responsesRequestSchema>, signal: AbortSignal, thinking?: string) {
+    const info = await this.#model(body.model);
+    const { provider, id: model } = info;
+    const reasoningEffort = this.#effort(info, thinking);
+    if (body.previous_response_id) throw new GatewayError(400, 'DSH 转接不支持 previous_response_id 服务端状态延续');
+    const choice = typeof body.tool_choice === 'string' ? body.tool_choice : body.tool_choice?.type;
+    if (choice && !['auto', 'none'].includes(choice)) throw new GatewayError(400, 'DSH 转接不支持强制工具选择');
+
+    const customTools = new Set<string>();
+    const namespacedTools = new Map<string, { namespace: string; name: string }>();
+    const toFlatName = new Map<string, string>();
+    const usedNames = new Set<string>();
+    const tools: Array<{ name: string; description: string; parameters: Record<string, unknown> }> = [];
+    const deferredNamespaces: Array<{ ns: string; items: Block[] }> = [];
+
+    for (const tool of body.tools ?? []) {
+      const type = typeof tool.type === 'string' ? tool.type : '';
+      if (type === 'web_search' || type === 'web_search_preview') continue;
+      if (type === 'function') {
+        const name = string(tool.name);
+        usedNames.add(name);
+        const params = tool.parameters !== undefined && tool.parameters !== null ? object(tool.parameters) : { type: 'object', properties: {} };
+        tools.push({ name, description: typeof tool.description === 'string' ? tool.description : '', parameters: params });
+      } else if (type === 'custom') {
+        const name = string(tool.name);
+        usedNames.add(name);
+        customTools.add(name);
+        tools.push({
+          name,
+          description: typeof tool.description === 'string' ? tool.description : '',
+          parameters: { type: 'object', properties: { input: { type: 'string', description: 'Tool input' } }, required: ['input'], additionalProperties: false },
+        });
+      } else if (type === 'namespace') {
+        const ns = string(tool.name);
+        const items = z.array(blockSchema).parse(tool.tools ?? []);
+        deferredNamespaces.push({ ns, items });
+      } else {
+        throw new GatewayError(400, `DSH 无法转换工具：${typeof tool.name === 'string' ? tool.name : type || 'unknown'}`);
+      }
+    }
+    for (const { ns, items } of deferredNamespaces) {
+      for (const nested of items) {
+        if (nested.type !== 'function') throw new GatewayError(400, `DSH 无法转换命名空间工具：${ns}.${typeof nested.name === 'string' ? nested.name : nested.type}`);
+        const rawName = string(nested.name);
+        const base = `${ns}__${rawName}`;
+        let flat = base, suffix = 2;
+        while (usedNames.has(flat)) flat = `${base}_${suffix++}`;
+        usedNames.add(flat);
+        toFlatName.set(`${ns}\0${rawName}`, flat);
+        namespacedTools.set(flat, { namespace: ns, name: rawName });
+        const params = nested.parameters !== undefined && nested.parameters !== null ? object(nested.parameters) : { type: 'object', properties: {} };
+        tools.push({ name: flat, description: typeof nested.description === 'string' ? nested.description : '', parameters: params });
+      }
+    }
+
+    const messages: RequestMessage[] = [];
+    if (typeof body.input === 'string') {
+      messages.push({ role: 'user', content: [{ type: 'text', text: body.input }] });
+    } else {
+      let assistant: ContentBlock[] = [];
+      const flushAssistant = () => {
+        if (!assistant.length) return;
+        messages.push(createMessage({ role: 'assistant', content: assistant, source: { kind: 'model', provider, model } }));
+        assistant = [];
+      };
+      for (const item of body.input) {
+        const type = typeof item.type === 'string' ? item.type : typeof item.role === 'string' ? 'message' : '';
+        if (type === 'message') {
+          const role = z.enum(['user', 'assistant', 'system', 'developer']).parse(item.role);
+          const rawContent = item.content;
+          const converted = typeof rawContent === 'string'
+            ? [{ type: 'text' as const, text: rawContent }]
+            : (await Promise.all(z.array(blockSchema).parse(rawContent).map(part => this.#responsesContent(part)))).flat();
+          if (role === 'assistant') {
+            assistant.push(...converted);
+          } else {
+            flushAssistant();
+            if (role === 'user') messages.push({ role: 'user', content: converted });
+            // dsh-llm's withoutDeveloperMessages drops role:'developer'; promote Codex developer instructions to system so they reach the provider.
+            else messages.push(createMessage({ role: 'system', content: converted, source: { kind: 'system-prompt' } }));
+          }
+        } else if (type === 'function_call') {
+          const rawName = string(item.name);
+          const ns = typeof item.namespace === 'string' ? item.namespace : undefined;
+          const name = ns ? (toFlatName.get(`${ns}\0${rawName}`) ?? `${ns}__${rawName}`) : rawName;
+          assistant.push({ type: 'tool-call', id: ToolCallId(string(item.call_id)), name, arguments: string(item.arguments) });
+        } else if (type === 'custom_tool_call') {
+          assistant.push({ type: 'tool-call', id: ToolCallId(string(item.call_id)), name: string(item.name), arguments: JSON.stringify({ input: string(item.input) }) });
+        } else if (type === 'function_call_output' || type === 'custom_tool_call_output') {
+          flushAssistant();
+          const toolCallId = ToolCallId(string(item.call_id));
+          const rawOutput = item.output;
+          const converted = rawOutput === undefined ? []
+            : typeof rawOutput === 'string' ? [{ type: 'text' as const, text: rawOutput }]
+            : (await Promise.all(z.array(blockSchema).parse(rawOutput).map(part => this.#responsesContent(part)))).flat();
+          messages.push(createMessage({ role: 'tool', toolCallId, source: { kind: 'tool', callId: toolCallId }, content: converted }));
+        } else if (type === 'reasoning') {
+          continue;
+        } else {
+          throw new GatewayError(400, `DSH 无法转换输入类型：${type || 'unknown'}`);
+        }
+      }
+      flushAssistant();
+    }
+
+    const system = typeof body.instructions === 'string' && body.instructions ? body.instructions : undefined;
+    const options: GenerateOptions = {
+      provider, model, messages, signal,
+      ...(reasoningEffort !== undefined ? { reasoningEffort } : {}),
+      ...(system !== undefined ? { system } : {}),
+      tools: choice === 'none' ? [] : tools,
+      ...(body.max_output_tokens != null ? { maxTokens: body.max_output_tokens } : {}),
+      ...(body.temperature != null ? { temperature: body.temperature } : {}),
+    };
+    return { options, customTools, namespacedTools };
+  }
+
+  async #handleResponses(rawBody: unknown, signal: AbortSignal, thinking: string | undefined, response: ServerResponse) {
+    const body = responsesRequestSchema.parse(rawBody);
+    const { options, customTools, namespacedTools } = await this.#responsesOptions(body, signal, thinking);
+    const stream = body.stream === true;
+    const rid = 'resp_' + randomUUID();
+    const baseResponse = { id: rid, object: 'response', created_at: Math.floor(Date.now() / 1000), model: body.model };
+    const output: Record<string, unknown>[] = [];
+    let usage: TokenUsage = { inputTokens: 0, outputTokens: 0 };
+    let finishKind: 'stop' | 'length' | 'tool-calls' | 'max-tokens' | 'content-filter' | 'other' | undefined;
+    let sequence = 0;
+    const emit = (name: string, payload: Record<string, unknown>) => {
+      if (stream) response.write(`event: ${name}\ndata: ${JSON.stringify({ type: name, sequence_number: sequence++, ...payload })}\n\n`);
+    };
+    if (stream) {
+      response.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
+      emit('response.created', { response: { ...baseResponse, status: 'in_progress', output: [] } });
+      emit('response.in_progress', { response: { ...baseResponse, status: 'in_progress', output: [] } });
+    }
+    const opened = new Map<number, { outputIndex: number; itemId: string; text: string }>();
+    const ensureText = (index: number) => {
+      let entry = opened.get(index);
+      if (!entry) {
+        const itemId = 'msg_' + randomUUID();
+        const outputIndex = output.length;
+        entry = { outputIndex, itemId, text: '' };
+        opened.set(index, entry);
+        output.push({ id: itemId, type: 'message', status: 'in_progress', role: 'assistant', content: [{ type: 'output_text', text: '', annotations: [] }] });
+        emit('response.output_item.added', { output_index: outputIndex, item: { id: itemId, type: 'message', status: 'in_progress', role: 'assistant', content: [] } });
+        emit('response.content_part.added', { item_id: itemId, output_index: outputIndex, content_index: 0, part: { type: 'output_text', text: '', annotations: [] } });
+      }
+      return entry;
+    };
+    const pushDelta = (index: number, text: string) => {
+      const entry = ensureText(index);
+      entry.text += text;
+      (output[entry.outputIndex]!.content as Array<{ text: string }>)[0]!.text = entry.text;
+      emit('response.output_text.delta', { item_id: entry.itemId, output_index: entry.outputIndex, content_index: 0, delta: text });
+    };
+    for await (const chunk of this.llm.stream(options)) {
+      if (signal.aborted) return;
+      if (chunk.type === 'text-delta') {
+        pushDelta(chunk.index, chunk.text);
+      } else if (chunk.type === 'block-end') {
+        const block = chunk.block;
+        // External reasoning carries no OpenAI encrypted item state and must not pollute Codex thread history.
+        if (block.type === 'reasoning') continue;
+        if (block.type === 'text') {
+          const entry = opened.get(chunk.index);
+          if (!entry) pushDelta(chunk.index, block.text);
+          else if (entry.text !== block.text) throw new GatewayError(502, 'DSH 模型返回的流式内容不一致');
+          const resolved = opened.get(chunk.index)!;
+          const part = { type: 'output_text', text: block.text, annotations: [] };
+          const doneItem = { id: resolved.itemId, type: 'message', status: 'completed', role: 'assistant', content: [part] };
+          output[resolved.outputIndex] = doneItem;
+          emit('response.output_text.done', { item_id: resolved.itemId, output_index: resolved.outputIndex, content_index: 0, text: block.text });
+          emit('response.content_part.done', { item_id: resolved.itemId, output_index: resolved.outputIndex, content_index: 0, part });
+          emit('response.output_item.done', { output_index: resolved.outputIndex, item: doneItem });
+        } else if (block.type === 'tool-call') {
+          let parsed: Record<string, unknown>;
+          try { parsed = object(JSON.parse(block.arguments)); }
+          catch { throw new GatewayError(502, 'DSH 模型返回了无效的工具参数'); }
+          const outputIndex = output.length;
+          if (customTools.has(block.name)) {
+            const inputText = typeof parsed.input === 'string' ? parsed.input : block.arguments;
+            const itemId = 'ctc_' + randomUUID();
+            emit('response.output_item.added', { output_index: outputIndex, item: { id: itemId, type: 'custom_tool_call', status: 'in_progress', call_id: block.id, name: block.name, input: '' } });
+            emit('response.custom_tool_call_input.delta', { item_id: itemId, output_index: outputIndex, delta: inputText });
+            emit('response.custom_tool_call_input.done', { item_id: itemId, output_index: outputIndex, input: inputText });
+            const doneItem = { id: itemId, type: 'custom_tool_call', status: 'completed', call_id: block.id, name: block.name, input: inputText };
+            output.push(doneItem);
+            emit('response.output_item.done', { output_index: outputIndex, item: doneItem });
+          } else {
+            const ns = namespacedTools.get(block.name);
+            const itemId = 'fc_' + randomUUID();
+            const base = { id: itemId, type: 'function_call', call_id: block.id, name: ns ? ns.name : block.name, ...(ns ? { namespace: ns.namespace } : {}) };
+            emit('response.output_item.added', { output_index: outputIndex, item: { ...base, status: 'in_progress', arguments: '' } });
+            emit('response.function_call_arguments.delta', { item_id: itemId, output_index: outputIndex, delta: block.arguments });
+            emit('response.function_call_arguments.done', { item_id: itemId, output_index: outputIndex, arguments: block.arguments });
+            const doneItem = { ...base, status: 'completed', arguments: block.arguments };
+            output.push(doneItem);
+            emit('response.output_item.done', { output_index: outputIndex, item: doneItem });
+          }
+        } else {
+          throw new GatewayError(502, `DSH 无法转换响应类型：${block.type}`);
+        }
+      } else if (chunk.type === 'usage') {
+        usage = chunk.usage;
+      } else if (chunk.type === 'finish') {
+        if (chunk.reason.kind === 'error' || chunk.reason.kind === 'aborted') throw new GatewayError(chunk.reason.failure.status ?? 502, 'DSH 模型请求失败：' + chunk.reason.failure.code);
+        finishKind = chunk.reason.kind;
+      }
+    }
+    if (!finishKind) throw new GatewayError(502, 'DSH 模型响应意外中断');
+    const status = finishKind === 'max-tokens' ? 'incomplete' : 'completed';
+    const finalResponse = { ...baseResponse, status, ...(status === 'incomplete' ? { incomplete_details: { reason: 'max_output_tokens' } } : {}), output, usage: wireResponsesUsage(usage) };
+    if (stream) {
+      emit(status === 'incomplete' ? 'response.incomplete' : 'response.completed', { response: finalResponse });
+      response.end();
+    } else {
+      response.writeHead(200, { 'content-type': 'application/json' });
+      response.end(JSON.stringify(finalResponse));
+    }
+  }
+
   async #handle(request: import('node:http').IncomingMessage, response: ServerResponse) {
     const credential = request.headers['x-api-key'] ?? request.headers.authorization?.replace(/^Bearer /, '');
     if (typeof credential !== 'string' || !/^[a-f0-9]{64}$/.test(credential) || !timingSafeEqual(Buffer.from(credential), Buffer.from(this.#token))) throw new GatewayError(401, '无效的本机转接凭据');
-    const path = /^(?:\/thinking\/([A-Za-z0-9._~-]+))?\/v1\/messages$/.exec(request.url?.split('?')[0] ?? '');
-    if (request.method !== 'POST' || !path) throw new GatewayError(404, '不支持的本机转接接口');
+    const urlPath = request.url?.split('?')[0] ?? '';
+    const match = /^(?:\/thinking\/([A-Za-z0-9._~-]+))?\/v1\/(messages|responses)$/.exec(urlPath);
+    if (request.method !== 'POST' || !match) throw new GatewayError(404, '不支持的本机转接接口');
     const controller = new AbortController();
     this.#requests.add(controller);
     const abort = () => controller.abort();
@@ -180,8 +466,13 @@ export class ClaudeDshModels {
         if (size > 32 * 1024 * 1024) throw new GatewayError(413, 'DSH 转接请求超过 32 MiB');
         chunks.push(chunk);
       }
-      const body = requestSchema.parse(JSON.parse(Buffer.concat(chunks).toString('utf8')));
-      const options = await this.#options(body, controller.signal, path[1]);
+      const rawBody = JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown;
+      if (match[2] === 'responses') {
+        await this.#handleResponses(rawBody, controller.signal, match[1], response);
+        return;
+      }
+      const body = requestSchema.parse(rawBody);
+      const options = await this.#options(body, controller.signal, match[1]);
       const id = 'msg_' + randomUUID();
       const content: Record<string, unknown>[] = [];
       let usage: TokenUsage = { inputTokens: 0, outputTokens: 0 }, stop: string | undefined;

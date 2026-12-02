@@ -22,8 +22,27 @@ export type HarnessModelRef = z.infer<typeof harnessModelRefSchema>;
 export type HarnessThinkingOptionId = z.infer<typeof harnessThinkingOptionIdSchema>;
 export type HarnessPermissionModeId = z.infer<typeof harnessPermissionModeIdSchema>;
 
-export const supportsModelConfig = (harness: string, model: string | undefined, configId: string): boolean =>
-  harness !== 'claude-code' || !model?.startsWith('dsh~') || !['fast', 'ultracode'].includes(configId);
+export const BUILTIN_EXTERNAL_HARNESSES = ['codex', 'claude-code', 'antigravity'] as const;
+export type BuiltinExternalHarness = (typeof BUILTIN_EXTERNAL_HARNESSES)[number];
+export type CustomHarnessKind = 'codex' | 'claude-code';
+export const CUSTOM_HARNESS_ID_PATTERN = /^(?!dsh$|last$|harness$|codex$|claude-code$|antigravity$)[a-z0-9][a-z0-9_-]{0,63}$/;
+export const EXTERNAL_HARNESS_ID_PATTERN = /^(?!dsh$|last$|harness$)[a-z0-9][a-z0-9_-]{0,63}$/;
+export const HARNESS_SELECTION_PATTERN = /^(?!last$|harness$)[a-z0-9][a-z0-9_-]{0,63}$/;
+export const HEX_COLOR_PATTERN = /^#[0-9a-fA-F]{6}$/;
+export interface HarnessMeta {
+  id: string;
+  label: string;
+  kind: 'dsh' | BuiltinExternalHarness;
+  color?: string;
+}
+
+export const supportsModelConfig = (harness: string, model: string | undefined, configId: string, kind?: string): boolean => {
+  if (!model?.startsWith('dsh~')) return true;
+  const resolved = kind ?? harness;
+  if (resolved === 'claude-code') return !['fast', 'ultracode'].includes(configId);
+  if (resolved === 'codex') return configId !== 'fast-mode';
+  return true;
+};
 
 export type JsonValue = z.infer<ReturnType<typeof z.json>>;
 export const nativeSessionRefSchema = z.strictObject({

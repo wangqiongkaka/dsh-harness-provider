@@ -2,9 +2,12 @@ import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readdir, readFile, rename, writeFile, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { z } from 'zod';
-import { nativeSessionRefSchema, harnessModelRefSchema, harnessThinkingOptionIdSchema, harnessPermissionModeIdSchema } from './contracts.js';
+import {
+  EXTERNAL_HARNESS_ID_PATTERN, HARNESS_SELECTION_PATTERN, type BuiltinExternalHarness, type HarnessModelRef, type HarnessThinkingOptionId,
+  nativeSessionRefSchema, harnessModelRefSchema, harnessThinkingOptionIdSchema, harnessPermissionModeIdSchema,
+} from './contracts.js';
 
-export const harnessChoice = z.enum(['codex', 'claude-code', 'antigravity']);
+export const harnessChoice = z.string().regex(EXTERNAL_HARNESS_ID_PATTERN, 'Invalid Harness ID');
 const delegationSchema = z.object({ parentSessionId: z.string(), requestHash: z.string(), reportBack: z.boolean().optional(), notifiedSeq: z.number().int().optional(),
   discussion: z.literal(true).optional(),
   /** The isolated checkout the Harness works in (binding `cwd`); `removed` once merged or discarded. */
@@ -45,7 +48,7 @@ const bindingSchema = z.object({
   linkedPaths: z.array(z.string().min(1)).optional(),
 }).strict().refine(value => !value.nativeRef || value.nativeRef.harnessId === value.harness, 'Harness identity mismatch');
 export type Binding = z.infer<typeof bindingSchema>;
-export const DISCUSSION_PERMISSION = { antigravity: 'plan', codex: 'read-only', 'claude-code': 'plan' } as const;
+export const DISCUSSION_PERMISSION: Record<BuiltinExternalHarness, string> = { antigravity: 'plan', codex: 'read-only', 'claude-code': 'plan' };
 const nativeDelegationSchema = z.object({
   version: z.literal(1), sessionId: z.string().min(1), harness: z.literal('dsh'), cwd: z.string().min(1), locked: z.boolean(), delegation: delegationSchema,
 }).strict();
@@ -59,14 +62,15 @@ type StoredBinding = z.infer<typeof storedBindingSchema>;
 export type DelegatedBinding = (Omit<Binding, 'delegation'> & { delegation: Delegation }) | z.infer<typeof nativeDelegationSchema>;
 
 /** Last model / thinking picked per Harness; seeds the next session that binds to that Harness. */
+const rememberedModelSchema = z.object({ model: harnessModelRefSchema.optional(), thinking: harnessThinkingOptionIdSchema.optional() }).strict();
+export type RememberedHarnessDefaults = z.infer<typeof rememberedModelSchema>;
 const defaultsSchema = z.object({
   /** Harness the user picked last; new sessions start bound to it ('dsh' = native, nothing to bind). */
-  harness: z.enum(['dsh', ...harnessChoice.options]).optional(),
-  codex: z.object({ model: harnessModelRefSchema.optional(), thinking: harnessThinkingOptionIdSchema.optional() }).strict().optional(),
-  antigravity: z.object({ model: harnessModelRefSchema.optional(), thinking: harnessThinkingOptionIdSchema.optional() }).strict().optional(),
-  'claude-code': z.object({ model: harnessModelRefSchema.optional(), thinking: harnessThinkingOptionIdSchema.optional() }).strict().optional(),
-}).strict();
-export type HarnessDefaults = z.infer<typeof defaultsSchema>;
+  harness: z.string().regex(HARNESS_SELECTION_PATTERN).optional(),
+}).catchall(rememberedModelSchema);
+export type HarnessDefaults = { harness?: string } & Record<string, RememberedHarnessDefaults | string | undefined>;
+export const rememberedDefaults = (defaults: HarnessDefaults, harness: string): RememberedHarnessDefaults | undefined =>
+  harness === 'harness' ? undefined : defaults[harness] as RememberedHarnessDefaults | undefined;
 
 /** One atomically replaced sidecar per DSH session; no credentials or transcript copies. */
 export class Bindings {
@@ -83,7 +87,7 @@ export class Bindings {
   }
   async read(id: string): Promise<Binding | undefined> {
     const binding = await this.stored(id);
-    return binding?.harness === 'dsh' ? undefined : binding;
+    return !binding || binding.harness === 'dsh' ? undefined : binding as Binding;
   }
   async readDelegated(id: string): Promise<DelegatedBinding | undefined> {
     const binding = await this.stored(id);

@@ -17,7 +17,9 @@ test('新会话默认 Harness 配置保留沿用上次，并校验可选值', ()
   for (const defaultHarness of ['last', 'dsh', 'codex', 'claude-code', 'antigravity']) {
     assert.equal(settingsOf(Config({ defaultHarness }))().defaultHarness, defaultHarness);
   }
-  assert.ok(Config['~standard'].validate({ defaultHarness: 'invalid' }).issues?.length);
+  for (const invalid of ['bad id!', 'harness', '']) {
+    assert.ok(Config['~standard'].validate({ defaultHarness: invalid }).issues?.length, invalid);
+  }
 });
 
 test('固定默认 Harness 仅初始化新会话，手动选择和冷恢复保持，配置修改对后续会话生效', async () => {

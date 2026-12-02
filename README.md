@@ -210,6 +210,7 @@ Claude 原生连接丢失或报告会话已结束时，插件会关闭失效连�
 | `codexConfigDir` | 继承环境或 CLI 默认值 | 指定 Codex 用户目录（注入为 `CODEX_HOME`，支持 `~/` 展开），优先于环境变量；配置文件为该目录下的 `config.toml`，登录信息、会话记录及插件也随目录切换；原生进程下次启动时生效，额度、插件和轮次记录查询使用同一目录 |
 | `claudeCommand` | 自动查找 | Claude Code 可执行文件；未设置时使用环境变量 `CLAUDE_COMMAND_PATH`，再从 PATH、常见安装目录和版本管理器目录中查找；原生进程下次启动时生效。指向 `reclaude` 时自动同步其当前绑定账号的 `CLAUDE_CONFIG_DIR` |
 | `claudeConfigDir` | 自动推导 | 显式指定 Claude Code 配置目录（注入为 `CLAUDE_CONFIG_DIR`，支持 `~/` 展开）；优先级高于环境变量与 `reclaude` 自动探测，并可供同环境插件（如 `dsh-agent-packages`）共用；原生进程下次启动时生效 |
+| `customHarnesses` | `[]` | 在保留内置 Harness 的同时并列注册多个自定义 Harness（基于 `codex` 或 `claude-code` 底座，如 `reclaude`、`ducc`、`ducx`）。每项支持字段：`id`（稳定标识，匹配 `^[a-z0-9][a-z0-9_-]{0,63}$` 且不可为 `dsh`/`last`/`harness`/`codex`/`claude-code`/`antigravity`，写入会话绑定文件，创建后请勿更改）、`label`（可选显示名称，默认用 `id`）、`kind`（底座：`codex` 或 `claude-code`）、`command`（可执行文件名或路径，不继承全局 `codexCommand`/`claudeCommand`）、`configDir`（可选配置目录，支持 `~/` 展开，映射为 `CODEX_HOME` 或 `CLAUDE_CONFIG_DIR`）、`args`（可选前置启动参数数组）、`env`（可选环境变量键值对）、`dshModels`（可选布尔值，支持 `codex` 与 `claude-code` 底座，默认 `false`；设为 `true` 时接入 `(DSH)` 外部模型；内置 `codex` 与 `claude-code` 默认开启）、`color`（可选 `#RRGGBB` 十六进制颜色，用于侧边栏图标与选中高亮）。仅在 YAML 中配置，修改后需重新加载插件或重启 DSH 生效；Codex 会话开始后不支持在原生模型与 DSH 外部模型之间切换；若日后从配置中移除某自定义项，已有历史会话仍可只读打开查看记录，继续发送或切换模型时会提示该项未配置而不会回落到内置底座 |
 | `root` | `$DSH_HOME/harness-plugin` | 插件状态目录；未设置 `DSH_HOME` 时为 `~/.dsh/harness-plugin`；修改后插件重新加载 |
 
 Antigravity 可执行文件通过启动环境变量配置：`AGY_BIN`（默认 `agy`）指定 Antigravity CLI 路径，或设置 `ANTIGRAVITY_ACP_PATH` 覆盖为自定义 ACP 可执行文件。
@@ -222,6 +223,19 @@ Antigravity 可执行文件通过启动环境变量配置：`AGY_BIN`（默认 `
     codexConfigDir: /absolute/path/codex-home
     claudeCommand: reclaude
     claudeConfigDir: ~/.rec/claude/accounts/<account_id>/config
+    customHarnesses:
+      - id: ducx
+        label: 百度 Codex
+        kind: codex
+        command: ducx
+        configDir: ~/.ducx
+      - id: ducc
+        label: 百度 Claude
+        kind: claude-code
+        command: ducc
+        configDir: ~/.ducc
+        dshModels: true
+        color: "#2932E1"
 ```
 
 从图形界面启动 DSH 时，插件会读取登录 shell 的环境；PATH 保留 DSH 自身的条目，并追加 shell 中的其他目录（如 nvm、pnpm），因此 `codexCommand` 可以指向 nvm 安装的 `#!/usr/bin/env node` 脚本。
@@ -242,7 +256,7 @@ DSH Host
 
 三个 Harness 共用同一个 ACP 适配层，差异集中在 `src/acp-profiles.ts`。插件不向 Agent 声明文件系统或终端能力；工具由各 CLI 在自己的权限策略下执行。普通会话不额外传入 MCP 服务器。
 
-选择 DSH 外部模型的 Claude Code 会话通过 `src/claude-dsh-models.ts` 将 Anthropic 消息协议转为宿主的 `llm.stream()`，复用各服务商适配器；工具执行仍留在 Claude Code。
+选择 DSH 外部模型的会话通过 `src/claude-dsh-models.ts` 将协议转为宿主的 `llm.stream()`（Claude Code 走 Anthropic Messages 协议，Codex 走 OpenAI Responses 协议），复用各服务商适配器与上下文窗口配置；工具执行仍留在对应 CLI（Codex 会话开始后不支持在原生模型与 DSH 模型间跨服务商切换）。
 
 ### 供插件管理的工单会话
 

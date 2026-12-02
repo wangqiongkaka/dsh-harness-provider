@@ -9,8 +9,8 @@ import type {} from '@deepseek-ai/dsh-user-questions';
 import type {} from '@deepseek-ai/dsh-workspace';
 import type {} from '@deepseek-ai/dsh-agent-default-model';
 import type {} from '@deepseek-ai/dsh-session-title';
-import type { HarnessAccountSnapshot, HarnessAdapter, HarnessSession, HarnessResult, HarnessOutput, HarnessSubagent, HostInteraction, HostInteractionResponse, HarnessSessionState, HostItemOf, HostUsage, ManagedSession } from './contracts.js';
-import { hostTurnIdSchema } from './contracts.js';
+import type { HarnessAccountSnapshot, HarnessAdapter, HarnessSession, HarnessResult, HarnessOutput, HarnessSubagent, HostInteraction, HostInteractionResponse, HarnessSessionState, HostItemOf, HostUsage, ManagedSession, BuiltinExternalHarness } from './contracts.js';
+import { BUILTIN_EXTERNAL_HARNESSES, hostTurnIdSchema } from './contracts.js';
 import { Bindings, DISCUSSION_PERMISSION, type Binding } from './bindings.js';
 import { SecretQuestions } from './secret-questions.js';
 import { harnessInput } from './media.js';
@@ -100,9 +100,11 @@ export class DshRunner {
   /** The current idle window, in ms. */
   private readonly idleCloseMs: () => number;
   constructor(private readonly ctx: Context, private readonly bindings: Bindings,
-    private readonly adapters: Record<Binding['harness'], HarnessAdapter>, private readonly delegation?: DelegationBridge, readonly secrets = new SecretQuestions(),
+    private readonly adapters: Record<string, HarnessAdapter>, private readonly delegation?: DelegationBridge, readonly secrets = new SecretQuestions(),
     idleClose: number | (() => number) = IDLE_CLOSE_MS, private readonly branchContextChars: () => number = () => 60_000, private readonly authChanged: (harness: Binding['harness'], status: import('./contracts.js').HarnessAuthStatus) => void = () => {},
-    private readonly accountChanged: (harness: Binding['harness'], account: HarnessAccountSnapshot) => void = () => {}) {
+    private readonly accountChanged: (harness: Binding['harness'], account: HarnessAccountSnapshot) => void = () => {},
+    private readonly harnessKind: (harness: string) => BuiltinExternalHarness | undefined = id => (BUILTIN_EXTERNAL_HARNESSES as readonly string[]).includes(id) ? id as BuiltinExternalHarness : undefined,
+    private readonly discussionHarnesses?: () => Array<{ id: string; label: string }>) {
     this.idleCloseMs = typeof idleClose === 'function' ? idleClose : () => idleClose;
     ctx.inject(['jobs'], scope => { scope.jobs.attachController('harness'); });
     // A Harness process holds the native conversation, so it lives as long as the session does; idling that long
@@ -219,7 +221,12 @@ export class DshRunner {
     if (!input.length && !continuation) throw new Error('Harness prompt is empty');
     const delegation = this.delegation;
     const discussion = binding.delegation?.discussion;
-    if (discussion) binding.permission = DISCUSSION_PERMISSION[binding.harness] as Binding['permission'];
+    const adapter = this.adapters[binding.harness];
+    if (!adapter) throw new Error(`Harness "${binding.harness}" 未配置或已移除，请在 cordis.patch.yml 中恢复后再继续`);
+    const kind = this.harnessKind(binding.harness);
+    const discussionPermission = kind ? DISCUSSION_PERMISSION[kind] : undefined;
+    if (discussion && !discussionPermission) throw new Error(`Harness "${binding.harness}" 不支持只读讨论`);
+    if (discussion) binding.permission = discussionPermission as Binding['permission'];
     let live = this.live.get(agent.id);
     // A session the adapter closed on its own (a wedged native turn) is reopened like a reclaimed one.
     if (live?.ended) { this.live.delete(agent.id); live = undefined; }
@@ -250,21 +257,24 @@ export class DshRunner {
       const linkedNote = linked.length ? `\n\n[DSH 关联项目]\n本会话除工作目录外还关联了以下项目，可按当前权限直接访问其目录：\n${linked.map(workspace => `- ${workspace.title}：${workspace.path}`).join('\n')}\n[/DSH 关联项目]` : '';
       const hints = { ...(managed ? { ...managed, instructions: managed.instructions + carried + linkedNote }
         : discussion ? { discussion, instructions: '当前是只读讨论会话。只分析和提出建议；不能修改文件、执行有副作用的操作、创建子会话或请求用户授权。' }
-        : delegation ? { environment: { ...process.env, ...await delegation.environment(agent.id) }, instructions: delegationInstructions() + carried + linkedNote }
+        : delegation ? { environment: { ...process.env, ...await delegation.environment(agent.id) }, instructions: delegationInstructions(this.discussionHarnesses?.()) + carried + linkedNote }
         : carried || linkedNote ? { instructions: carried + linkedNote } : {}),
         ...(linked.length ? { additionalDirectories: linked.map(workspace => workspace.path) } : {}),
         ...(binding.model ? { model: binding.model } : {}), ...(binding.thinking ? { thinkingOptionId: binding.thinking } : {}),
         ...(binding.permission ? { permissionModeId: binding.permission } : {}), ...(!discussion && binding.configs ? { configValues: binding.configs } : {}),
         ...(binding.usage ? { usage: binding.usage } : {}) };
-      const session = unwrap(await this.adapters[binding.harness].open(binding.nativeRef
+      const session = unwrap(await adapter.open(binding.nativeRef
         ? { kind: 'resume', cwd: binding.cwd, nativeRef: binding.nativeRef, ...hints }
         : { kind: 'create', cwd: binding.cwd, ...hints }));
       live = { session, cwd: binding.cwd, revision: 0, usage: session.initialUsage, managedKey, queue: [], ended: false, wake: () => {}, activeAt: Date.now(),
         ...(session.initialState.resolvedModelLabel ? { modelLabel: session.initialState.resolvedModelLabel } : {}) };
       const opened = live;
       pump(opened, new BackgroundJobs(this.ctx, agent, session), event => {
-        if (event.type === 'session.auth.changed') this.authChanged(binding.harness, event.authStatus);
-        else if (event.type === 'session.account.changed') this.accountChanged(binding.harness, event.account);
+        if (event.type === 'session.auth.changed') {
+          if (!binding.model?.id.startsWith('dsh~') && !session.initialState.effectiveModel?.id.startsWith('dsh~')) {
+            this.authChanged(binding.harness, event.authStatus);
+          }
+        } else if (event.type === 'session.account.changed') this.accountChanged(binding.harness, event.account);
         // The adapter's turn is over, yet this turn's tool results may still be queued here: the notice waits for the step to end.
         else if (event.type === 'session.continued') {
           if (this.ctx.agents.get(agent.id) === agent) agent.followup(createUserMessage({ source: { kind: 'dsh-harness-provider', form: 'notice', summary: CONTINUATION }, content: [{ type: 'text', text: '后台任务已结束，Harness 继续执行。' }] }));
@@ -280,7 +290,7 @@ export class DshRunner {
         try { await session.close(); } finally { if (this.live.get(agent.id) === owned) this.live.delete(agent.id); }
       }, 'harness: native session');
       try {
-        if (discussion && session.initialState.effectivePermissionModeId !== DISCUSSION_PERMISSION[binding.harness]) throw new Error('讨论会话无法确认只读权限，已停止');
+        if (discussion && discussionPermission && session.initialState.effectivePermissionModeId !== discussionPermission) throw new Error('讨论会话无法确认只读权限，已停止');
         await this.saveState(binding, session.initialState);
       }
       catch (error) {
@@ -432,7 +442,8 @@ export class DshRunner {
   }
 
   private async saveState(binding: Binding, state: HarnessSessionState): Promise<void> {
-    if (binding.delegation?.discussion && state.effectivePermissionModeId !== undefined && state.effectivePermissionModeId !== DISCUSSION_PERMISSION[binding.harness]) {
+    const discussionPermission = (() => { const kind = this.harnessKind(binding.harness); return kind ? DISCUSSION_PERMISSION[kind] : undefined; })();
+    if (binding.delegation?.discussion && state.effectivePermissionModeId !== undefined && discussionPermission && state.effectivePermissionModeId !== discussionPermission) {
       throw new Error('讨论会话权限发生变化，已停止');
     }
     if (state.nativeRef) {

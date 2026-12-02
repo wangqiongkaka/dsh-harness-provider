@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type ComponentType, type ReactNode } from 'react';
-import { supportsModelConfig } from './contracts.js';
+import { BUILTIN_EXTERNAL_HARNESSES, HARNESS_SELECTION_PATTERN, HEX_COLOR_PATTERN, supportsModelConfig, type HarnessMeta } from './contracts.js';
 import { createPortal } from 'react-dom';
 import type { Context } from '@deepseek-ai/cordis';
 import type { RemoteResult } from '@deepseek-ai/dsh-typert-protocol';
@@ -47,6 +47,7 @@ type Api = {
   answerSecret(request: {sessionId: string; id: string; answers: Record<string,string[]>; cancelled?: boolean}): Promise<RemoteResult<{accepted: boolean}>>;
   state(request: {sessionId: string}): Promise<RemoteResult<State>>;
   availableHarnesses(request: Record<string, never>): Promise<RemoteResult<State['harness'][]>>;
+  harnessCatalog?(request: Record<string, never>): Promise<RemoteResult<HarnessMeta[]>>;
   select(request: {sessionId: string; harness: State['harness']}): Promise<RemoteResult<State>>;
   models(request: {sessionId: string; harness?: Exclude<State['harness'], 'dsh'>; workspaceId?: string}): Promise<RemoteResult<Models>>;
   workspaces(request: {sessionId: string}): Promise<RemoteResult<Workspaces>>;
@@ -562,6 +563,28 @@ function remoteSettingsForm(api: Pick<Api, 'readSettings' | 'updateSettings'>): 
   };
 }
 const ALL_HARNESSES: readonly State['harness'][] = ['dsh', 'codex', 'claude-code', 'antigravity'];
+const BUILTIN_HARNESS_META: readonly HarnessMeta[] = [
+  { id: 'dsh', label: 'DSH 原生', kind: 'dsh' },
+  { id: 'codex', label: 'Codex', kind: 'codex' },
+  { id: 'claude-code', label: 'Claude Code', kind: 'claude-code' },
+  { id: 'antigravity', label: 'Antigravity', kind: 'antigravity' },
+];
+let knownHarnessCatalog: readonly HarnessMeta[] = BUILTIN_HARNESS_META;
+let knownHarnessMeta = new Map<string, HarnessMeta>(BUILTIN_HARNESS_META.map(item => [item.id, item]));
+const catalogListeners = new Set<() => void>();
+function setKnownHarnessCatalog(next?: readonly HarnessMeta[]) {
+  if (!next?.length) return;
+  if (knownHarnessCatalog.length === next.length && knownHarnessCatalog.every((item, index) => item.id === next[index]?.id && item.label === next[index]?.label && item.kind === next[index]?.kind && item.color === next[index]?.color)) return;
+  knownHarnessCatalog = [...next];
+  knownHarnessMeta = new Map(BUILTIN_HARNESS_META.map(item => [item.id, item]));
+  for (const item of next) knownHarnessMeta.set(item.id, item);
+  for (const listener of catalogListeners) listener();
+}
+const subscribeHarnessCatalog = (listener: () => void) => { catalogListeners.add(listener); return () => { catalogListeners.delete(listener); }; };
+const currentHarnessCatalog = (): readonly HarnessMeta[] => knownHarnessCatalog;
+const useHarnessCatalog = () => useSyncExternalStore(subscribeHarnessCatalog, currentHarnessCatalog, currentHarnessCatalog);
+const harnessKind = (id: string): HarnessMeta['kind'] | undefined => knownHarnessMeta.get(id)?.kind ?? (id === 'dsh' ? 'dsh' : (BUILTIN_EXTERNAL_HARNESSES as readonly string[]).includes(id) ? id as HarnessMeta['kind'] : undefined);
+const harnessLabel = (id: string, t: T): string => id === 'dsh' ? t('native') : knownHarnessMeta.get(id)?.label ?? id;
 let knownAvailableHarnesses: readonly State['harness'][] | undefined;
 const availableListeners = new Set<() => void>();
 function setKnownAvailableHarnesses(next?: readonly State['harness'][]) {
@@ -602,6 +625,7 @@ let delegationRequestSequence = 0;
 const delegationRequestId = () => globalThis.crypto?.randomUUID?.() ?? `delegate-${Date.now()}-${++delegationRequestSequence}`;
 const refreshAvailable = (remote: Api) => {
   if (typeof remote.availableHarnesses === 'function') void value(remote.availableHarnesses({})).then(next => setKnownAvailableHarnesses(next), () => {});
+  if (typeof remote.harnessCatalog === 'function') void value(remote.harnessCatalog({})).then(next => setKnownHarnessCatalog(next), () => {});
 };
 const delegationClaim = (remote: Api, session: ClientSessionContext, t: T): CommandClaim => {
   const requestId = delegationRequestId();
@@ -650,19 +674,21 @@ function setTaskMode(sessionId: string, task?: CommandClaim) {
 }
 
 function TaskHarnessSelector({ selected, onChange, available = ALL_HARNESSES, discussion = false, disabled = false, t }: { selected: State['harness'][]; onChange: (selected: State['harness'][]) => void; available?: readonly State['harness'][]; discussion?: boolean; disabled?: boolean; t: T }) {
-  const names: Record<State['harness'], string> = { dsh: t('native'), codex: 'Codex', 'claude-code': 'Claude Code', antigravity: 'Antigravity' };
-  const visible = (Object.keys(names) as State['harness'][]).filter(harness => available.includes(harness));
+  const catalog = useHarnessCatalog();
+  const order = new Map(catalog.map((item, index) => [item.id, index]));
+  const visible = [...new Set(available)].sort((a, b) => (order.get(a) ?? Number.MAX_SAFE_INTEGER) - (order.get(b) ?? Number.MAX_SAFE_INTEGER));
   const current = selected.filter(harness => visible.includes(harness));
   return <div className="hp-delegate-harness" role="group" aria-label={t('harness')}>
     {visible.map(harness => <button key={harness} type="button" role="checkbox" aria-checked={current.includes(harness)}
       disabled={disabled || (discussion && harness === 'dsh')} title={discussion && harness === 'dsh' ? t('discussNative') : undefined}
       onClick={() => { const next = current.includes(harness) ? current.filter(value => value !== harness) : [...current, harness]; if (next.length) onChange(next); }}>
-      {current.includes(harness) && <Check />}{names[harness]}
+      {current.includes(harness) && <Check />}{harnessLabel(harness, t)}
     </button>)}
   </div>;
 }
 /** "Harness · model · effort" chip for one delegation target, with the seat's two-level menu; nothing picked keeps the last pick. */
 function DelegatePick({ harness, pick, load, disabled, onChange, t }: { harness: Target; pick: NonNullable<Picks[Target]>; load?: (harness: Target) => Promise<Models>; disabled: boolean; onChange: (pick: NonNullable<Picks[Target]>) => void; t: T }) {
+  useHarnessCatalog();
   const [open, setOpen] = useState(false);
   const [pane, setPane] = useState<'root' | 'model' | 'effort'>('root');
   const [catalog, setCatalog] = useState<Models>();
@@ -677,7 +703,7 @@ function DelegatePick({ harness, pick, load, disabled, onChange, t }: { harness:
       defaultThinkingOptionId: null, permissionModes: [], defaultPermissionModeId: null, configOptions: [], error: error instanceof Error ? error.message : String(error) }); });
     return () => { live = false; };
   }, [open, catalog, load, harness]);
-  const name = names[harness];
+  const name = harnessLabel(harness, t);
   const model = catalog?.models.find(entry => entry.id === pick.model);
   const modelLabel = pick.model ? model?.label ?? pick.model : t('pickDefault');
   // Without a pick the session starts on the catalog's default, so its thinking levels and default level are the ones offered.
@@ -1012,8 +1038,12 @@ function QuotaChip({ quota, t }: { quota: Quota | undefined; t: T }) {
   }
   // External Harness quota is served stale-while-revalidate (a probe spawns a CLI process): it follows turns, not the poll.
   // One line in the panel; a longer plan name ends in an ellipsis, with the whole text on hover.
-  const foot = t('quotaSource', { source: quota.kind === 'windows' && quota.plan ? `${quota.source} · ${quota.plan}` : quota.source,
-    sync: quota.source === 'codex' || quota.source === 'claude-code' || quota.source === 'antigravity' ? t('sync.turn') : t('sync.poll') });
+  const sourceMeta = knownHarnessMeta.get(quota.source);
+  const isBuiltinExternal = (BUILTIN_EXTERNAL_HARNESSES as readonly string[]).includes(quota.source);
+  const isExternalSource = isBuiltinExternal || Boolean(sourceMeta && sourceMeta.kind !== 'dsh');
+  const sourceName = !isBuiltinExternal && sourceMeta && sourceMeta.kind !== 'dsh' ? sourceMeta.label : quota.source;
+  const foot = t('quotaSource', { source: quota.kind === 'windows' && quota.plan ? `${sourceName} · ${quota.plan}` : sourceName,
+    sync: isExternalSource ? t('sync.turn') : t('sync.poll') });
   return <div ref={root} className="hp-anchor">
     <button type="button" className={`hp-chip${level}`} aria-label={t('quotaAria')} aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen(v => !v)}>
       {trigger}<Chevron open={open} />
@@ -1132,8 +1162,8 @@ export function SecretPanel({ sessionId, read, answer }: { sessionId: string; re
 }
 
 // ---- left slot: Harness chip + quota chip ----
-const names: Record<State['harness'], string> = { dsh: '', codex: 'Codex', 'claude-code': 'Claude Code', antigravity: 'Antigravity' };
 export function HarnessSelect({ sessionId, useSessions, read, select, quota, viewing, modelProvider, changed, subscribe, secretStatus, answerSecret, recover, confirmRewind, t }: LeftProps) {
+  useHarnessCatalog();
   const [state,setState] = useState<State>();
   const [revision, setRevision] = useState(0);
   useEffect(() => subscribe?.(() => setRevision(value => value + 1)), [subscribe]);
@@ -1152,6 +1182,7 @@ export function HarnessSelect({ sessionId, useSessions, read, select, quota, vie
     void read(sessionId).then(next => { if (generation.current === version) {
       setState(next);
       setKnownAvailableHarnesses(next.availableHarnesses);
+      setKnownHarnessCatalog(next.harnessCatalog);
       const key = `${sessionId}\0${next.harness}`;
       if (reported.current !== key) { reported.current = key; changed(sessionId, next.harness); }
     } })
@@ -1161,7 +1192,7 @@ export function HarnessSelect({ sessionId, useSessions, read, select, quota, vie
   useEffect(() => {
     if (!open) return;
     let live = true;
-    void read(sessionId).then(next => { if (live) { setState(next); setKnownAvailableHarnesses(next.availableHarnesses); } }, () => {});
+    void read(sessionId).then(next => { if (live) { setState(next); setKnownAvailableHarnesses(next.availableHarnesses); setKnownHarnessCatalog(next.harnessCatalog); } }, () => {});
     return () => { live = false; };
   }, [open, sessionId, read]);
   // Switching the session's model provider changes whose account the quota describes, so the provider joins the
@@ -1177,7 +1208,7 @@ export function HarnessSelect({ sessionId, useSessions, read, select, quota, vie
     try {
       const result = await select(sessionId, next);
       if (generation.current !== version) return;
-      setState(result); setKnownAvailableHarnesses(result.availableHarnesses); changed(sessionId, result.harness);
+      setState(result); setKnownAvailableHarnesses(result.availableHarnesses); setKnownHarnessCatalog(result.harnessCatalog); changed(sessionId, result.harness);
     } catch(error) { if (generation.current === version) setError(error instanceof Error ? error.message : String(error)); }
     finally { if (generation.current === version) setBusy(false); }
   }
@@ -1190,10 +1221,10 @@ export function HarnessSelect({ sessionId, useSessions, read, select, quota, vie
     <div ref={root} className="hp-anchor">
       <button type="button" className="hp-chip" aria-label={t('harness')} aria-haspopup="menu" aria-expanded={open} title={disabled && state ? t('locked') : undefined}
         disabled={disabled} onClick={() => setOpen(v => !v)}>
-        <span className="hp-chip-label">{current === 'dsh' ? t('native') : names[current]}</span><Chevron open={open} />
+        <span className="hp-chip-label">{harnessLabel(current, t)}</span><Chevron open={open} />
       </button>
       {open && <div className="hp-menu hp-menu-left" role="menu" aria-label={t('harness')}>
-        {menuHarnesses.map(id => <Option key={id} label={id === 'dsh' ? t('native') : names[id]} selected={current === id} onClick={() => void choose(id)} />)}
+        {menuHarnesses.map(id => <Option key={id} label={harnessLabel(id, t)} selected={current === id} onClick={() => void choose(id)} />)}
       </div>}
     </div>
     {/* Only "not logged in" earns composer-row space; the identity labels (plan, API key, external backend) do not. */}
@@ -1243,7 +1274,7 @@ export function HarnessPermission({ sessionId, locked, useSessions, read, models
   const current = modes.find(mode => mode.id === state.permission) ?? (state.permission ? { id: state.permission, label: state.permission, dangerous: false }
     : modes.find(mode => mode.id === catalog?.defaultPermissionModeId) ?? modes[0]);
   if (!current) return null;
-  const label = (id: string, fallback: string) => state.harness === 'antigravity' && id === 'default'
+  const label = (id: string, fallback: string) => harnessKind(state.harness) === 'antigravity' && id === 'default'
     ? t('mode.agent-full-access') : modeLabel(t, id, fallback);
   const selectable = modes.length > 0;
   const disabled = !selectable || locked || busy || !!summary?.running || state.recoveryRequired;
@@ -1313,7 +1344,7 @@ export function HarnessModel({ sessionId, locked, useSessions, read, models, sel
   const effective = state.thinking ?? catalog?.defaultThinkingOptionId ?? null;
   const effortOption = efforts.find(option => option.id === effective);
   const effortText = efforts.length ? (effortOption ? effortLabel(t, effortOption.id, effortOption.label) : effective ?? t('effortDefault')) : undefined;
-  const configs = (catalog?.configOptions ?? []).filter(option => supportsModelConfig(state.harness, state.model ?? catalog?.defaultModel?.id, option.id));
+  const configs = (catalog?.configOptions ?? []).filter(option => supportsModelConfig(state.harness, state.model ?? catalog?.defaultModel?.id, option.id, harnessKind(state.harness)));
   const disabled = locked || busy || !!summary?.running || state.recoveryRequired;
   return <div ref={root} className="hp-root hp-model-seat">
     <div className="hp-anchor">
@@ -1369,7 +1400,7 @@ export function HarnessModel({ sessionId, locked, useSessions, read, models, sel
 }
 
 // ---- Settings page: the plugin's live configuration; DSH Settings validates each edit and persists it in the profile ----
-type SettingsSectionInjected = { hooks: { harnessSettings: ConfigForm<Settings> }; form: ConfigForm<Settings>; loadAvailableHarnesses?: () => Promise<State['harness'][]> };
+type SettingsSectionInjected = { hooks: { harnessSettings: ConfigForm<Settings> }; form: ConfigForm<Settings>; loadAvailableHarnesses?: () => Promise<State['harness'][]>; loadHarnessCatalog?: () => Promise<HarnessMeta[]> };
 type SettingsSectionProps = PropsRuntime<'settings.section'> & PropsLocale<'harness'> & InjectFace<SettingsSectionInjected>;
 type SettingField = keyof Settings;
 
@@ -1413,16 +1444,17 @@ function DraftInput({ value, label, numeric, multiline, disabled, onCommit }: { 
 function Toggle({ checked, label, disabled, onChange }: { checked: boolean; label: string; disabled: boolean; onChange: (checked: boolean) => void }) {
   return <button type="button" role="switch" aria-checked={checked} aria-label={label} className="hp-switch" disabled={disabled} onClick={() => onChange(!checked)}><span className="hp-switch-thumb" /></button>;
 }
-export function HarnessSettingsSection({ useHarnessSettings, form, loadAvailableHarnesses, t }: SettingsSectionProps) {
+export function HarnessSettingsSection({ useHarnessSettings, form, loadAvailableHarnesses, loadHarnessCatalog, t }: SettingsSectionProps) {
+  useHarnessCatalog();
   const snapshot = useHarnessSettings(value => value);
   const [failed, setFailed] = useState<SettingField>();
   const [available, setAvailable] = useState<readonly State['harness'][]>(ALL_HARNESSES);
   useEffect(() => {
-    if (!loadAvailableHarnesses) return;
     let live = true;
-    void loadAvailableHarnesses().then(next => { if (live && next.length) { setAvailable(next); setKnownAvailableHarnesses(next); } }, () => {});
+    if (loadHarnessCatalog) void loadHarnessCatalog().then(next => { if (live && next.length) setKnownHarnessCatalog(next); }, () => {});
+    if (loadAvailableHarnesses) void loadAvailableHarnesses().then(next => { if (live && next.length) { setAvailable(next); setKnownAvailableHarnesses(next); } }, () => {});
     return () => { live = false; };
-  }, [loadAvailableHarnesses]);
+  }, [loadAvailableHarnesses, loadHarnessCatalog]);
   const value = snapshot.value;
   if (snapshot.status !== 'ready' || !value) return <div className="hp-set">
     <h2 className="hp-set-page">{t('settingsNav')}</h2>
@@ -1458,7 +1490,7 @@ export function HarnessSettingsSection({ useHarnessSettings, form, loadAvailable
     {disabled && <p className="hp-set-intro" role="note">{t('settingsReadOnly')}</p>}
     {group('settingsGroup.sessions', <>
       {row('defaultHarness', <SettingSelect label={label('defaultHarness')} disabled={disabled} value={savedDefault}
-        options={[{ value: 'last', label: t('lastHarness') }, ...defaultOptions.map(id => ({ value: id, label: id === 'dsh' ? t('native') : names[id] }))]}
+        options={[{ value: 'last', label: t('lastHarness') }, ...defaultOptions.map(id => ({ value: id, label: harnessLabel(id, t) }))]}
         onChange={next => settle('defaultHarness', form.set('defaultHarness', next))} />)}
       {row('idleCloseSeconds', number('idleCloseSeconds'))}
     </>)}
@@ -1934,7 +1966,7 @@ const FISH_LOGO_PATH = 'M22.9168 1.43018C22.6713 1.31018 22.5658 1.53918 22.4223
 const OPENAI_PATH = 'M22.2819 9.8211a5.9847 5.9847 0 0 0-.5157-4.9108 6.0462 6.0462 0 0 0-6.5098-2.9A6.0651 6.0651 0 0 0 4.9807 4.1818a5.9847 5.9847 0 0 0-3.9977 2.9 6.0462 6.0462 0 0 0 .7427 7.0966 5.98 5.98 0 0 0 .511 4.9107 6.051 6.051 0 0 0 6.5146 2.9001A5.9847 5.9847 0 0 0 13.2599 24a6.0557 6.0557 0 0 0 5.7718-4.2058 5.9894 5.9894 0 0 0 3.9977-2.9001 6.0557 6.0557 0 0 0-.7475-7.0729zm-9.022 12.6081a4.4755 4.4755 0 0 1-2.8764-1.0408l.1419-.0804 4.7783-2.7582a.7948.7948 0 0 0 .3927-.6813v-6.7369l2.02 1.1686a.071.071 0 0 1 .038.052v5.5826a4.504 4.504 0 0 1-4.4945 4.4944zm-9.6607-4.1254a4.4708 4.4708 0 0 1-.5346-3.0137l.142.0852 4.783 2.7582a.7712.7712 0 0 0 .7806 0l5.8428-3.3685v2.3324a.0804.0804 0 0 1-.0332.0615L9.74 19.9502a4.4992 4.4992 0 0 1-6.1408-1.6464zM2.3408 7.8956a4.485 4.485 0 0 1 2.3655-1.9728V11.6a.7664.7664 0 0 0 .3879.6765l5.8144 3.3543-2.0201 1.1685a.0757.0757 0 0 1-.071 0l-4.8303-2.7865A4.504 4.504 0 0 1 2.3408 7.872zm16.5963 3.8558L13.1038 8.364 15.1192 7.2a.0757.0757 0 0 1 .071 0l4.8303 2.7913a4.4944 4.4944 0 0 1-.6765 8.1042v-5.6772a.79.79 0 0 0-.407-.667zm2.0107-3.0231l-.142-.0852-4.7735-2.7818a.7759.7759 0 0 0-.7854 0L9.409 9.2297V6.8974a.0662.0662 0 0 1 .0284-.0615l4.8303-2.7866a4.4992 4.4992 0 0 1 6.6802 4.66zM8.3065 12.863l-2.02-1.1638a.0804.0804 0 0 1-.038-.0567V6.0742a4.4992 4.4992 0 0 1 7.3757-3.4537l-.142.0805L8.704 5.459a.7948.7948 0 0 0-.3927.6813zm1.0976-2.3654l2.602-1.4998 2.6069 1.4998v2.9994l-2.5974 1.4997-2.6067-1.4997Z';
 const CLAUDE_PATH = 'm4.7144 15.9555 4.7174-2.6471.079-.2307-.079-.1275h-.2307l-.7893-.0486-2.6956-.0729-2.3375-.0971-2.2646-.1214-.5707-.1215-.5343-.7042.0546-.3522.4797-.3218.686.0608 1.5179.1032 2.2767.1578 1.6514.0972 2.4468.255h.3886l.0546-.1579-.1336-.0971-.1032-.0972L6.973 9.8356l-2.55-1.6879-1.3356-.9714-.7225-.4918-.3643-.4614-.1578-1.0078.6557-.7225.8803.0607.2246.0607.8925.686 1.9064 1.4754 2.4893 1.8336.3643.3035.1457-.1032.0182-.0728-.164-.2733-1.3539-2.4467-1.445-2.4893-.6435-1.032-.17-.6194c-.0607-.255-.1032-.4674-.1032-.7285L6.287.1335 6.6997 0l.9957.1336.419.3642.6192 1.4147 1.0018 2.2282 1.5543 3.0296.4553.8985.2429.8318.091.255h.1579v-.1457l.1275-1.706.2368-2.0947.2307-2.6957.0789-.7589.3764-.9107.7468-.4918.5828.2793.4797.686-.0668.4433-.2853 1.8517-.5586 2.9021-.3643 1.9429h.2125l.2429-.2429.9835-1.3053 1.6514-2.0643.7286-.8196.85-.9046.5464-.4311h1.0321l.759 1.1293-.34 1.1657-1.0625 1.3478-.8804 1.1414-1.2628 1.7-.7893 1.36.0729.1093.1882-.0183 2.8535-.607 1.5421-.2794 1.8396-.3157.8318.3886.091.3946-.3278.8075-1.967.4857-2.3072.4614-3.4364.8136-.0425.0304.0486.0607 1.5482.1457.6618.0364h1.621l3.0175.2247.7892.522.4736.6376-.079.4857-1.2142.6193-1.6393-.3886-3.825-.9107-1.3113-.3279h-.1822v.1093l1.0929 1.0686 2.0035 1.8092 2.5075 2.3314.1275.5768-.3218.4554-.34-.0486-2.2039-1.6575-.85-.7468-1.9246-1.621h-.1275v.17l.4432.6496 2.3436 3.5214.1214 1.0807-.17.3521-.6071.2125-.6679-.1214-1.3721-1.9246L14.38 17.959l-1.1414-1.9428-.1397.079-.674 7.2552-.3156.3703-.7286.2793-.6071-.4614-.3218-.7468.3218-1.4753.3886-1.9246.3157-1.53.2853-1.9004.17-.6314-.0121-.0425-.1397.0182-1.4328 1.9672-2.1796 2.9446-1.7243 1.8456-.4128.164-.7164-.3704.0667-.6618.4008-.5889 2.386-3.0357 1.4389-1.882.929-1.0868-.0062-.1579h-.0546l-6.3385 4.1164-1.1293.1457-.4857-.4554.0608-.7467.2307-.2429 1.9064-1.3114Z';
 const svg = (viewBox: string, path: string) => `url("data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="${viewBox}"><path d="${path}"/></svg>`)}")`;
-const logos: Record<State['harness'], { mask: string; color: string }> = {
+const logos: Record<HarnessMeta['kind'], { mask: string; color: string }> = {
   dsh: { color: '#4D6BFE', mask: svg('0 0 23.16 17.04', FISH_LOGO_PATH) },
   codex: { color: '#10A37F', mask: svg('0 0 24 24', OPENAI_PATH) },
   antigravity: { color: '#4285F4', mask: svg('0 0 24 24', 'M2 20 10 4h4l8 16h-5l-5-11-5 11z') },
@@ -1944,12 +1976,9 @@ const delegatedMask = `url("data:image/svg+xml,${encodeURIComponent('<svg xmlns=
 const emptyStatusCell = '>span:first-child:is(:empty,:has(> [data-slot="sidebar.session.row.leading"]:empty))';
 // Desktop expanded sidebar root (skipping collapsed rail and dsh-remote-control's phone drawer, which styles its own header).
 const sidebarRoot = 'html:not(:has(style[data-dsh-remote-control-drawer-selection])) [class*="_sidebarCol"] [class*="_root"]:has(>[class*="_logoRow"]):not([class*="_collapsed"])';
-const markStyles = Object.entries(logos).map(([harness, { mask, color }]) =>
-  `[data-hp-harness="${harness}"]${emptyStatusCell}::before,[data-hp-harness="${harness}"]:not([data-hp-closed])>span:first-child::before{content:"";width:14px;height:14px;background:${color};-webkit-mask:${mask} center/contain no-repeat;mask:${mask} center/contain no-repeat}`
-  // The host paints the selected row with its hover gray; tint it with the session's Harness color instead.
-  + `\n[role="treeitem"][aria-selected="true"][data-hp-harness="${harness}"]{--hp-tint:${color};background:${color}3D}`).join('\n')
+const COMMON_MARK_STYLES =
   // The selected tint breathes around its static level.
-  + `\n[role="treeitem"][aria-selected="true"][data-hp-harness]{animation:hp-row-breathe 2.4s ease-in-out infinite}`
+  `\n[role="treeitem"][aria-selected="true"][data-hp-harness]{animation:hp-row-breathe 2.4s ease-in-out infinite}`
   + `\n@keyframes hp-row-breathe{0%,100%{background:color-mix(in srgb,var(--hp-tint) 14%,transparent)}50%{background:color-mix(in srgb,var(--hp-tint) 36%,transparent)}}`
   // A running row already breathes through its logo, so the selected row drops its background.
   + `\n[role="treeitem"][aria-selected="true"][data-hp-harness][data-hp-running]{background:transparent;animation:none}`
@@ -1986,6 +2015,23 @@ const markStyles = Object.entries(logos).map(([harness, { mask, color }]) =>
   + `\n[data-hp-delegated]${emptyStatusCell}{position:relative}[data-hp-delegated]${emptyStatusCell}::after{content:"";position:absolute;right:-2px;bottom:0;width:9px;height:9px;background:#4D6BFE;-webkit-mask:${delegatedMask} center/contain no-repeat;mask:${delegatedMask} center/contain no-repeat}`
   // Closed sessions (no live Harness process, or an unloaded DSH agent) show the logo and badge in gray.
   + `\n[data-hp-closed]${emptyStatusCell}::before,[data-hp-closed]${emptyStatusCell}::after{background:var(--dsw-alias-label-tertiary)}`;
+function buildMarkStyles(catalog: readonly HarnessMeta[] = BUILTIN_HARNESS_META): string {
+  const merged = new Map<string, HarnessMeta>(BUILTIN_HARNESS_META.map(item => [item.id, item]));
+  for (const item of catalog) merged.set(item.id, item);
+  const perHarness = [...merged.values()].flatMap(item => {
+    if (!HARNESS_SELECTION_PATTERN.test(item.id)) return [];
+    const base = logos[item.kind];
+    if (!base) return [];
+    const color = item.color && HEX_COLOR_PATTERN.test(item.color) ? item.color : base.color;
+    return [
+      `[data-hp-harness="${item.id}"]${emptyStatusCell}::before,[data-hp-harness="${item.id}"]:not([data-hp-closed])>span:first-child::before{content:"";width:14px;height:14px;background:${color};-webkit-mask:${base.mask} center/contain no-repeat;mask:${base.mask} center/contain no-repeat}`
+      // The host paints the selected row with its hover gray; tint it with the session's Harness color instead.
+      + `\n[role="treeitem"][aria-selected="true"][data-hp-harness="${item.id}"]{--hp-tint:${color};background:${color}3D}`,
+    ];
+  }).join('\n');
+  return perHarness + COMMON_MARK_STYLES;
+}
+const markStyles = buildMarkStyles();
 /**
  * Mirror each panel launcher's accessible label to `title` while the expanded icon bar hides its text
  * (the host disables its own Tooltip while wide), and remove it in the collapsed rail or phone drawer.
@@ -2100,8 +2146,10 @@ export async function apply(ctx: Context): Promise<void> {
   ctx.effect(() => {
     const style=document.createElement('style');
     style.setAttribute('data-plugin', 'dsh-harness-provider');
-    style.textContent=markStyles;
-    document.head.append(style);return ()=>style.remove();
+    const syncStyle = () => { style.textContent = buildMarkStyles(currentHarnessCatalog()); };
+    syncStyle();
+    const stop = subscribeHarnessCatalog(syncStyle);
+    document.head.append(style);return ()=>{stop();style.remove();};
   }, 'harness: sidebar mark styles');
   // Harness per session for the composer menus; the selector reports every switch, a failed read is retried next time.
   const harnesses = new Map<string, Promise<State['harness']>>();
@@ -2114,6 +2162,7 @@ export async function apply(ctx: Context): Promise<void> {
     return harness;
   };
   ctx.inject(['sessions', 'remote.harness'], scope => {
+    refreshAvailable(scope.remote.harness);
     let nativeSeats: Array<()=>void> = [];
     const known = new Map<string,State['harness']>();
     // Harness, delegation and running state per session id for sidebar marks; visible rows are re-read on an interval and when the session list changes.
@@ -2396,16 +2445,19 @@ export async function apply(ctx: Context): Promise<void> {
   });
   const availableHarnessesOf = (harness?: Api) => async () => typeof harness?.availableHarnesses === 'function'
     ? value(harness.availableHarnesses({})) : [...ALL_HARNESSES];
+  const harnessCatalogOf = (harness?: Api) => async () => typeof harness?.harnessCatalog === 'function'
+    ? value(harness.harnessCatalog({})) : [...BUILTIN_HARNESS_META];
   // The Settings nav row, after Agent presets; present only while the Host serves this plugin's configuration.
   ctx.inject(['slots', 'configForms', 'remote.harness'], scope => {
     const t = ctx.locale.bind('harness'), form = scope.configForms.get<Settings>(SETTINGS_ENTRY);
     if (processLocalForm(form)) return;
     settingsForm = form;
     const loadAvailableHarnesses = availableHarnessesOf(scope.remote?.harness);
+    const loadHarnessCatalog = harnessCatalogOf(scope.remote?.harness);
     scope.effect(() => () => { if (settingsForm === form) settingsForm = undefined; }, 'harness: settings form');
     scope.effect(() => scope.configForms.whileServed([SETTINGS_ENTRY], () => scope.slots.inject('settings.section', () => scope.slots.register({
       name: 'settings.section', id: 'harness', order: 25, label: () => t('settingsNav'), locale: 'harness',
-      inject: () => ({ hooks: { harnessSettings: form }, form, loadAvailableHarnesses }),
+      inject: () => ({ hooks: { harnessSettings: form }, form, loadAvailableHarnesses, loadHarnessCatalog }),
     }, HarnessSettingsSection))), 'harness: settings page');
   });
   // A legacy remote browser (before the Host persisted browser preferences) gets a process-local Host form that never
@@ -2415,6 +2467,7 @@ export async function apply(ctx: Context): Promise<void> {
     if (!processLocalForm(scope.configForms.get<Settings>(SETTINGS_ENTRY))) return;
     const t = ctx.locale.bind('harness'), form = remoteSettingsForm(scope.remote.harness);
     const loadAvailableHarnesses = availableHarnessesOf(scope.remote.harness);
+    const loadHarnessCatalog = harnessCatalogOf(scope.remote.harness);
     const reload = () => { void form.load().catch(() => {}); };
     settingsForm = form;
     scope.effect(() => () => { if (settingsForm === form) settingsForm = undefined; }, 'harness: remote settings form');
@@ -2424,7 +2477,7 @@ export async function apply(ctx: Context): Promise<void> {
         const ready = form.getSnapshot().status === 'ready';
         if (ready && !off) off = scope.slots.inject('settings.section', () => scope.slots.register({
           name: 'settings.section', id: 'harness', order: 25, label: () => t('settingsNav'), locale: 'harness',
-          inject: () => ({ hooks: { harnessSettings: form }, form, loadAvailableHarnesses }),
+          inject: () => ({ hooks: { harnessSettings: form }, form, loadAvailableHarnesses, loadHarnessCatalog }),
         }, HarnessSettingsSection));
         else if (!ready && off) { off(); off = undefined; }
       };

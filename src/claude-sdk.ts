@@ -253,7 +253,7 @@ export class ClaudeInspector {
   readonly #input = new PushableInput<SDKUserMessage>();
   #query: Query | null = null;
 
-  constructor(private readonly options: { command?: string; configDir?: string; environment: NodeJS.ProcessEnv; cwd: string; closeTimeoutMs: number; queryFactory?: QueryFactory }) {}
+  constructor(private readonly options: { command?: string; configDir?: string; args?: readonly string[]; environment: NodeJS.ProcessEnv; cwd: string; closeTimeoutMs: number; queryFactory?: QueryFactory }) {}
 
   async account(): Promise<{ usage: Awaited<ReturnType<Query['usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET']>>; email?: string } | null> {
     const activeQuery = this.#create();
@@ -279,14 +279,19 @@ export class ClaudeInspector {
   #create(): Query {
     const { options } = this;
     const executable = resolveClaudeExecutable(options.environment, options.command);
+    const environment = { ...withReclaudeEnvironment(executable, withClaudeConfigDir(options.environment, options.configDir)) };
+    delete environment.DSH_CLAUDE_EXTRA_ARGS;
+    const extraArgs = options.args?.length ? { DSH_CLAUDE_EXTRA_ARGS: JSON.stringify(options.args) } : {};
     return this.#query = (options.queryFactory ?? query)({
       prompt: this.#input,
       options: {
         cwd: options.cwd, pathToClaudeCodeExecutable: executable,
         settingSources: ['user'], permissionMode: 'default', tools: [], persistSession: false, includePartialMessages: false,
-        env: withNodeOnPath({ ...withReclaudeEnvironment(executable, withClaudeConfigDir(options.environment, options.configDir)), CLAUDE_AGENT_SDK_CLIENT_APP: CLIENT_APP }),
+        env: withNodeOnPath({ ...environment, ...extraArgs, CLAUDE_AGENT_SDK_CLIENT_APP: CLIENT_APP }),
         spawnClaudeCodeProcess: (spawnOptions: SpawnOptions) => {
-          const child = spawn(spawnOptions.command, spawnOptions.args, { cwd: spawnOptions.cwd, env: spawnOptions.env, signal: spawnOptions.signal, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+          const spawnEnv = { ...spawnOptions.env };
+          delete spawnEnv.DSH_CLAUDE_EXTRA_ARGS;
+          const child = spawn(spawnOptions.command, spawnOptions.args, { cwd: spawnOptions.cwd, env: spawnEnv, signal: spawnOptions.signal, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
           child.stderr.resume();
           this.#children.push(child);
           return child;

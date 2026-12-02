@@ -4,11 +4,23 @@
  * snapshot on every use, so an edit applies to the next request, cache fill or session without a restart.
  */
 import Schema from '@deepseek-ai/schemastery';
+import { CUSTOM_HARNESS_ID_PATTERN, EXTERNAL_HARNESS_ID_PATTERN, HARNESS_SELECTION_PATTERN, HEX_COLOR_PATTERN } from './contracts.js';
 import { feedbackInstructions } from './feedback.js';
 
 // No `.max(Infinity)` for an unbounded field: DSH Settings sends the schema as JSON, where Infinity becomes null and the
 // page's rebuilt schema would then reject every value.
 const count = (min: number, value: number, max?: number) => (max === undefined ? Schema.natural().min(min) : Schema.natural().min(min).max(max)).default(value).volatile();
+const customHarnessSchema = Schema.object({
+  id: Schema.string().pattern(CUSTOM_HARNESS_ID_PATTERN).required(),
+  label: Schema.string(),
+  kind: Schema.union(['codex', 'claude-code']).required(),
+  command: Schema.string().pattern(/\S/).required(),
+  configDir: Schema.string(),
+  args: Schema.array(Schema.string()),
+  env: Schema.dict(Schema.string()),
+  dshModels: Schema.boolean().default(false),
+  color: Schema.string().pattern(HEX_COLOR_PATTERN),
+});
 export const Config = Schema.object({
   /** Plugin state directory; not live, since sidecars would have to move with it. */
   root: Schema.string(),
@@ -19,12 +31,14 @@ export const Config = Schema.object({
   claudeCommand: Schema.string().volatile(),
   /** Explicit Claude Code configuration directory (`CLAUDE_CONFIG_DIR`); unset falls back to env or reclaude's active binding. */
   claudeConfigDir: Schema.string().volatile(),
-  defaultHarness: Schema.union(['last', 'dsh', 'codex', 'claude-code', 'antigravity']).default('last').volatile(),
+  /** Extra isolated Harnesses backed by `codex` or `claude-code`; YAML-only, never edited from DSH Settings. */
+  customHarnesses: Schema.array(customHarnessSchema).default([]),
+  defaultHarness: Schema.string().pattern(/^(?:last|dsh|(?!harness$)[a-z0-9][a-z0-9_-]{0,63})$/).default('last').volatile(),
   idleCloseSeconds: count(5, 60),
-  delegateHarnesses: Schema.array(Schema.union(['dsh', 'codex', 'claude-code', 'antigravity'])).default(['codex']).volatile(),
+  delegateHarnesses: Schema.array(Schema.string().pattern(HARNESS_SELECTION_PATTERN)).default(['codex']).volatile(),
   delegateReportBack: Schema.boolean().default(false).volatile(),
   delegateWorktree: Schema.boolean().default(false).volatile(),
-  discussHarnesses: Schema.array(Schema.union(['codex', 'claude-code', 'antigravity'])).default(['codex', 'claude-code']).volatile(),
+  discussHarnesses: Schema.array(Schema.string().pattern(EXTERNAL_HARNESS_ID_PATTERN)).default(['codex', 'claude-code']).volatile(),
   progressFeedback: Schema.boolean().default(true).volatile(),
   progressFeedbackText: Schema.string().role('textarea').default(feedbackInstructions).volatile(),
   requestTimeoutSeconds: count(5, 60),
@@ -44,6 +58,46 @@ export const Config = Schema.object({
   acpStderr: Schema.boolean().default(false).volatile(),
 });
 type Parsed = ReturnType<typeof Config>;
+export type CustomHarnessEntry = Parsed['customHarnesses'][number];
+export interface NormalizedCustomHarness {
+  id: string;
+  label: string;
+  kind: 'codex' | 'claude-code';
+  command: string;
+  configDir?: string;
+  args?: string[];
+  env?: Record<string, string>;
+  dshModels: boolean;
+  color?: string;
+}
+/** Deduplicates custom harnesses by `id` (keeping the first) and normalizes optional fields. */
+export function normalizeCustomHarnesses(entries: readonly CustomHarnessEntry[] | undefined): NormalizedCustomHarness[] {
+  if (!entries?.length) return [];
+  const seen = new Set<string>();
+  const normalized: NormalizedCustomHarness[] = [];
+  for (const entry of entries) {
+    if (seen.has(entry.id)) {
+      console.warn(`[harness] duplicate customHarness id ignored: ${entry.id}`);
+      continue;
+    }
+    seen.add(entry.id);
+    const configDir = entry.configDir?.trim() || undefined;
+    const args = entry.args?.length ? [...entry.args] : undefined;
+    const env = entry.env && Object.keys(entry.env).length ? { ...entry.env } : undefined;
+    normalized.push({
+      id: entry.id,
+      label: entry.label?.trim() || entry.id,
+      kind: entry.kind,
+      command: entry.command.trim(),
+      ...(configDir ? { configDir } : {}),
+      ...(args ? { args } : {}),
+      ...(env ? { env } : {}),
+      dshModels: entry.dshModels === true,
+      ...(entry.color ? { color: entry.color } : {}),
+    });
+  }
+  return normalized;
+}
 /** One snapshot of the live settings. */
 export type Settings = { readonly [K in Exclude<keyof Parsed, 'root'>]-?: Parsed[K] extends { get(): infer V } ? V : Parsed[K] };
 export type SettingsSource = () => Settings;

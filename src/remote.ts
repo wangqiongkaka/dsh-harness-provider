@@ -1,13 +1,20 @@
 import { z } from 'zod';
 import type { InvocationDescriptor } from '@deepseek-ai/dsh-typert-protocol';
+import { EXTERNAL_HARNESS_ID_PATTERN, HARNESS_SELECTION_PATTERN, HEX_COLOR_PATTERN } from './contracts.js';
 
 /** The profile entry id `cordis.patch.yml` installs this plugin under; DSH Settings addresses its form by it. */
 export const SETTINGS_ENTRY = 'harness-plugin';
-const externalHarness = z.enum(['codex', 'claude-code', 'antigravity']);
-export const selection = z.enum(['dsh', ...externalHarness.options]);
+const externalHarness = z.string().regex(EXTERNAL_HARNESS_ID_PATTERN, '无效的外部 Harness ID');
+export const selection = z.string().regex(HARNESS_SELECTION_PATTERN, '无效的 Harness ID');
+export const harnessMetaSchema = z.object({
+  id: selection,
+  label: z.string().min(1),
+  kind: z.enum(['dsh', 'codex', 'claude-code', 'antigravity']),
+  color: z.string().regex(HEX_COLOR_PATTERN).optional(),
+}).strict();
 export const address = z.object({ sessionId: z.string().min(1) }).strict();
 export const stateSchema = z.object({
-  harness: selection, availableHarnesses: z.array(selection).optional(), locked: z.boolean(), model: z.string().nullable(), thinking: z.string().nullable(), permission: z.string().nullable(),
+  harness: selection, availableHarnesses: z.array(selection).optional(), harnessCatalog: z.array(harnessMetaSchema).optional(), locked: z.boolean(), model: z.string().nullable(), thinking: z.string().nullable(), permission: z.string().nullable(),
   authStatus: z.object({ kind: z.string(), label: z.string(), detail: z.string().optional(), account: z.object({ email: z.string().optional(), plan: z.string().optional(), organization: z.string().optional() }).optional() }).optional(),
   configs: z.record(z.string(), z.union([z.string(), z.boolean()])),
   /** Ids of the other registered projects this session's Harness may also work in. */
@@ -75,7 +82,7 @@ const delegationAttachmentSchema = z.discriminatedUnion('type', [
 export const modelPick = z.object({ model: z.string().min(1).max(200).optional(), thinking: z.string().min(1).max(100).optional() }).strict();
 export const delegateFromUserRequest = address.extend({
   requestId: z.string().min(1).max(128), harness: selection.optional(),
-  harnesses: z.array(selection).min(1, '至少选择一个 Harness').max(4).refine(values => new Set(values).size === values.length, '不能重复选择 Harness').optional(),
+  harnesses: z.array(selection).min(1, '至少选择一个 Harness').max(16).refine(values => new Set(values).size === values.length, '不能重复选择 Harness').optional(),
   prompt: z.string().max(64_000), title: z.string().trim().min(1).max(80).optional(),
   reportBack: z.boolean().default(false), worktree: z.boolean().default(false), attachments: z.array(delegationAttachmentSchema).max(20).default([]),
   picks: z.partialRecord(externalHarness, modelPick).default({}),
@@ -85,10 +92,10 @@ export const delegateFromUserRequest = address.extend({
   .refine(request => !request.harnesses || !request.harness, { message: '不能同时指定 harness 和 harnesses' })
   .transform(({ harness, harnesses, ...request }) => ({ ...request, harnesses: harnesses ?? [harness!] }))
   .refine(request => request.prompt.trim() || request.attachments.length, { message: '请输入任务或上传附件' })
-  .refine(request => !request.worktree || !request.harnesses.includes('dsh'), { message: '独立 worktree 仅支持 Codex / Claude Code / Antigravity' });
+  .refine(request => !request.worktree || !request.harnesses.includes('dsh'), { message: '独立 worktree 仅支持 Codex / Claude Code / Antigravity 及自定义外部 Harness' });
 export const startDiscussionFromUserRequest = address.extend({
   requestId: z.string().min(1).max(128), prompt: z.string().max(64_000), attachments: z.array(delegationAttachmentSchema).max(20).default([]),
-  harnesses: z.array(externalHarness).min(1, '至少选择一个 Harness').max(3)
+  harnesses: z.array(externalHarness).min(1, '至少选择一个 Harness').max(4)
     .refine(values => new Set(values).size === values.length, '不能重复选择 Harness').optional(),
 }).refine(request => request.prompt.trim() || request.attachments.length, { message: '请输入讨论任务或上传附件' });
 // No sessionId yet when a leading skill of the source session runs first; the delegation starts after that turn.
@@ -134,7 +141,7 @@ export const descriptors: InvocationDescriptor[] = [
   ['recover', recoveryRequest, recoverySchema], ['rollback', address, stateSchema], ['edit', editRequest, stateSchema],
   ['previewRewind', rewindRequest, rewindPreviewSchema], ['confirmRewind', confirmRewindRequest, stateSchema],
   ['secretStatus', address, secretStatusSchema], ['answerSecret', secretAnswerRequest, z.object({ accepted: z.boolean() })],
-  ['state', address, stateSchema], ['select', selectRequest, stateSchema], ['availableHarnesses', z.object({}).strict(), z.array(selection)],
+  ['state', address, stateSchema], ['select', selectRequest, stateSchema], ['availableHarnesses', z.object({}).strict(), z.array(selection)], ['harnessCatalog', z.object({}).strict(), z.array(harnessMetaSchema)],
   ['models', modelsRequest, modelsSchema], ['selectModel', modelRequest, stateSchema],
   ['selectThinking', thinkingRequest, stateSchema], ['selectPermission', permissionRequest, stateSchema], ['selectConfig', configRequest, stateSchema], ['linkProjects', linkRequest, stateSchema], ['directories', directoriesRequest, directoriesSchema],
   ['usage', address, usageSchema], ['harnesses', harnessesRequest, harnessesSchema], ['completions', harnessesRequest, completionsSchema], ['quota', address, quotaSchema],

@@ -21,6 +21,9 @@ const quietBypassNotice = {
       const inputWait = '    if (params.autoResolutionMs === null) {';
       if (source.split(inputWait).length !== 2) throw new Error('codex-acp user input wait seam changed');
       source = source.replace(inputWait, '    if (params.isBlocking === true || params.autoResolutionMs == null) {');
+      const codexSpawnSeam = 'function startCodexConnection(codexPath, env, appServerStartupArgs = ["app-server"], options = {}) {\n  const spawnEnv = env ?? process.env;\n  let codex;\n  if (codexPath) {\n    codex = process.platform === "win32" ? (0, import_cross_spawn.default)(codexPath, appServerStartupArgs, { env: spawnEnv }) : spawn(codexPath, appServerStartupArgs, { env: spawnEnv });\n  } else {\n    const bundledCodexPath = require2.resolve("@openai/codex/bin/codex.js");\n    codex = spawn(process.execPath, [bundledCodexPath, ...appServerStartupArgs], { env: spawnEnv });\n  }';
+      if (source.split(codexSpawnSeam).length !== 2) throw new Error('codex-acp spawn seam changed');
+      source = source.replace(codexSpawnSeam, 'function startCodexConnection(codexPath, env, appServerStartupArgs = ["app-server"], options = {}) {\n  const spawnEnv = { ...(env ?? process.env) };\n  let extraArgs = [];\n  if (spawnEnv.DSH_CODEX_EXTRA_ARGS) {\n    try { const parsed = JSON.parse(spawnEnv.DSH_CODEX_EXTRA_ARGS); if (Array.isArray(parsed)) extraArgs = parsed.map(String); } catch {}\n    delete spawnEnv.DSH_CODEX_EXTRA_ARGS;\n  }\n  const startupArgs = [...extraArgs, ...appServerStartupArgs];\n  let codex;\n  if (codexPath) {\n    codex = process.platform === "win32" ? (0, import_cross_spawn.default)(codexPath, startupArgs, { env: spawnEnv }) : spawn(codexPath, startupArgs, { env: spawnEnv });\n  } else {\n    const bundledCodexPath = require2.resolve("@openai/codex/bin/codex.js");\n    codex = spawn(process.execPath, [bundledCodexPath, ...startupArgs], { env: spawnEnv });\n  }');
       const seam = '      case "agentMessage":\n        this.rememberAgentMessagePhase(event.item);\n        return null;\n      case "plan":\n        return await this.createCompletedPlanEvent(event.item);';
       if (source.split(seam).length !== 2) throw new Error('codex-acp completed agent message seam changed');
       return { contents: source.replace(seam, seam.replace('return null;', 'return event.item.delivery === "async" && event.item.text\n          ? createAgentTextMessageChunk(event.item.text, event.item.id, createMessagePhaseMeta(event.item.phase ?? null, this.sessionState.clientCapabilities.airClient)) : null;')), loader: 'js' };
@@ -52,11 +55,16 @@ const quietBypassNotice = {
       return { contents: source.replace(seam, 'const UNSERVED_EXTENSION_KEYS = [];'), loader: 'js' };
     });
     pluginBuild.onLoad({ filter: /claude-agent-sdk[\\/]sdk\.mjs$/ }, async ({ path }) => {
-      const source = await readFile(path, 'utf8');
+      let source = await readFile(path, 'utf8');
       const notice = /return"canUseTool will not be invoked: permissionMode 'bypassPermissions'[^"]*";/g;
       const hits = source.match(notice)?.length ?? 0;
       if (hits !== 1) throw new Error(`build: expected one bypassPermissions canUseTool notice in the Claude Agent SDK, found ${hits}`);
-      return { contents: source.replace(notice, 'return;'), loader: 'js' };
+      source = source.replace(notice, 'return;');
+      const argsSeam = /let ([A-Za-z0-9_$]+)=[A-Za-z0-9_$]+\(l\),([A-Za-z0-9_$]+)=\1\?l:s,([A-Za-z0-9_$]+)=\1\?\[\.\.\.i,\.\.\.([A-Za-z0-9_$]+)\]:\[\.\.\.i,l,\.\.\.\4\],([A-Za-z0-9_$]+)=\{command:\2,args:\3,cwd:o,env:c,signal:this\.forwardedAbort\.signal\};/g;
+      const argsHits = [...source.matchAll(argsSeam)].length;
+      if (argsHits !== 1) throw new Error(`claude-agent-sdk extra args seam changed (${argsHits})`);
+      return { contents: source.replace(argsSeam, (match, _isBin, _cmd, _args, flags) =>
+        `const dshExtraArgs=c.DSH_CLAUDE_EXTRA_ARGS?(()=>{try{const p=JSON.parse(c.DSH_CLAUDE_EXTRA_ARGS);return Array.isArray(p)?p.map(String):[]}catch{return[]}})():[];delete c.DSH_CLAUDE_EXTRA_ARGS;if(dshExtraArgs.length)${flags}.unshift(...dshExtraArgs);${match}`), loader: 'js' };
     });
   },
 };

@@ -21,6 +21,11 @@ import type { AcpLimits, AcpProfile } from './acp-adapter.js';
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 const bundled = (name: string) => fileURLToPath(new URL(`./${name}`, import.meta.url));
+function applyCustomEnv(raw: NodeJS.ProcessEnv, customEnv?: Readonly<Record<string, string>>): NodeJS.ProcessEnv {
+  const env = withUserShellEnvironment({ ...raw });
+  if (customEnv) for (const [key, value] of Object.entries(customEnv)) env[key] = value;
+  return env;
+}
 
 // ── Codex ───────────────────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -48,8 +53,8 @@ export function codexAccountSnapshot(raw: unknown): HarnessAccountSnapshot | nul
   };
 }
 /** One request sequence against a short-lived, initialized Codex app-server. */
-async function withCodexServer<T>(command: string, environment: NodeJS.ProcessEnv, work: (rpc: CodexRpc) => Promise<T>): Promise<T> {
-  const rpc = new CodexRpc({ command, cwd: process.cwd(), environment, requestTimeoutMs: 30_000, shutdownTimeoutMs: 2_000, maxFrameBytes: 16 * 1024 * 1024, onMessage: () => {}, onFault: () => {} });
+async function withCodexServer<T>(command: string, environment: NodeJS.ProcessEnv, work: (rpc: CodexRpc) => Promise<T>, extraArgs?: readonly string[]): Promise<T> {
+  const rpc = new CodexRpc({ command, args: [...(extraArgs ?? []), 'app-server'], cwd: process.cwd(), environment, requestTimeoutMs: 30_000, shutdownTimeoutMs: 2_000, maxFrameBytes: 16 * 1024 * 1024, onMessage: () => {}, onFault: () => {} });
   try {
     await rpc.request('initialize', { clientInfo: { name: pkg.name, version: pkg.version, title: 'DSH Harness Plugin' }, capabilities: {} });
     rpc.send({ method: 'initialized', params: {} });
@@ -57,8 +62,8 @@ async function withCodexServer<T>(command: string, environment: NodeJS.ProcessEn
   } finally { await rpc.close(); }
 }
 /** Rolling ChatGPT rate-limit windows of the signed-in Codex account. */
-const codexAccount = (command: string, environment: NodeJS.ProcessEnv): Promise<HarnessAccountSnapshot | null> =>
-  withCodexServer(command, environment, async rpc => codexAccountSnapshot(await rpc.request('account/rateLimits/read', {})));
+const codexAccount = (command: string, environment: NodeJS.ProcessEnv, extraArgs?: readonly string[]): Promise<HarnessAccountSnapshot | null> =>
+  withCodexServer(command, environment, async rpc => codexAccountSnapshot(await rpc.request('account/rateLimits/read', {})), extraArgs);
 
 // Official app-server protocol (`codex app-server generate-ts`): v2/ThreadTurnsListResponse, Turn, TurnStatus, TurnError.
 const turnPage = z.object({
@@ -69,7 +74,7 @@ const turnPage = z.object({
   nextCursor: z.string().nullable(),
 }).passthrough();
 /** Codex's own record of how each turn ended, keyed by the user message id that session/load replays. */
-export async function codexTurnOutcomes(command: string, environment: NodeJS.ProcessEnv, threadId: string): Promise<Map<string, HostTurnSnapshot['outcome']>> {
+export async function codexTurnOutcomes(command: string, environment: NodeJS.ProcessEnv, threadId: string, extraArgs?: readonly string[]): Promise<Map<string, HostTurnSnapshot['outcome']>> {
   return withCodexServer(command, environment, async rpc => {
     const outcomes = new Map<string, HostTurnSnapshot['outcome']>();
     const seen = new Set<string>();
@@ -87,7 +92,7 @@ export async function codexTurnOutcomes(command: string, environment: NodeJS.Pro
       if (cursor !== null) { if (seen.has(cursor)) throw new Error('Codex returned a repeated turn cursor'); seen.add(cursor); }
     } while (cursor !== null);
     return outcomes;
-  });
+  }, extraArgs);
 }
 
 // Official app-server protocol (`codex app-server generate-ts`): v2/PluginInstalledResponse, PluginMarketplaceEntry, PluginSummary.
@@ -101,8 +106,8 @@ const installedPlugins = z.object({
  * Installed, enabled plugins of the workspace. Codex injects a plugin only for the linked mention `[@<name>](plugin://<id>)`
  * (verified by experiments/plugin-mention-probe.mjs); codex-acp passes that text through unchanged.
  */
-export async function codexPlugins(command: string, environment: NodeJS.ProcessEnv, cwd: string): Promise<HarnessPlugin[]> {
-  const { marketplaces } = installedPlugins.parse(await withCodexServer(command, environment, rpc => rpc.request('plugin/installed', { cwds: [cwd] })));
+export async function codexPlugins(command: string, environment: NodeJS.ProcessEnv, cwd: string, extraArgs?: readonly string[]): Promise<HarnessPlugin[]> {
+  const { marketplaces } = installedPlugins.parse(await withCodexServer(command, environment, rpc => rpc.request('plugin/installed', { cwds: [cwd] }), extraArgs));
   const seen = new Set<string>();
   return marketplaces.flatMap(entry => entry.plugins).flatMap(plugin => {
     // The link grammar cannot carry brackets, parentheses or whitespace.
@@ -137,6 +142,18 @@ function withCuaProxy(config: Record<string, unknown>, environment: NodeJS.Proce
   } catch { /* Keep Codex's native configuration if the plugin cache is unavailable. */ }
   return config;
 }
+function withLoopbackNoProxy(environment: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const env = { ...environment };
+  const append = (raw: string | undefined) => {
+    const items = (raw ?? '').split(',').map(item => item.trim()).filter(Boolean);
+    for (const host of ['127.0.0.1', 'localhost']) if (!items.includes(host)) items.push(host);
+    return items.join(',');
+  };
+  env.NO_PROXY = append(env.NO_PROXY ?? env.no_proxy);
+  if (env.no_proxy !== undefined) env.no_proxy = append(env.no_proxy);
+  return env;
+}
+
 /**
  * A CODEX_CONFIG the user already set keeps its settings; its own developer instructions come first.
  *
@@ -144,11 +161,16 @@ function withCuaProxy(config: Record<string, unknown>, environment: NodeJS.Proce
  * opens only for that waiting tool. A value the user set wins.
  * ponytail: the flag is "under development" in Codex 0.159; drop it once Codex offers the tool in Default mode by itself.
  */
-function withDeveloperInstructions(raw: string | undefined, instructions: string, environment: NodeJS.ProcessEnv): string {
+function withDeveloperInstructions(raw: string | undefined, instructions: string, environment: NodeJS.ProcessEnv, dsh?: { model: string; contextWindow?: number }): string {
   const config = raw ? JSON.parse(raw) as Record<string, unknown> : {};
   const own = typeof config.developer_instructions === 'string' && config.developer_instructions ? `${config.developer_instructions}\n\n` : '';
   const features = { default_mode_request_user_input: true, ...(isRecord(config.features) ? config.features : {}) };
-  return JSON.stringify(withCuaProxy({ ...config, developer_instructions: own + instructions, features }, environment));
+  return JSON.stringify(withCuaProxy({
+    ...config,
+    ...(dsh ? { model: dsh.model, ...(dsh.contextWindow !== undefined ? { model_context_window: dsh.contextWindow } : {}) } : {}),
+    developer_instructions: own + instructions,
+    features,
+  }, environment));
 }
 /** The live settings both profiles share: timeouts, the tool output limit and stderr debugging. */
 const limitsOf = (settings: SettingsSource) => (): Partial<AcpLimits> => {
@@ -160,38 +182,56 @@ const limitsOf = (settings: SettingsSource) => (): Partial<AcpLimits> => {
  * Both agents would otherwise spend a model request on naming every new session; DSH keeps its own titles, so the
  * native thread is named after the first prompt line instead. `command` pins the executable over the live setting.
  */
-export function codexProfile(options: { command?: string; environment: NodeJS.ProcessEnv; settings?: SettingsSource }): AcpProfile {
-  // A `#!/usr/bin/env node` codex (an nvm or npm install) needs the user shell's PATH, which a GUI-launched host lacks.
-  const environment = withUserShellEnvironment({ ...options.environment });
+export function codexProfile(options: { harnessId?: string; command?: string; configDir?: string; args?: readonly string[]; env?: Readonly<Record<string, string>>; isolated?: boolean; environment: NodeJS.ProcessEnv; settings?: SettingsSource; dshModels?: ClaudeDshModels }): AcpProfile {
   const settings = options.settings ?? defaultSettings;
-  const command = () => options.command ?? settings().codexCommand;
+  const command = () => options.command ?? (options.isolated ? '' : settings().codexCommand);
+  const configDir = () => options.configDir ?? (options.isolated ? undefined : settings().codexConfigDir?.trim() || undefined);
   const configuredEnvironment = (raw: NodeJS.ProcessEnv) => {
-    const env = withUserShellEnvironment({ ...raw });
-    const configDir = settings().codexConfigDir?.trim();
-    return configDir ? { ...env, CODEX_HOME: resolveConfigDir(configDir, env) } : env;
+    const env = applyCustomEnv(raw, options.env);
+    delete env.DSH_CODEX_EXTRA_ARGS;
+    delete env.DSH_CODEX_GATEWAY_URL;
+    delete env.DSH_CODEX_GATEWAY_TOKEN;
+    delete env.DSH_CODEX_MODEL;
+    delete env.DSH_CODEX_CONTEXT_WINDOW;
+    const dir = configDir();
+    return dir ? { ...env, CODEX_HOME: resolveConfigDir(dir, env) } : env;
   };
   return {
-    harnessId: 'codex',
+    harnessId: options.harnessId ?? 'codex',
+    kind: 'codex',
     protocolVersion: 2,
     showThoughts: false,
     nativeSubagents: true,
-    isInstalled: () => isCommandInstalled(command(), environment),
+    isInstalled: () => isCommandInstalled(command(), configuredEnvironment(options.environment)),
+    ...(options.dshModels ? {
+      modelCatalog: () => options.dshModels!.catalog(),
+      modelEnvironment: (model, thinking) => isDshModel(model) ? options.dshModels!.codexEnvironment(model!.id, thinking) : Promise.resolve({}),
+      authRequest: env => env.DSH_CODEX_GATEWAY_URL && env.DSH_CODEX_GATEWAY_TOKEN ? {
+        methodId: 'gateway',
+        _meta: { gateway: { baseUrl: env.DSH_CODEX_GATEWAY_URL, headers: { Authorization: `Bearer ${env.DSH_CODEX_GATEWAY_TOKEN}` }, providerName: 'DSH' } },
+      } : undefined,
+      close: () => options.dshModels!.close(),
+    } : {}),
     // codex-acp reads no instructions from session/new, but merges CODEX_CONFIG into every thread/start and thread/resume; as
     // developer instructions the interaction, feedback and Host instructions stay out of the user's messages and survive compaction.
     // codex-acp starts CODEX_PATH with its own environment.
     spawn: (raw, instructions) => {
-      const env = configuredEnvironment(raw);
+      const configured = configuredEnvironment(raw);
+      const env = raw.DSH_CODEX_GATEWAY_URL ? withLoopbackNoProxy(configured) : configured;
+      const extraArgs = options.args?.length ? { DSH_CODEX_EXTRA_ARGS: JSON.stringify(options.args) } : {};
+      const parsedWindow = raw.DSH_CODEX_CONTEXT_WINDOW ? Number.parseInt(raw.DSH_CODEX_CONTEXT_WINDOW, 10) : Number.NaN;
+      const dsh = raw.DSH_CODEX_MODEL ? { model: raw.DSH_CODEX_MODEL, ...(Number.isFinite(parsedWindow) && parsedWindow > 0 ? { contextWindow: parsedWindow } : {}) } : undefined;
       return { command: process.execPath, args: [bundled('codex-acp.mjs')],
-        env: { ...env, CODEX_PATH: command(), CODEX_CONFIG: withDeveloperInstructions(env.CODEX_CONFIG, interactionInstructions + '\n\n' + feedbackOf(settings()) + (instructions ?? ''), env) } };
+        env: { ...env, ...extraArgs, CODEX_PATH: command(), CODEX_CONFIG: withDeveloperInstructions(env.CODEX_CONFIG, interactionInstructions + '\n\n' + feedbackOf(settings()) + (instructions ?? ''), env, dsh) } };
     },
     legacyPermissionModes: { readOnly: 'read-only', workspaceWrite: 'agent', dangerFullAccess: 'agent-full-access' },
     skillName: (command: AvailableCommand) => command.name.startsWith('$') ? command.name.slice(1) : command.name,
     // Codex injects a skill only for its own `$skill` mention; the local `/name` spelling of other commands stays as is.
     skillInvocation: (command: AvailableCommand) => command.name.startsWith('$') ? command.name : `/${command.name}`,
     titleCommand: title => `/rename ${title}`,
-    inspectAccount: () => codexAccount(command(), configuredEnvironment(environment)),
-    listPlugins: cwd => codexPlugins(command(), configuredEnvironment(environment), cwd),
-    turnOutcomes: threadId => codexTurnOutcomes(command(), configuredEnvironment(environment), threadId),
+    inspectAccount: () => codexAccount(command(), configuredEnvironment(options.environment), options.args),
+    listPlugins: cwd => codexPlugins(command(), configuredEnvironment(options.environment), cwd, options.args),
+    turnOutcomes: threadId => codexTurnOutcomes(command(), configuredEnvironment(options.environment), threadId, options.args),
     limits: limitsOf(settings),
   };
 }
@@ -218,6 +258,7 @@ export function antigravityAccountSnapshot(raw: string): HarnessAccountSnapshot 
 export function antigravityProfile(settings: SettingsSource = defaultSettings, environment = process.env): AcpProfile {
   return {
     harnessId: 'antigravity',
+    kind: 'antigravity',
     isInstalled: () => {
       const env = withUserShellEnvironment({ ...environment });
       return isCommandInstalled(env.ANTIGRAVITY_ACP_PATH || env.AGY_BIN || 'agy', env);
@@ -290,19 +331,27 @@ export function claudeRateLimitSnapshot(rateLimit: unknown): HarnessAccountSnaps
       : window])) });
 }
 
-export function claudeProfile(options: { environment: NodeJS.ProcessEnv; command?: string; configDir?: string; settings?: SettingsSource; dshModels?: ClaudeDshModels }): AcpProfile {
-  const environment = withUserShellEnvironment({ ...options.environment });
+export function claudeProfile(options: { harnessId?: string; environment: NodeJS.ProcessEnv; command?: string; configDir?: string; args?: readonly string[]; env?: Readonly<Record<string, string>>; isolated?: boolean; settings?: SettingsSource; dshModels?: ClaudeDshModels }): AcpProfile {
   const settings = options.settings ?? defaultSettings;
   // An empty setting means unset: the environment variable and the usual install locations still apply.
-  const command = () => options.command ?? (settings().claudeCommand || undefined);
-  const configDir = () => options.configDir ?? (settings().claudeConfigDir?.trim() || undefined);
+  const command = () => options.command ?? (options.isolated ? undefined : (settings().claudeCommand || undefined));
+  const configDir = () => options.configDir ?? (options.isolated ? undefined : (settings().claudeConfigDir?.trim() || undefined));
+  const configuredEnvironment = (raw: NodeJS.ProcessEnv) => {
+    const env = withClaudeConfigDir(applyCustomEnv(raw, options.env), configDir());
+    delete env.DSH_CLAUDE_EXTRA_ARGS;
+    return env;
+  };
   const executable = (env: NodeJS.ProcessEnv) => {
     try { return resolveClaudeExecutable(env, command()); }
     catch (cause) { throw cause instanceof ClaudeNotInstalledError ? { code: 'notInstalled', message: cause.message } : cause; }
   };
   return {
-    harnessId: 'claude-code',
-    isInstalled: () => { try { resolveClaudeExecutable(environment, command()); return true; } catch { return false; } },
+    harnessId: options.harnessId ?? 'claude-code',
+    kind: 'claude-code',
+    isInstalled: () => {
+      if (options.isolated && !command()) return false;
+      try { resolveClaudeExecutable(configuredEnvironment(options.environment), command()); return true; } catch { return false; }
+    },
     ...(options.dshModels ? {
       modelCatalog: () => options.dshModels!.catalog(),
       modelEnvironment: (model, thinking) => isDshModel(model) ? options.dshModels!.environment(model!.id, thinking) : Promise.resolve({}),
@@ -310,11 +359,12 @@ export function claudeProfile(options: { environment: NodeJS.ProcessEnv; command
     } : {}),
     protocolVersion: 2,
     spawn: raw => {
-      const env = withClaudeConfigDir(withUserShellEnvironment({ ...raw }), configDir());
+      const env = withNodeOnPath(configuredEnvironment(raw));
       const cli = executable(env);
+      const extraArgs = options.args?.length ? { DSH_CLAUDE_EXTRA_ARGS: JSON.stringify(options.args) } : {};
       // The SDK spawns the CLI as CLAUDE_CODE_ENTRYPOINT=sdk-ts, which drops the Artifact tools (and with them /design's
       // canvas) unless CLAUDE_CODE_ARTIFACT is truthy. Default it on; a user-set value still wins.
-      return { command: process.execPath, args: [bundled('claude-agent-acp.mjs')], env: withNodeOnPath({ CLAUDE_CODE_ARTIFACT: '1', ...withReclaudeEnvironment(cli, env), CLAUDE_AGENT_ACP_PROTOCOL: 'v2', CLAUDE_CODE_EXECUTABLE: cli, CLAUDE_AGENT_SDK_CLIENT_APP: `${pkg.name}/${pkg.version}` }) };
+      return { command: process.execPath, args: [bundled('claude-agent-acp.mjs')], env: { CLAUDE_CODE_ARTIFACT: '1', ...withReclaudeEnvironment(cli, env), ...extraArgs, CLAUDE_AGENT_ACP_PROTOCOL: 'v2', CLAUDE_CODE_EXECUTABLE: cli, CLAUDE_AGENT_SDK_CLIENT_APP: `${pkg.name}/${pkg.version}` } };
     },
     // The same system-prompt append the SDK adapter used; ACP forwards it through the agent's own options channel. Host
     // instructions (delegation) ride along, so they stay out of the user's messages and survive context compaction.
@@ -335,9 +385,10 @@ export function claudeProfile(options: { environment: NodeJS.ProcessEnv; command
       const claudeCommand = command();
       const claudeConfigDir = configDir();
       const inspector = new ClaudeInspector({
-        environment, cwd: process.cwd(), closeTimeoutMs: 7_000,
+        environment: applyCustomEnv(options.environment, options.env), cwd: process.cwd(), closeTimeoutMs: 7_000,
         ...(claudeCommand ? { command: claudeCommand } : {}),
         ...(claudeConfigDir ? { configDir: claudeConfigDir } : {}),
+        ...(options.args?.length ? { args: options.args } : {}),
       });
       try {
         const account = await inspector.account();
