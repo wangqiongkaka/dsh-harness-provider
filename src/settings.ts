@@ -13,6 +13,8 @@ export const Config = Schema.object({
   /** Plugin state directory; not live, since sidecars would have to move with it. */
   root: Schema.string(),
   codexCommand: Schema.string().default('codex').volatile(),
+  /** Explicit Codex user directory (`CODEX_HOME`); unset inherits the environment or Codex's default. */
+  codexConfigDir: Schema.string().volatile(),
   /** Unset: `CLAUDE_COMMAND_PATH`, then `claude` on PATH and the usual install locations; supports `reclaude`. */
   claudeCommand: Schema.string().volatile(),
   /** Explicit Claude Code configuration directory (`CLAUDE_CONFIG_DIR`); unset falls back to env or reclaude's active binding. */

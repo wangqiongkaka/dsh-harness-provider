@@ -16,7 +16,7 @@ import type { HarnessAccountSnapshot, HarnessPlugin, HostTurnSnapshot } from './
 import { defaultSettings, feedbackOf, type SettingsSource } from './settings.js';
 import { interactionInstructions } from './feedback.js';
 import { CodexRpc } from './codex-rpc.js';
-import { ClaudeInspector, ClaudeNotInstalledError, isCommandInstalled, resolveClaudeExecutable, withClaudeConfigDir, withNodeOnPath, withReclaudeEnvironment, withUserShellEnvironment } from './claude-sdk.js';
+import { ClaudeInspector, ClaudeNotInstalledError, isCommandInstalled, resolveClaudeExecutable, resolveConfigDir, withClaudeConfigDir, withNodeOnPath, withReclaudeEnvironment, withUserShellEnvironment } from './claude-sdk.js';
 import type { AcpLimits, AcpProfile } from './acp-adapter.js';
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -165,6 +165,11 @@ export function codexProfile(options: { command?: string; environment: NodeJS.Pr
   const environment = withUserShellEnvironment({ ...options.environment });
   const settings = options.settings ?? defaultSettings;
   const command = () => options.command ?? settings().codexCommand;
+  const configuredEnvironment = (raw: NodeJS.ProcessEnv) => {
+    const env = withUserShellEnvironment({ ...raw });
+    const configDir = settings().codexConfigDir?.trim();
+    return configDir ? { ...env, CODEX_HOME: resolveConfigDir(configDir, env) } : env;
+  };
   return {
     harnessId: 'codex',
     protocolVersion: 2,
@@ -175,7 +180,7 @@ export function codexProfile(options: { command?: string; environment: NodeJS.Pr
     // developer instructions the interaction, feedback and Host instructions stay out of the user's messages and survive compaction.
     // codex-acp starts CODEX_PATH with its own environment.
     spawn: (raw, instructions) => {
-      const env = withUserShellEnvironment({ ...raw });
+      const env = configuredEnvironment(raw);
       return { command: process.execPath, args: [bundled('codex-acp.mjs')],
         env: { ...env, CODEX_PATH: command(), CODEX_CONFIG: withDeveloperInstructions(env.CODEX_CONFIG, interactionInstructions + '\n\n' + feedbackOf(settings()) + (instructions ?? ''), env) } };
     },
@@ -184,9 +189,9 @@ export function codexProfile(options: { command?: string; environment: NodeJS.Pr
     // Codex injects a skill only for its own `$skill` mention; the local `/name` spelling of other commands stays as is.
     skillInvocation: (command: AvailableCommand) => command.name.startsWith('$') ? command.name : `/${command.name}`,
     titleCommand: title => `/rename ${title}`,
-    inspectAccount: () => codexAccount(command(), environment),
-    listPlugins: cwd => codexPlugins(command(), environment, cwd),
-    turnOutcomes: threadId => codexTurnOutcomes(command(), environment, threadId),
+    inspectAccount: () => codexAccount(command(), configuredEnvironment(environment)),
+    listPlugins: cwd => codexPlugins(command(), configuredEnvironment(environment), cwd),
+    turnOutcomes: threadId => codexTurnOutcomes(command(), configuredEnvironment(environment), threadId),
     limits: limitsOf(settings),
   };
 }

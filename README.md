@@ -207,6 +207,7 @@ Claude 原生连接丢失或报告会话已结束时，插件会关闭失效连�
 | 配置项 | 默认值 | 说明 |
 | --- | --- | --- |
 | `codexCommand` | `codex` | Codex 可执行文件，也用于额度、插件和轮次记录查询；原生进程下次启动时生效 |
+| `codexConfigDir` | 继承环境或 CLI 默认值 | 指定 Codex 用户目录（注入为 `CODEX_HOME`，支持 `~/` 展开），优先于环境变量；配置文件为该目录下的 `config.toml`，登录信息、会话记录及插件也随目录切换；原生进程下次启动时生效，额度、插件和轮次记录查询使用同一目录 |
 | `claudeCommand` | 自动查找 | Claude Code 可执行文件；未设置时使用环境变量 `CLAUDE_COMMAND_PATH`，再从 PATH、常见安装目录和版本管理器目录中查找；原生进程下次启动时生效。指向 `reclaude` 时自动同步其当前绑定账号的 `CLAUDE_CONFIG_DIR` |
 | `claudeConfigDir` | 自动推导 | 显式指定 Claude Code 配置目录（注入为 `CLAUDE_CONFIG_DIR`，支持 `~/` 展开）；优先级高于环境变量与 `reclaude` 自动探测，并可供同环境插件（如 `dsh-agent-packages`）共用；原生进程下次启动时生效 |
 | `root` | `$DSH_HOME/harness-plugin` | 插件状态目录；未设置 `DSH_HOME` 时为 `~/.dsh/harness-plugin`；修改后插件重新加载 |
@@ -218,6 +219,7 @@ Antigravity 可执行文件通过启动环境变量配置：`AGY_BIN`（默认 `
   config:
     root: /absolute/path/harness-state
     codexCommand: /absolute/path/codex
+    codexConfigDir: /absolute/path/codex-home
     claudeCommand: reclaude
     claudeConfigDir: ~/.rec/claude/accounts/<account_id>/config
 ```

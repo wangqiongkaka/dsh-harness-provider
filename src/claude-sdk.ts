@@ -125,7 +125,7 @@ export function resolveClaudeExecutable(environment: NodeJS.ProcessEnv, command?
   throw new ClaudeNotInstalledError('Claude Code is not installed');
 }
 
-function resolveClaudeConfigDir(configDir: string, environment: NodeJS.ProcessEnv): string {
+export function resolveConfigDir(configDir: string, environment: NodeJS.ProcessEnv): string {
   const trimmed = configDir.trim();
   if (!trimmed) return '';
   if (trimmed === '~' || trimmed.startsWith('~/') || trimmed.startsWith('~\\')) {
@@ -140,7 +140,7 @@ function resolveClaudeConfigDir(configDir: string, environment: NodeJS.ProcessEn
  * skipping reclaude's `status --json` probe.
  */
 export function withClaudeConfigDir(environment: NodeJS.ProcessEnv, configDir?: string): NodeJS.ProcessEnv {
-  const resolved = configDir ? resolveClaudeConfigDir(configDir, environment) : '';
+  const resolved = configDir ? resolveConfigDir(configDir, environment) : '';
   if (!resolved) return environment;
   const key = envKey(environment, 'CLAUDE_CONFIG_DIR') ?? 'CLAUDE_CONFIG_DIR';
   return { ...environment, [key]: resolved };
