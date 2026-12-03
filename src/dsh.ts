@@ -42,6 +42,7 @@ import { ClaudeDshModels, isDshModel, dshModelRoute } from './claude-dsh-models.
 import { DshRunner, linkedDirectories, linkedWorkspaces, unwrap } from './dsh-runner.js';
 import { QueuedTurns } from './queued-turns.js';
 import { fetchNativeQuota, nativeQuotaRoute, parseAccountBalance, type NativeRoute, type Quota, type QuotaWindow } from './native-quota.js';
+import { findDuccCredentials, findDucxCredentials } from './oneapi-quota.js';
 import { address, contribution, selectRequest, modelPick, modelRequest, modelsRequest, thinkingRequest, permissionRequest, configRequest, linkRequest, directoriesRequest, secretAnswerRequest, recoveryRequest, harnessesRequest, editRequest, delegateFromUserRequest, startDiscussionFromUserRequest, SETTINGS_ENTRY, updateSettingsRequest } from './remote.js';
 import { DelegationBridge, delegationRequest, delegationReadRequest, discussionRequest, renameRequest, directoryRequest } from './delegation.js';
 import { completionProjection } from './completion-projection.js';
@@ -89,8 +90,9 @@ export async function apply(ctx: Context, config: ReturnType<typeof Config> = Co
     for (const entry of normalizeCustomHarnesses(config.customHarnesses)) {
       adapters[entry.id] = new AcpAdapter({
         profile: entry.kind === 'codex'
-          ? codexProfile({ harnessId: entry.id, command: entry.command, configDir: entry.configDir, args: entry.args, env: entry.env, isolated: true, environment, settings, ...(entry.dshModels ? { dshModels } : {}) })
-          : claudeProfile({ harnessId: entry.id, command: entry.command, configDir: entry.configDir, args: entry.args, env: entry.env, isolated: true, environment, settings, ...(entry.dshModels ? { dshModels } : {}) }),
+          ? codexProfile({ harnessId: entry.id, command: entry.command, configDir: entry.configDir, args: entry.args, env: entry.env, isolated: true, environment, settings, ...(entry.dshModels ? { dshModels } : {}), ...(entry.oneApiQuota ? { oneApiQuota: { credentials: findDucxCredentials } } : {}) })
+          : claudeProfile({ harnessId: entry.id, command: entry.command, configDir: entry.configDir, args: entry.args, env: entry.env, isolated: true, environment, settings, ...(entry.dshModels ? { dshModels } : {}),
+            ...(entry.oneApiQuota ? { oneApiQuota: { credentials: findDuccCredentials } } : {}) }),
         environment,
       });
       metadata[entry.id] = { label: entry.label, kind: entry.kind, ...(entry.color ? { color: entry.color } : {}), dshModels: entry.dshModels };
@@ -1891,7 +1893,7 @@ export class HarnessService extends TypertRemoteService {
     const adapter = this.adapters[harness];
     if (!adapter?.inspectAccount) return undefined;
     let cache = this.harnessQuotas.get(harness);
-    if (!cache) this.harnessQuotas.set(harness, cache = new HarnessQuotaCache(() => adapter.inspectAccount!().then(snapshot => accountQuota(snapshot, harness))));
+    if (!cache) this.harnessQuotas.set(harness, cache = new HarnessQuotaCache(() => adapter.inspectAccount!().then(account => isHarnessAccountSnapshot(account) ? accountQuota(account, harness) : account)));
     return cache;
   }
 
@@ -2080,6 +2082,9 @@ export class HarnessService extends TypertRemoteService {
     }, 'harness: original Session command integration');
   }
 }
+
+/** A probed account is plan windows (shaped by the adapter) or already a quota view (a balance). */
+const isHarnessAccountSnapshot = (account: HarnessAccountSnapshot | Quota | null): account is HarnessAccountSnapshot => !!account && 'credits' in account;
 
 /** Flattens the shared account snapshot into quota windows: the primary credits window first, then per-product windows. */
 export function accountQuota(snapshot: HarnessAccountSnapshot | null, source: string): Quota {

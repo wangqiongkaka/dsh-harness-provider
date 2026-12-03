@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { parseZaiQuota, parseDeepSeekBalance, fetchNativeQuota, nativeQuotaRoute } from '../dist/native-quota.js';
 import { codexAccountSnapshot as accountSnapshot, claudeRateLimitSnapshot } from '../dist/acp-profiles.js';
 import { accountQuota, HarnessQuotaCache } from '../dist/dsh.js';
@@ -252,4 +255,86 @@ test('Kimi Code 读取订阅实际提供的窗口，保留零用量', async () =
  assert.deepEqual(quota?.windows.map(w => [w.id, w.usedPercent]), [['five_hour', 25], ['seven_day', 50], ['month_total', 0], ['month_code', 100]]);
  assert.equal(quota.windows[0].resetsAt, '2026-11-18T16:00:00Z');
  assert.equal(await probe({}), null);
+});
+
+test('ducc OneAPI 额度：只从 ducc 启动的引擎进程读取凭据，按会话的网关地址读取人民币余额', async () => {
+  const { findDuccCredentials, fetchDuccQuota, parseOneApiQuota } = await import('../dist/oneapi-quota.js');
+  // ducc 把用户名和令牌交给它启动的 Claude Code 引擎进程；启动器外壳和其他程序里没有。
+  const processes = [
+    { pid: '11', command: '/Users/u/.baidu-cc/baidu-cc/bin/ducc --output-format stream-json' },
+    { pid: '12', command: '/Users/u/.baidu-cc/baidu-cc/claude-code/bin/claude.exe --settings x' },
+    { pid: '13', command: 'node server.js' },
+    { pid: '14', command: '/opt/ducc-old/claude-code/bin/claude.exe --settings y' },
+  ];
+  const environments = {
+    11: { PATH: '/usr/bin' },
+    12: { ANTHROPIC_BASE_URL: 'http://oneapi.example:8602/', BAIDU_CC_USERNAME: 'alice', DUCC_AUTH_TOKEN: 't-alice', PATH: '/usr/bin' },
+    14: { ANTHROPIC_BASE_URL: 'http://oneapi.example:8602', BAIDU_CC_USERNAME: 'bob', DUCC_AUTH_TOKEN: 't-bob' },
+  };
+  const asked = [];
+  const list = async () => processes;
+  const readEnvironment = async pid => { asked.push(pid); return environments[pid] ?? null; };
+  assert.deepEqual(await findDuccCredentials(readEnvironment, list), { baseURL: 'http://oneapi.example:8602', username: 'alice', token: 't-alice' });
+  assert.deepEqual(asked, ['12']);
+  // 没有运行中的 ducc 会话、进程已退出读不到环境、或引擎进程缺少任一字段：null，不抛错。
+  assert.equal(await findDuccCredentials(readEnvironment, async () => []), null);
+  assert.equal(await findDuccCredentials(async () => null, list), null);
+  assert.equal(await findDuccCredentials(async pid => pid === '14' ? { BAIDU_CC_USERNAME: 'bob' } : null, list), null);
+
+  const calls = [];
+  const respond = payload => async (url, init) => {
+    calls.push([url, init.headers.Authorization, init.redirect]);
+    return { ok: true, json: async () => payload };
+  };
+  const credentials = { baseURL: 'http://oneapi.example:8602', username: 'alice', token: 't-alice' };
+  // 请求：会话网关地址 + /openapi/v3/user/quota?username=…，Bearer 令牌，不跟随重定向。
+  assert.deepEqual(await fetchDuccQuota(credentials, 'ducc', respond({ code: 200, success: true, message: '', data: { is_unlimited: false, month_quota_limit: 1500, remaining_quota: 1470.5, used_quota: 29.5, request_count: 252, should_warning_level: 0, username: 'alice' } })),
+    { kind: 'balance', source: 'ducc', currency: 'CNY', total: '1470.5', granted: '0', toppedUp: '1470.5' });
+  assert.deepEqual(calls, [['http://oneapi.example:8602/openapi/v3/user/quota?username=alice', 'Bearer t-alice', 'error']]);
+  // 用户名需要转义；接口报告失败或无限额时不显示数值，不以零代替未知。
+  await fetchDuccQuota({ ...credentials, username: 'a b&c' }, 'ducc', respond({ code: 403, success: false, message: '用户不是合法的uuap用户', data: null }));
+  assert.equal(calls[1][0], 'http://oneapi.example:8602/openapi/v3/user/quota?username=a%20b%26c');
+  assert.equal(await fetchDuccQuota(credentials, 'ducc', respond({ code: 403, success: false, message: 'x', data: null })), null);
+  assert.equal(parseOneApiQuota({ code: 200, success: true, data: { is_unlimited: true, month_quota_limit: 0, remaining_quota: 0, used_quota: 0 } }, 'ducc'), null);
+  assert.equal(parseOneApiQuota({ code: 200, success: true, data: { is_unlimited: false, month_quota_limit: 1500 } }, 'ducc'), null);
+  assert.equal(parseOneApiQuota('not an object', 'ducc'), null);
+  assert.equal(parseOneApiQuota({ code: 200, success: true, data: { is_unlimited: false, month_quota_limit: 1500, remaining_quota: 0, used_quota: 1500 } }, 'ducc').total, '0');
+  await assert.rejects(() => fetchDuccQuota(credentials, 'ducc', async () => ({ ok: false, status: 500, json: async () => ({}) })), /OneAPI 额度查询失败：HTTP 500/);
+});
+
+test('ducx OneAPI 额度：从 codex 引擎进程读取用户名和令牌，网关取自其 Codex 主目录的 oneapi 提供方', async () => {
+  const { findDucxCredentials } = await import('../dist/oneapi-quota.js');
+  const home = await mkdtemp(join(tmpdir(), 'ducx-home-'));
+  try {
+    await writeFile(join(home, 'config.toml'), [
+      'model = "x"',
+      '[model_providers.other]',
+      'base_url = "https://other.example/v1"',
+      '[model_providers.oneapi]',
+      'name = "oneapi"',
+      'base_url = "http://oneapi.example:8602/v1"',
+      'env_key = "ONEAPI_AUTH_TOKEN"',
+      '',
+    ].join('\n'));
+    // 启动器进程没有用户名；只有引擎进程带齐凭据。
+    const processes = [
+      { pid: '31', command: 'ducx app-server' },
+      { pid: '32', command: '/Users/u/.baidu-cx/baidu-cx/codex/bin/codex -c model_provider=oneapi' },
+      { pid: '33', command: '/usr/local/bin/codex app-server' },
+    ];
+    const environments = {
+      31: { ONEAPI_AUTH_TOKEN: 't-shell', CODEX_HOME: home },
+      32: { DUCX_USERNAME: 'alice', ONEAPI_AUTH_TOKEN: 't-alice', CODEX_HOME: home },
+      33: { DUCX_USERNAME: 'bob', ONEAPI_AUTH_TOKEN: 't-bob', CODEX_HOME: join(home, 'missing') },
+    };
+    const asked = [];
+    const read = async pid => { asked.push(pid); return environments[pid] ?? null; };
+    assert.deepEqual(await findDucxCredentials(read, async () => processes), { baseURL: 'http://oneapi.example:8602', username: 'alice', token: 't-alice' });
+    assert.deepEqual(asked, ['32']);
+    // 只有启动器在运行、或没有 codex 进程：null。
+    assert.equal(await findDucxCredentials(read, async () => processes.slice(0, 1)), null);
+    assert.equal(await findDucxCredentials(read, async () => []), null);
+    // 引擎进程的配置目录读不到 oneapi 提供方：null。
+    assert.equal(await findDucxCredentials(async () => environments[33], async () => processes.slice(2)), null);
+  } finally { await rm(home, { recursive: true, force: true }); }
 });

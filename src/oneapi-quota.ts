@@ -1,0 +1,129 @@
+/**
+ * Quota of a Claude Code distribution whose model traffic goes through a OneAPI gateway (ducc). The gateway answers
+ * in yuan; ducc's own status line shows the same numbers.
+ *
+ * ducc hands `BAIDU_CC_USERNAME`, `DUCC_AUTH_TOKEN` and `ANTHROPIC_BASE_URL` to the Claude Code engine it starts, so
+ * the credentials of this endpoint exist only in the environment of a running ducc session. Nothing else is consulted.
+ */
+import { execFile } from 'node:child_process';
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { promisify } from 'node:util';
+import { z } from 'zod';
+import type { Quota } from './native-quota.js';
+
+const run = promisify(execFile);
+
+/** `NAME=value` entries of one process's environment; null when it cannot be read (gone, another user's, unsupported). */
+export type ProcessEnvironmentReader = (pid: string) => Promise<Record<string, string> | null>;
+
+/** What a running ducc session carries; the gateway address comes from the session, so a different deployment needs no setting. */
+export interface DuccQuotaCredentials { baseURL: string; username: string; token: string }
+
+/** The Claude Code engine ducc starts, below its own install directory: the process that carries the credentials. */
+const DUCC_ENGINE_COMMAND = 'claude-code/bin/claude.exe';
+/** The ducc launcher: same install directory, but it holds no credentials. */
+const DUCC_LAUNCHER_COMMAND = 'bin/ducc';
+
+interface ProcessRow { pid: string; command: string }
+
+async function listProcesses(): Promise<ProcessRow[]> {
+  if (process.platform === 'linux') {
+    return readdirSync('/proc').flatMap(name => {
+      if (!/^\d+$/.test(name)) return [];
+      try { return [{ pid: name, command: readFileSync(`/proc/${name}/cmdline`, 'utf8').replaceAll('\0', ' ') }]; } catch { return []; }
+    });
+  }
+  const { stdout } = await run('ps', ['-axo', 'pid=,command='], { maxBuffer: 64 * 1024 * 1024 });
+  return stdout.split('\n').flatMap(line => {
+    const match = line.trim().match(/^(\d+)\s+(.*)$/);
+    return match ? [{ pid: match[1]!, command: match[2]! }] : [];
+  });
+}
+
+/**
+ * macOS has no /proc; `ps eww` prints the command and then the environment on one line, all space-separated, so a
+ * value's own spaces cannot be told from separators. Entries are cut at each `NAME=`, which keeps a value intact up
+ * to the next variable.
+ */
+async function readDarwinEnvironment(pid: string): Promise<Record<string, string> | null> {
+  try {
+    const { stdout } = await run('ps', ['eww', '-o', 'command=', '-p', pid], { maxBuffer: 64 * 1024 * 1024 });
+    const line = stdout.split('\n')[0] ?? '';
+    const cuts = [...line.matchAll(/(?:^|\s)([A-Za-z_][A-Za-z0-9_]*)=/g)];
+    return Object.fromEntries(cuts.map((cut, index) => [cut[1]!, line.slice(cut.index + cut[0].length, cuts[index + 1]?.index ?? line.length).trim()]));
+  } catch { return null; }
+}
+
+function readLinuxEnvironment(pid: string): Promise<Record<string, string> | null> {
+  try {
+    return Promise.resolve(Object.fromEntries(readFileSync(`/proc/${pid}/environ`, 'utf8').split('\0').filter(Boolean).map(entry => {
+      const at = entry.indexOf('=');
+      return [entry.slice(0, at), entry.slice(at + 1)];
+    })));
+  } catch { return Promise.resolve(null); }
+}
+
+/** Credentials of the first running ducc session; null when none is running or none can be read. */
+export async function findDuccCredentials(readEnvironment: ProcessEnvironmentReader = process.platform === 'linux' ? readLinuxEnvironment : readDarwinEnvironment, list: () => Promise<ProcessRow[]> = listProcesses): Promise<DuccQuotaCredentials | null> {
+  const candidates = (await list()).filter(row => row.command.includes(DUCC_ENGINE_COMMAND) && !row.command.includes(DUCC_LAUNCHER_COMMAND));
+  for (const row of candidates) {
+    const env = await readEnvironment(row.pid);
+    const baseURL = env?.ANTHROPIC_BASE_URL?.trim(), username = env?.BAIDU_CC_USERNAME?.trim(), token = env?.DUCC_AUTH_TOKEN?.trim();
+    if (baseURL && username && token) return { baseURL: baseURL.replace(/\/+$/, ''), username, token };
+  }
+  return null;
+}
+
+/**
+ * ducx: its Codex engine carries `DUCX_USERNAME` and `ONEAPI_AUTH_TOKEN` (the launcher process has no username), and
+ * the gateway is the `oneapi` provider of the Codex home it reports.
+ */
+export async function findDucxCredentials(readEnvironment: ProcessEnvironmentReader = process.platform === 'linux' ? readLinuxEnvironment : readDarwinEnvironment,
+  list: () => Promise<ProcessRow[]> = listProcesses): Promise<DuccQuotaCredentials | null> {
+  for (const row of (await list()).filter(row => /codex$/i.test(row.command.split(' ')[0] ?? ''))) {
+    const env = await readEnvironment(row.pid);
+    const home = env?.CODEX_HOME?.trim(), username = env?.DUCX_USERNAME?.trim(), token = env?.ONEAPI_AUTH_TOKEN?.trim();
+    if (!home || !username || !token) continue;
+    try {
+      const base = readFileSync(join(home, 'config.toml'), 'utf8').match(/\[model_providers\.oneapi\][^\[]*?\bbase_url\s*=\s*"([^"]+)"/)?.[1];
+      if (base) return { baseURL: new URL(base).origin, username, token };
+    } catch { /* no readable config: not a candidate */ }
+  }
+  return null;
+}
+
+// GET {ANTHROPIC_BASE_URL}/openapi/v3/user/quota?username=…（Bearer DUCC_AUTH_TOKEN）。实测响应（ducc 2.1.322.3，2026-12-03）：
+// { code: 200, success: true, message: '', data: { is_unlimited, month_quota_limit, remaining_quota, used_quota, request_count, should_warning_level, username } }，金额单位为元。
+const oneApiQuota = z.object({
+  success: z.boolean(),
+  data: z.object({
+    is_unlimited: z.boolean().optional(),
+    month_quota_limit: z.number().optional(),
+    remaining_quota: z.number().optional(),
+    used_quota: z.number().optional(),
+  }).passthrough(),
+}).passthrough();
+
+/** One quota read of the gateway the running session talks to. */
+export async function fetchDuccQuota(credentials: DuccQuotaCredentials | null, source: string, fetchImpl: typeof fetch = fetch): Promise<Quota> {
+  // No running session: nothing to ask the gateway with.
+  if (!credentials) return null;
+  const url = `${credentials.baseURL}/openapi/v3/user/quota?username=${encodeURIComponent(credentials.username)}`;
+  const response = await fetchImpl(url, { headers: { Accept: 'application/json', Authorization: `Bearer ${credentials.token}` }, redirect: 'error', signal: AbortSignal.timeout(10_000) });
+  if (!response.ok) throw new Error(`OneAPI 额度查询失败：HTTP ${response.status}`);
+  return parseOneApiQuota(await response.json(), source);
+}
+
+/**
+ * The balance is the gateway's `remaining_quota`. An unlimited account has no balance to run out of: nothing is shown
+ * rather than a made-up figure. A failed response or one without a remaining figure is "no data", never a zero.
+ */
+export function parseOneApiQuota(raw: unknown, source: string): Quota {
+  const body = oneApiQuota.safeParse(raw);
+  if (!body.success || !body.data.success) return null;
+  const { is_unlimited: unlimited, remaining_quota: remaining } = body.data.data;
+  if (unlimited || remaining === undefined || !Number.isFinite(remaining)) return null;
+  // The gateway reports one figure; it does not split it into topped-up and granted, so the whole balance reads as topped up.
+  return { kind: 'balance', source, currency: 'CNY', total: String(remaining), granted: '0', toppedUp: String(remaining) };
+}

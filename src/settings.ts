@@ -19,6 +19,8 @@ const customHarnessSchema = Schema.object({
   args: Schema.array(Schema.string()),
   env: Schema.dict(Schema.string()),
   dshModels: Schema.boolean().default(false),
+  /** The Harness sits in front of a OneAPI gateway (ducc): its account quota is the gateway's yuan balance. */
+  oneApiQuota: Schema.boolean().default(false),
   color: Schema.string().pattern(HEX_COLOR_PATTERN),
 });
 export const Config = Schema.object({
@@ -68,6 +70,7 @@ export interface NormalizedCustomHarness {
   args?: string[];
   env?: Record<string, string>;
   dshModels: boolean;
+  oneApiQuota: boolean;
   color?: string;
 }
 /** Deduplicates custom harnesses by `id` (keeping the first) and normalizes optional fields. */
@@ -93,6 +96,7 @@ export function normalizeCustomHarnesses(entries: readonly CustomHarnessEntry[] 
       ...(args ? { args } : {}),
       ...(env ? { env } : {}),
       dshModels: entry.dshModels === true,
+      oneApiQuota: entry.oneApiQuota === true,
       ...(entry.color ? { color: entry.color } : {}),
     });
   }

@@ -3,6 +3,7 @@
  * adapters implement it. Shapes follow the codexhost adapter contract the plugin started from, trimmed to what is used here.
  */
 import { z } from 'zod';
+import type { Quota } from './native-quota.js';
 
 const opaqueId = z.string().refine(value => value.trim().length > 0, 'Identifier must not be empty or whitespace');
 export const harnessIdSchema = opaqueId.brand<'HarnessId'>();
@@ -275,8 +276,8 @@ export interface HarnessAdapter {
   inspect(input?: { cwd?: string; refresh?: boolean }): Promise<HarnessInspection>;
   listSkills(input: { cwd: string }): Promise<HarnessSkill[]>;
   listPlugins?(input: { cwd: string }): Promise<HarnessPlugin[]>;
-  /** Fresh, bounded quota read for the current native authentication; null when unavailable. */
-  inspectAccount?(): Promise<HarnessAccountSnapshot | null>;
+  /** Fresh, bounded quota read for the current native authentication: plan windows as a snapshot, or a balance view; null when unavailable. */
+  inspectAccount?(): Promise<HarnessAccountSnapshot | Quota | null>;
   open(input: OpenSessionInput): Promise<HarnessResult<HarnessSession>>;
   close(): Promise<void>;
 }

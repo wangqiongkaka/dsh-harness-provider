@@ -64,8 +64,8 @@ test('customHarnesses 配置校验、JSON 往返与归一化去重正确生效',
     { id: 'ducc', label: '百度 Claude', kind: 'claude-code', command: 'ducc' },
   ]);
   assert.deepEqual(normalized, [
-    { id: 'ducx', label: 'ducx', kind: 'codex', command: '/opt/ducx', dshModels: true, color: '#2932E1' },
-    { id: 'ducc', label: '百度 Claude', kind: 'claude-code', command: 'ducc', dshModels: false },
+    { id: 'ducx', label: 'ducx', kind: 'codex', command: '/opt/ducx', dshModels: true, oneApiQuota: false, color: '#2932E1' },
+    { id: 'ducc', label: '百度 Claude', kind: 'claude-code', command: 'ducc', dshModels: false, oneApiQuota: false },
   ]);
 });
 
@@ -592,4 +592,51 @@ test('apply 注入自定义 Harness 并保持默认插件入口行为', async ()
     await ctx.fiber.dispose();
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test('oneApiQuota 自定义 claude-code Harness 从运行中的 ducc 引擎进程读取凭据并读取网关余额，不启动 CLI', { skip: process.platform === 'win32' }, async () => {
+  const { createServer } = await import('node:http');
+  const { findDuccCredentials } = await import('../dist/oneapi-quota.js');
+  // 一棵进程表：只有 ducc 启动的引擎进程带凭据；网关地址取自该进程的环境。
+  const processes = [
+    { pid: '21', command: '/Users/u/.baidu-cc/baidu-cc/bin/ducc --output-format stream-json' },
+    { pid: '22', command: '/Users/u/.baidu-cc/baidu-cc/claude-code/bin/claude.exe --settings x' },
+  ];
+  const readEnvironment = async pid => pid === '22' ? { ANTHROPIC_BASE_URL: base, BAIDU_CC_USERNAME: 'alice', DUCC_AUTH_TOKEN: 't-alice' } : null;
+  // 本地假网关：记录请求，返回固定额度。
+  const seen = [];
+  const server = createServer((request, response) => {
+    seen.push([request.method, request.url, request.headers.authorization]);
+    response.writeHead(200, { 'content-type': 'application/json' });
+    response.end(JSON.stringify({ code: 200, success: true, message: '', data: { is_unlimited: false, month_quota_limit: 1500, remaining_quota: 1470.5, used_quota: 29.5 } }));
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  try {
+    const environment = { HOME: tmpdir(), PATH: '/usr/bin', SHELL: '/bin/false' };
+    const settings = { ...defaultSettings(), claudeCommand: '/nonexistent/claude' };
+    // 1. 未开启 oneApiQuota：保持原有行为，启动 CLI 探测订阅窗口（这里因 CLI 不存在而读不到），不请求网关。
+    const plain = new AcpAdapter({ profile: claudeProfile({ harnessId: 'ducc', command: 'ducc', configDir: '/nonexistent/ducc-home', isolated: true, environment, settings: () => settings }), environment });
+    try { assert.equal(await plain.inspectAccount(), null); } finally { await plain.close(); }
+    assert.deepEqual(seen, []);
+    // 2. 开启后：不启动 CLI，从进程表取凭据，按该进程的网关地址请求余额。
+    const gateway = new AcpAdapter({ profile: claudeProfile({ harnessId: 'ducc', command: 'ducc', configDir: '/nonexistent/ducc-home', isolated: true, environment, settings: () => settings,
+      oneApiQuota: { credentials: () => findDuccCredentials(readEnvironment, async () => processes) } }), environment });
+    try {
+      assert.deepEqual(await gateway.inspectAccount(), { kind: 'balance', source: 'ducc', currency: 'CNY', total: '1470.5', granted: '0', toppedUp: '1470.5' });
+    } finally { await gateway.close(); }
+    assert.deepEqual(seen, [['GET', '/openapi/v3/user/quota?username=alice', 'Bearer t-alice']]);
+    // 3. codex 底座（ducx）同样接入：不启动 CLI，凭据读取函数由配置档调用。
+    const plainCodex = new AcpAdapter({ profile: codexProfile({ harnessId: 'ducx', command: 'ducx', configDir: '/nonexistent/ducx-home', isolated: true, environment, settings: () => settings }), environment });
+    try { assert.equal(await plainCodex.inspectAccount(), null); } finally { await plainCodex.close(); }
+    assert.equal(seen.length, 1, '未开启开关的 codex 底座不请求网关');
+    const codexGateway = new AcpAdapter({ profile: codexProfile({ harnessId: 'ducx', command: 'ducx', configDir: '/nonexistent/ducx-home', isolated: true, environment, settings: () => settings,
+      oneApiQuota: { credentials: () => findDuccCredentials(readEnvironment, async () => processes) } }), environment });
+    try { assert.deepEqual(await codexGateway.inspectAccount(), { kind: 'balance', source: 'ducx', currency: 'CNY', total: '1470.5', granted: '0', toppedUp: '1470.5' }); }
+    finally { await codexGateway.close(); }
+    assert.equal(seen.length, 2);
+    // 4. 配置归一化：开关默认关闭，开启后随自定义项传递。
+    assert.equal(normalizeCustomHarnesses([{ id: 'ducc', kind: 'claude-code', command: 'ducc' }])[0].oneApiQuota, false);
+    assert.equal(normalizeCustomHarnesses([{ id: 'ducc', kind: 'claude-code', command: 'ducc', oneApiQuota: true }])[0].oneApiQuota, true);
+  } finally { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); }
 });

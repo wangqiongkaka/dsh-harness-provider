@@ -24,6 +24,7 @@ import {
   type PermissionModeSelectCommand, type ThinkingSelectCommand, type TurnCancelCommand, type TurnOutcome, type TurnStartCommand,
   type BuiltinExternalHarness,
 } from './contracts.js';
+import type { Quota } from './native-quota.js';
 
 // ── Profile ─────────────────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -68,8 +69,8 @@ export interface AcpProfile {
   titleCommand?(title: string): string;
   /** Turn end states the agent program records natively, keyed by the user message id its history replays; ACP carries none. */
   turnOutcomes?(nativeSessionId: string): Promise<Map<string, HostTurnSnapshot['outcome']>>;
-  /** Native quota probe: the whole account, for when no session has pushed its windows. */
-  inspectAccount?(): Promise<HarnessAccountSnapshot | null>;
+  /** Native quota probe: the whole account as windows, or a balance view, for when no session has pushed its windows. */
+  inspectAccount?(): Promise<HarnessAccountSnapshot | Quota | null>;
   /** Account windows the agent pushes in a `usage_update`'s `_meta` while a session runs; null when it carries none. */
   accountUpdate?(meta: Record<string, unknown>): HarnessAccountSnapshot | null;
   /** Plugins the agent program can be pointed at from the prompt; ACP carries no plugin catalog. */
@@ -1940,7 +1941,7 @@ export class AcpAdapter implements HarnessAdapter {
     if (this.#closing || !this.#options.profile.listPlugins) return Promise.resolve([]);
     return this.#track(() => this.#options.profile.listPlugins!(cwd));
   }
-  inspectAccount(): Promise<HarnessAccountSnapshot | null> {
+  inspectAccount(): Promise<HarnessAccountSnapshot | Quota | null> {
     if (this.#closing || !this.#options.profile.inspectAccount) return Promise.resolve(null);
     return this.#track(() => this.#options.profile.inspectAccount!().catch(() => null));
   }

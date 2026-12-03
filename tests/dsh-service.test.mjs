@@ -368,3 +368,50 @@ test('remote pages read and write only the plugin settings namespace through the
   assert.equal(await h.updateSettings({ops,revision:4}),null);
  }finally{await ctx.fiber.dispose();await rm(root,{recursive:true,force:true});}
 });
+
+test('oneApiQuota 自定义 Harness 的额度是网关人民币余额：无会话运行时为空，不回落到订阅窗口，余额读取沿用回合结束刷新',async()=>{
+ const root=await mkdtemp(join(tmpdir(),'dsh-harness-service-oneapi-'));
+ const ctx=new Context();
+ const agent={id:'bound',ctx,status:'idle',inbox:{nextTurn:[],nextStep:[]},session:{header:{cwd:root},snapshotEvents:()=>[],requestHeader:()=>undefined}};
+ class NativeCommands extends Service {
+  constructor(ctx){super(ctx,'sessionController');}
+  async resolveAgent(id){return {agent:{bound:agent}[id]};}
+  async prompt(){return {accepted:true};} async fork(){return {};} async selectModel(){return {};} updateQueue(){return {};}
+ }
+ // 探测把账户快照和余额视图都交给缓存：快照按窗口展开，余额视图原样返回。
+ let balance=1470.5,hasSession=true;
+ const gateway={
+  isInstalled:()=>true,
+  async inspect(){return {status:'ready',capabilities:{},catalog:{models:[{ref:{id:'m1'},label:'One'}],thinkingOptions:[],defaultModel:{id:'m1'},configOptions:[]}};},
+  async inspectAccount(){return hasSession?{kind:'balance',source:'ducc',currency:'CNY',total:String(balance),granted:'0',toppedUp:String(balance)}:null;},
+  async close(){},
+ };
+ const plan={ isInstalled:()=>true, async inspect(){return gateway.inspect();}, async inspectAccount(){return {plan:'max',credits:{usedPercent:12,periodType:'five_hour'}};}, async close(){} };
+ try{
+  await ctx.plugin(Typert);await ctx.plugin(NativeCommands);
+  ctx.provide('agents',{get:()=>agent});ctx.provide('sessions',{});ctx.provide('userQuestions',{});
+  ctx.provide('sessionProjections',{stateOf:()=>undefined});
+  ctx.provide('attachments',{});ctx.provide('fileUploads',{});
+  await ctx.plugin({inject,apply(scope){new HarnessService(scope,root,{ducc:gateway,codex:plan});}});
+  const h=ctx.harness;
+  await h.select({sessionId:'bound',harness:'codex'});
+  assert.equal((await h.quota({sessionId:'bound'})).windows[0].usedPercent,12);
+  await h.select({sessionId:'bound',harness:'ducc'});
+  assert.deepEqual(await h.quota({sessionId:'bound'}),{kind:'balance',source:'ducc',currency:'CNY',total:'1470.5',granted:'0',toppedUp:'1470.5'});
+  // 回合结束后台重新读取：进行中先返回旧值，随后是新余额。
+  balance=1469;
+  ctx.emit('session/event',{id:'bound'},{type:'turn/end',data:{reason:{kind:'completed'}}});
+  await new Promise(resolve=>setTimeout(resolve,25));
+  assert.equal((await h.quota({sessionId:'bound'})).total,'1469');
+  // 网关凭据读不到（没有 ducc 会话在运行）：按现有缓存语义记为无数据，额度入口隐藏；不回落到订阅窗口，也不显示零。
+  hasSession=false;
+  ctx.emit('session/event',{id:'bound'},{type:'turn/end',data:{reason:{kind:'completed'}}});
+  await new Promise(resolve=>setTimeout(resolve,25));
+  assert.equal(await h.quota({sessionId:'bound'}),null);
+  // 之后再次读到凭据：下一次回合结束刷新到新余额。
+  hasSession=true; balance=1400;
+  ctx.emit('session/event',{id:'bound'},{type:'turn/end',data:{reason:{kind:'completed'}}});
+  await new Promise(resolve=>setTimeout(resolve,25));
+  assert.equal((await h.quota({sessionId:'bound'})).total,'1400');
+ }finally{await ctx.fiber.dispose();await rm(root,{recursive:true,force:true});}
+});
