@@ -9,6 +9,7 @@ import { build } from 'esbuild';
 import { chromium, expect } from '@playwright/test';
 import { Context, Service } from '@deepseek-ai/cordis';
 import Typert from '@deepseek-ai/dsh-typert-registry';
+import { modelRef } from '../dist/acp-adapter.js';
 import { HarnessService, inject } from '../dist/dsh.js';
 import { defaultSettings } from '../dist/settings.js';
 
@@ -79,7 +80,8 @@ test('ducc 与 ducx 模型列表按原始 ID 补充计费倍数，缓存按网�
   }
   const nativeModels = [
     { ref: { id: 'GLM-5.3-Flash' }, label: 'GLM-5.3-Flash', resolvedModelLabel: '原模型说明' },
-    { ref: { id: 'gpt-6.1-sol-满血版' }, label: '6.1 Sol 满血版' },
+    // 名称含中文时适配器把 ID 编成 b64.…（与真实 ducx 目录一致）；倍数按还原后的模型名匹配。
+    { ref: modelRef('gpt-6.1-sol-满血版'), label: '6.1 Sol 满血版' },
     { ref: { id: 'unknown' }, label: '未知倍数模型' },
     { ref: { id: 'dsh~fixture' }, label: '外部模型 (DSH)' },
   ];
@@ -103,7 +105,7 @@ test('ducc 与 ducx 模型列表按原始 ID 补充计费倍数，缓存按网�
     const result = await models('ducx');
     assert.equal(result.models[0].billingMultiplier, 0.2, '截图中的 GLM 模型必须显示网关实际计费倍数');
     assert.equal(result.models[0].resolved, '原模型说明');
-    assert.equal(result.models[1].billingMultiplier, 0.1, '使用原始模型 ID 匹配，显示名称可以不同');
+    assert.equal(result.models[1].billingMultiplier, 0.1, '使用还原后的模型名匹配，显示名称可以不同');
     assert.equal(result.models[2].billingMultiplier, undefined);
     assert.equal(result.models[3].billingMultiplier, undefined, 'DSH 模型不使用 OneAPI 倍数');
     assert.equal(result.defaultModel.label, 'GLM-5.3-Flash', '计费信息不改变模型名称或选择 ID');
