@@ -349,3 +349,68 @@ test('command/executed for /clear notifies HarnessContext to clear the context r
   await page.screenshot({ path: resolve('.cache/clear-context-after.png') });
  } finally { await browser.close(); }
 });
+
+test('切换 Harness 请求未返回时切到另一会话，选择器不会一直保持禁用', async () => {
+ const script = await clientBundle(), browser = await chromium.launch({ headless: true });
+ try {
+  const page = await browser.newPage();
+  await page.setContent('<div id="root"></div>');
+  await page.addScriptTag({ content: script });
+  await page.evaluate(() => {
+   const { createElement, createRoot, useSyncExternalStore, HarnessSelect, zh } = window.HarnessProvider;
+   const view = harness => ({ harness, availableHarnesses: ['dsh', 'codex', 'claude-code'], locked: false, model: null, thinking: null, permission: null, configs: {}, linked: [], linkedPaths: [],
+    recoveryRequired: false, rewindRecoveryToken: null, rewindableTurns: [], editableTurns: [], supersededTurns: [] });
+   const harnesses = { s1: 'codex', s2: 'dsh' };
+   let current = 's1'; const listeners = new Set();
+   window.__show = id => { current = id; for (const listener of listeners) listener(); };
+   window.__finish = () => {};
+   const props = {
+    useSessions: pick => pick({ byId: { s1: { running: false, blank: false, retainedBy: { mainView: 1 } }, s2: { running: false, blank: false, retainedBy: { mainView: 1 } } } }),
+    read: async id => view(harnesses[id]),
+    // The host answers the switch only after the user has moved on to another session.
+    select: (id, harness) => new Promise(resolve => { window.__selecting = true; window.__finish = () => resolve(view(harness)); }),
+    quota: async () => null, viewing: async () => null, modelProvider: () => null, changed: () => {},
+    secretStatus: async () => null, answerSecret: async () => ({ accepted: true }), recover: async id => view(harnesses[id]), confirmRewind: async id => view(harnesses[id]), t: key => zh[key] ?? key,
+   };
+   function App() {
+    const sessionId = useSyncExternalStore(listener => { listeners.add(listener); return () => listeners.delete(listener); }, () => current);
+    return createElement(HarnessSelect, { sessionId, ...props });
+   }
+   createRoot(document.getElementById('root')).render(createElement(App));
+  });
+  const chip = page.getByRole('button', { name: await page.evaluate(() => window.HarnessProvider.zh.harness), exact: true });
+  await expectEnabled(page, chip);
+  await chip.click();
+  await page.getByRole('menuitemradio', { name: /Claude/ }).click();
+  await page.waitForFunction(() => window.__selecting === true);
+  assert.equal(await chip.isDisabled(), true);
+  await page.evaluate(() => window.__show('s2'));
+  await page.evaluate(() => window.__finish());
+  await expectEnabled(page, chip);
+ } finally { await browser.close(); }
+});
+
+async function expectEnabled(page, chip) {
+ await chip.waitFor();
+ for (let i = 0; i < 30 && await chip.isDisabled(); i++) await page.waitForTimeout(50);
+ assert.equal(await chip.isDisabled(), false, '选择器应恢复可用');
+}
+
+test('仅有计费倍率而当前模型没有倍率时不显示空的额度入口', async () => {
+ const script = await clientBundle(), browser = await chromium.launch({ headless: true });
+ try {
+  const page = await browser.newPage();
+  await page.setContent('<div id="root"></div>');
+  await page.addScriptTag({ content: script });
+  await page.evaluate(() => {
+   const { createElement, createRoot, QuotaChip, zh } = window.HarnessProvider;
+   const root = createRoot(document.getElementById('root'));
+   window.__quota = selectedModel => root.render(createElement(QuotaChip, { quota: { kind: 'multipliers', source: 'baidu-oneapi', multipliers: { priced: 2 }, selectedModel }, t: key => zh[key] ?? key }));
+   window.__quota('priced');
+  });
+  const button = page.getByRole('button', { name: '额度', exact: true });
+  await button.waitFor();
+  await page.evaluate(() => window.__quota('unpriced'));
+  await button.waitFor({ state: 'detached', timeout: 2_000 });
+ } finally { await browser.close(); }
+});

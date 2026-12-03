@@ -90,7 +90,9 @@ export async function apply(ctx: Context, config: ReturnType<typeof Config> = Co
     for (const entry of normalizeCustomHarnesses(config.customHarnesses)) {
       // The page can switch DSH models and the OneAPI quota live; both are read when used (quota, billing multipliers), so no adapter is rebuilt.
       const override = () => settings().customHarnessOverrides?.[entry.id];
-      const credentials = entry.kind === 'codex' ? findDucxCredentials : async () => await findDuccCredentials() ?? findDuccLoginCredentials();
+      // One OneAPI account per device: an idle engine falls back to Ducc's saved login.
+      const credentials = entry.kind === 'codex' ? async () => await findDucxCredentials() ?? findDuccLoginCredentials()
+        : async () => await findDuccCredentials() ?? findDuccLoginCredentials();
       const oneApiQuota = () => (override()?.oneApiQuota ?? entry.oneApiQuota) ? { credentials } : undefined;
       const options = { harnessId: entry.id, command: entry.command, configDir: entry.configDir, args: entry.args, env: entry.env, isolated: true, environment, settings,
         dshModels, dshModelsEnabled: () => override()?.dshModels ?? entry.dshModels, get oneApiQuota() { return oneApiQuota(); } };
@@ -142,15 +144,17 @@ function override<T extends object, K extends keyof T>(scope: Context, target: T
 }
 
 // DSH native sandbox mode -> the Harness permission mode it most closely matches, so switching Harness keeps the
-// permission the user already picked. Claude Code has no sandbox tiers below full access; those fall to its default.
+// permission the user already picked. Claude Code has no sandbox tiers; read-only plans, workspace-write falls to its default.
 const NATIVE_PERMISSION_MODES: Record<BuiltinExternalHarness, Record<string, string>> = {
   antigravity: { 'danger-full-access': 'default' },
   codex: { 'read-only': 'read-only', 'workspace-write': 'agent', 'danger-full-access': 'agent-full-access' },
-  'claude-code': { 'danger-full-access': 'bypassPermissions' },
+  'claude-code': { 'read-only': 'plan', 'danger-full-access': 'bypassPermissions' },
 };
 /** Full access on either side maps to full access on the other. */
 const FULL_ACCESS: Record<BuiltinExternalHarness, string> = { antigravity: 'default', codex: 'agent-full-access', 'claude-code': 'bypassPermissions' };
 const AUTOMATIC_PERMISSION: Record<BuiltinExternalHarness, string> = { antigravity: 'blocked', codex: 'agent', 'claude-code': 'auto' };
+/** Each Harness's mode that asks before acting; Antigravity has no self-approving tier below full access. */
+const MANUAL_PERMISSION: Record<BuiltinExternalHarness, string> = { antigravity: 'blocked', codex: 'read-only', 'claude-code': 'default' };
 export interface ExternalHarnessMetadata {
   label: string;
   kind: BuiltinExternalHarness;
@@ -323,6 +327,8 @@ export class HarnessService extends TypertRemoteService {
   // External Harness account quota, one per harness: probing spawns a throwaway CLI process, so it goes stale-while-revalidate
   // and stops once a running session pushes the windows itself.
   private readonly harnessQuotas = new Map<Binding['harness'], HarnessQuotaCache>();
+  /** Whether each cached quota above was read from OneAPI. */
+  private readonly harnessQuotaSources = new Map<Binding['harness'], boolean>();
   // One user-authorized discussion per source turn; retries share the same work instead of spawning more sessions.
   private readonly discussions = new Map<string, { requestId: string; content: ContentBlock[]; harnesses?: Binding['harness'][]; inputHash?: string; work?: Promise<DiscussionResult> }>();
   // ponytail: in memory; a restart while the source runs the skill drops the hand-off, and the user delegates again.
@@ -1275,9 +1281,13 @@ export class HarnessService extends TypertRemoteService {
   /** Maps permission conservatively by security tier across external Harnesses without silent elevation. */
   private mapPermission(fromHarness: string, fromPermission: string | undefined, toKind: BuiltinExternalHarness): string {
     const fromKind = this.kindOf(fromHarness);
+    // One base offers the same modes, so the exact pick carries over.
+    if (fromKind === toKind && fromPermission) return fromPermission;
     if (fromKind && fromPermission && fromPermission === FULL_ACCESS[fromKind]) return FULL_ACCESS[toKind];
     if (fromPermission === 'read-only' || fromPermission === 'plan') return toKind === 'antigravity' ? 'blocked' : DISCUSSION_PERMISSION[toKind];
-    return AUTOMATIC_PERMISSION[toKind];
+    // Only a mode that already approves on its own becomes the target's automatic one; one that asks first keeps asking.
+    if (!fromPermission || (fromKind && fromKind !== 'antigravity' && fromPermission === AUTOMATIC_PERMISSION[fromKind])) return AUTOMATIC_PERMISSION[toKind];
+    return MANUAL_PERMISSION[toKind];
   }
 
   /** Resets an invalid external model route (e.g. from a prior Harness request header) back to DSH's default model. */
@@ -1470,6 +1480,8 @@ export class HarnessService extends TypertRemoteService {
     if (kind === 'claude-code') binding.permission = harnessPermissionModeIdSchema.parse(AUTOMATIC_PERMISSION[kind]);
     if (seeded || remembered) {
       const inspection = await this.inspection(binding);
+      // Without a catalog to check, the mapped permission still beats the automatic default it would otherwise fall to.
+      if ('error' in inspection && seeded) binding.permission = harnessPermissionModeIdSchema.parse(seeded);
       if (!('error' in inspection)) {
         if (seeded && inspection.permissionModes?.modes.some(mode => mode.id === seeded)) binding.permission = harnessPermissionModeIdSchema.parse(seeded);
         // The last model / thinking picked for this Harness carries into the new session while the catalog still offers it.
@@ -1586,7 +1598,8 @@ export class HarnessService extends TypertRemoteService {
     if (pushed) return Promise.resolve(pushed);
     const adapter = this.requireAdapter(binding.harness);
     if (typeof adapter.inspect !== 'function') return Promise.resolve({ error: 'Harness 未提供能力目录' });
-    const key = `${binding.harness}\0${binding.cwd}`;
+    // A custom Harness's DSH models switch live on the settings page, so its catalog is cached per switch state.
+    const key = `${binding.harness}\0${binding.cwd}\0${this.settings().customHarnessOverrides?.[binding.harness]?.dshModels ?? ''}`;
     const cached = this.catalogs.get(key);
     if (cached && cached.until > Date.now()) return cached.work;
     const entry = { until: Infinity, work: adapter.inspect({ cwd: binding.cwd }).then(result => {
@@ -1646,7 +1659,7 @@ export class HarnessService extends TypertRemoteService {
       const agent = await this.agent(request.sessionId);
       const binding = await this.bindings.read(request.sessionId);
       if (!binding) throw new Error('请使用 DSH 原生模型选择器');
-      if (agent.status === 'running' || (agent.inbox.nextTurn.length > 0 || agent.inbox.nextStep.length > 0) || binding.pending || binding.fileRewind) throw new Error('请等待当前请求结束');
+      if (this.hasPendingRequest(agent) || binding.pending || binding.fileRewind) throw new Error('请等待当前请求结束');
       const catalog = await this.catalog(binding);
       if ('error' in catalog) throw new Error(catalog.error);
       const entry = catalog.models.find(model => model.ref.id === request.model);
@@ -1676,7 +1689,7 @@ export class HarnessService extends TypertRemoteService {
       const agent = await this.agent(request.sessionId);
       const binding = await this.bindings.read(request.sessionId);
       if (!binding) throw new Error('请使用 DSH 原生模型选择器');
-      if (agent.status === 'running' || (agent.inbox.nextTurn.length > 0 || agent.inbox.nextStep.length > 0) || binding.pending || binding.fileRewind) throw new Error('请等待当前请求结束');
+      if (this.hasPendingRequest(agent) || binding.pending || binding.fileRewind) throw new Error('请等待当前请求结束');
       const catalog = await this.catalog(binding);
       if ('error' in catalog) throw new Error(catalog.error);
       const modelId = binding.model?.id ?? catalog.defaultModel?.id;
@@ -1712,7 +1725,7 @@ export class HarnessService extends TypertRemoteService {
       if (!binding) throw new Error('请使用 DSH 原生权限选择器');
       if (this.kindOf(binding.harness) === 'antigravity' && request.permission !== 'default') throw new Error('Antigravity 仅支持完全访问');
       if (binding.delegation?.discussion) throw new Error('讨论会话权限已锁定，不能切换权限模式');
-      if (agent.status === 'running' || (agent.inbox.nextTurn.length > 0 || agent.inbox.nextStep.length > 0) || binding.pending || binding.fileRewind) throw new Error('请等待当前请求结束');
+      if (this.hasPendingRequest(agent) || binding.pending || binding.fileRewind) throw new Error('请等待当前请求结束');
       const inspection = await this.inspection(binding);
       if ('error' in inspection) throw new Error(inspection.error);
       if (!inspection.permissionModes?.modes.some(mode => mode.id === request.permission)) throw new Error('这个 Harness 不支持切换权限模式');
@@ -1736,7 +1749,7 @@ export class HarnessService extends TypertRemoteService {
       const binding = await this.bindings.read(request.sessionId);
       if (!binding) throw new Error('关联项目仅支持 Codex / Claude Code 会话');
       if (binding.delegation?.discussion) throw new Error('讨论会话不能关联项目');
-      if (agent.status === 'running' || agent.inbox.nextTurn.length || agent.inbox.nextStep.length || binding.pending || binding.fileRewind) throw new Error('请等待当前请求结束');
+      if (this.hasPendingRequest(agent) || binding.pending || binding.fileRewind) throw new Error('请等待当前请求结束');
       // A worktree delegation works in a checkout of its source repository; linking that repository would bypass the merge.
       const own = [binding.cwd, binding.delegation?.worktree?.repo];
       for (const id of request.workspaceIds) if (own.includes(this.workspace(id).path)) throw new Error('不能关联会话自己的项目');
@@ -1787,7 +1800,7 @@ export class HarnessService extends TypertRemoteService {
       const binding = await this.bindings.read(request.sessionId);
       if (!binding) throw new Error('请使用 DSH 原生配置');
       if (binding.delegation?.discussion) throw new Error('讨论会话不能修改 Harness 配置');
-      if (agent.status === 'running' || agent.inbox.nextTurn.length || agent.inbox.nextStep.length || binding.pending || binding.fileRewind) throw new Error('请等待当前请求结束');
+      if (this.hasPendingRequest(agent) || binding.pending || binding.fileRewind) throw new Error('请等待当前请求结束');
       if (!supportsModelConfig(binding.harness, binding.model?.id, request.configId, this.kindOf(binding.harness))) throw new Error('当前模型不支持这个配置');
       const catalog = await this.catalog(binding);
       if ('error' in catalog) throw new Error(catalog.error);
@@ -1818,7 +1831,7 @@ export class HarnessService extends TypertRemoteService {
         const agent = await this.agent(sessionId), binding = await this.bindings.read(sessionId);
         if (!binding) throw new Error('请使用 DSH 原生上下文管理');
         if (binding.fileRewind) throw new Error('请先完成文件与对话恢复');
-        if (binding.pending || agent.status === 'running' || agent.inbox.nextTurn.length || agent.inbox.nextStep.length) throw new Error('请先结束当前请求并处理未确认结果');
+        if (binding.pending || this.hasPendingRequest(agent)) throw new Error('请先结束当前请求并处理未确认结果');
         const live = this.runner.live.get(sessionId);
         if (live?.session.hasBackgroundTasks?.()) throw new Error('当前会话有后台任务，请等待任务结束后再清理上下文');
         const events = agent.session.snapshotEvents();
@@ -1958,15 +1971,15 @@ export class HarnessService extends TypertRemoteService {
       // missing or reset snapshot, or a finished turn of a Harness that pushes nothing (in the background), starts a probe.
       else return this.harnessQuota(binding.harness)?.read() ?? null;
     }
+    const selection = this.ctx.get('sessionProjections')?.stateOf(agent.session, 'modelSelection');
+    provider ??= selection?.pending?.provider ?? selection?.lastUsed?.provider ?? agent.session.requestHeader()?.config.provider
+      ?? this.ctx.get('agentDefaultModel')?.currentSelection().provider;
     if (provider === 'deepseek-account') {
       const account = this.ctx.get('deepseekAccount');
       if (!account) return null;
       return parseAccountBalance(await account.getBalance({ version: hostPackage.version, locale: Intl.DateTimeFormat().resolvedOptions().locale,
         timezoneOffsetSeconds: -new Date().getTimezoneOffset() * 60 }), provider);
     }
-    const selection = this.ctx.get('sessionProjections')?.stateOf(agent.session, 'modelSelection');
-    provider ??= selection?.pending?.provider ?? selection?.lastUsed?.provider ?? agent.session.requestHeader()?.config.provider
-      ?? this.ctx.get('agentDefaultModel')?.currentSelection().provider;
     if (provider === 'baidu-oneapi') {
       selectedModel ??= selection?.pending?.model ?? selection?.lastUsed?.model ?? agent.session.requestHeader()?.config.model
         ?? this.ctx.get('agentDefaultModel')?.currentSelection().model;
@@ -1998,6 +2011,10 @@ export class HarnessService extends TypertRemoteService {
     const adapter = this.adapters[harness];
     if (!adapter?.inspectAccount) return undefined;
     let cache = this.harnessQuotas.get(harness);
+    // The settings page switches a custom Harness's OneAPI quota live: the other source's snapshot no longer applies.
+    const oneApi = !!this.registryMetadata[harness]?.oneApiQuota;
+    if (cache && this.harnessQuotaSources.get(harness) !== oneApi) cache.reset();
+    this.harnessQuotaSources.set(harness, oneApi);
     if (!cache) this.harnessQuotas.set(harness, cache = new HarnessQuotaCache(() => adapter.inspectAccount!().then(account => isHarnessAccountSnapshot(account) ? accountQuota(account, harness) : account)));
     return cache;
   }

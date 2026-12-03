@@ -29,7 +29,7 @@ const inspectReady = (harness, extra = {}) => ({
     ? { modes: [{ id: 'read-only', label: 'Ask' }, { id: 'agent', label: 'Auto' }, { id: 'agent-full-access', label: 'Full', dangerous: true }], defaultModeId: 'agent' }
     : harness === 'antigravity'
       ? { modes: [{ id: 'blocked', label: 'Blocked' }, { id: 'plan', label: 'Plan' }, { id: 'default', label: 'Full', dangerous: true }], defaultModeId: 'blocked' }
-      : { modes: [{ id: 'plan', label: 'Plan' }, { id: 'default', label: 'Manual' }, { id: 'auto', label: 'Auto' }, { id: 'bypassPermissions', label: 'Full', dangerous: true }], defaultModeId: 'auto' },
+      : { modes: [{ id: 'plan', label: 'Plan' }, { id: 'default', label: 'Manual' }, { id: 'acceptEdits', label: 'Accept edits' }, { id: 'auto', label: 'Auto' }, { id: 'bypassPermissions', label: 'Full', dangerous: true }], defaultModeId: 'auto' },
   ...extra,
 });
 
@@ -39,6 +39,7 @@ async function createServiceFixture({
   defaultHarness = 'last',
   providers = [{ id: 'deepseek-official', name: 'DeepSeek' }],
   defaultModelSelection = { provider: 'deepseek-official', model: 'deepseek-chat' },
+  customHarnessOverrides = {},
 } = {}) {
   const root = await mkdtemp(join(tmpdir(), 'harness-switch-'));
   const ctx = new Context();
@@ -128,7 +129,7 @@ async function createServiceFixture({
     ducx: { isInstalled: () => true, inspect: async () => inspectReady('codex'), async open() { return { ok: true, value: { async close() {} } }; }, async close() {} },
   };
   const mergedMeta = { ducx: { label: '百度 Codex', kind: 'codex' }, ...metadata };
-  const settings = () => ({ defaultHarness, idleCloseSeconds: 60, catalogCacheSeconds: 60, recoveryCheckSeconds: 30, branchContextChars: 60_000, quotaCacheSeconds: 60, pluginCacheSeconds: 30, discussionTimeoutMinutes: 30, peerReviewChars: 12_000, discussionResultChars: 16_000, toolOutputChars: 64_000, requestTimeoutSeconds: 60, sessionLoadTimeoutSeconds: 120, progressFeedback: true, progressFeedbackText: '', acpStderr: false, codexCommand: 'codex', customHarnesses: [], delegateHarnesses: ['codex'], delegateReportBack: false, delegateWorktree: false, discussHarnesses: ['codex', 'claude-code'] });
+  const settings = () => ({ defaultHarness, idleCloseSeconds: 60, catalogCacheSeconds: 60, recoveryCheckSeconds: 30, branchContextChars: 60_000, quotaCacheSeconds: 60, pluginCacheSeconds: 30, discussionTimeoutMinutes: 30, peerReviewChars: 12_000, discussionResultChars: 16_000, toolOutputChars: 64_000, requestTimeoutSeconds: 60, sessionLoadTimeoutSeconds: 120, progressFeedback: true, progressFeedbackText: '', acpStderr: false, codexCommand: 'codex', customHarnesses: [], customHarnessOverrides, delegateHarnesses: ['codex'], delegateReportBack: false, delegateWorktree: false, discussHarnesses: ['codex', 'claude-code'] });
 
   let service;
   await ctx.plugin({
@@ -525,6 +526,11 @@ test('新会话的权限通知不阻止切换 Harness，仍保留通知且不把
     assert.equal(state.locked, false);
     assert.deepEqual(agent.inbox.nextStep, [notice]);
     assert.equal(agent.session.snapshotEvents().some(event => event.type === 'user/message'), false, '空白会话不应附加已经开始会话的切换通知');
+    // The notice waits for the first prompt, so picking the new Harness's model, effort and permission is not blocked by it.
+    assert.equal((await f.h.selectModel({ sessionId: agent.id, model: 'codex-m1' })).model, 'codex-m1');
+    assert.equal((await f.h.selectThinking({ sessionId: agent.id, thinking: 'medium' })).thinking, 'medium');
+    assert.equal((await f.h.selectPermission({ sessionId: agent.id, permission: 'read-only' })).permission, 'read-only');
+    assert.deepEqual(agent.inbox.nextStep, [notice]);
 
     agent.status = 'running';
     await assert.rejects(f.h.select({ sessionId: agent.id, harness: 'antigravity' }), /请先等待/);
@@ -810,5 +816,66 @@ test('clear 后切回原生的模型历史排除旧对话，保留系统说明�
     assert.equal((await f.h.bindings.read(child.sessionId)).carry.fromSeq, 2, '原生分支应保留清理边界');
     const early = Session.create('early', session.snapshotEvents().slice(0, 2), { ...session.header, id: 'early' });
     assert.match(text(early), /旧秘密/, '明确从清理前分支仍能继承当时历史');
+  } finally { await f.close(); }
+});
+
+test('切换时需要审批的权限保持审批：原生只读、人工审批与尚未授权不提权，目录读取失败也沿用映射结果', async () => {
+  let claudeDown = false;
+  const adapter = (harness, down = () => false) => ({ isInstalled: () => true, async open() { return { ok: true, value: { async close() {} } }; }, async close() {},
+    inspect: async () => down() ? { status: 'unavailable', error: { code: 'unavailable', message: 'timeout', retryable: true } } : inspectReady(harness) });
+  const f = await createServiceFixture({
+    adapters: { codex: adapter('codex'), 'claude-code': adapter('claude-code', () => claudeDown), antigravity: adapter('antigravity'), ducx: adapter('codex'), ducc: adapter('claude-code') },
+    metadata: { ducc: { label: '百度 Claude', kind: 'claude-code' } },
+  });
+  try {
+    const cases = [
+      ['claude-code', 'default', 'ducx', 'read-only'],
+      ['claude-code', 'default', 'antigravity', 'blocked'],
+      ['claude-code', 'acceptEdits', 'ducc', 'acceptEdits'],
+      ['antigravity', 'blocked', 'claude-code', 'default'],
+      ['antigravity', 'blocked', 'codex', 'read-only'],
+      ['codex', 'agent', 'claude-code', 'auto'],
+    ];
+    for (const [from, permission, to, expected] of cases) {
+      const id = `${from}-${permission}-${to}`;
+      f.makeAgent(id);
+      await f.h.bindings.write({ version: 1, sessionId: id, harness: from, cwd: f.root, locked: false, permission });
+      assert.equal((await f.h.select({ sessionId: id, harness: to })).permission, expected, `${from} ${permission} -> ${to}`);
+    }
+
+    f.makeAgent('down');
+    await f.h.bindings.write({ version: 1, sessionId: 'down', harness: 'codex', cwd: f.root, locked: false, permission: 'read-only' });
+    claudeDown = true;
+    assert.equal((await f.h.select({ sessionId: 'down', harness: 'claude-code' })).permission, 'plan', '目录读取失败不得落到 auto');
+    claudeDown = false;
+
+    f.ctx.provide('shell', { sandboxMode: 'read-only' });
+    f.makeAgent('native-read-only');
+    assert.equal((await f.h.select({ sessionId: 'native-read-only', harness: 'claude-code' })).permission, 'plan', '原生只读切到 Claude 不得变成 auto');
+  } finally { await f.close(); }
+});
+
+test('设置页热切换自定义 Harness 的 DSH 模型与 OneAPI 额度后立即生效', async () => {
+  const overrides = { ducc: { dshModels: false, oneApiQuota: false } };
+  const ducc = {
+    isInstalled: () => true, async open() { return { ok: true, value: { async close() {} } }; }, async close() {},
+    inspect: async () => inspectReady('claude-code', { catalog: { models: [{ ref: { id: 'own' }, label: 'Own' }, ...(overrides.ducc.dshModels ? [{ ref: { id: 'extra' }, label: 'Extra' }] : [])],
+      thinkingOptions: [], defaultModel: { id: 'own' } } }),
+    inspectAccount: async () => overrides.ducc.oneApiQuota ? { kind: 'balance', source: 'ducc', currency: 'CNY', total: '8.00', granted: '0', toppedUp: '8.00' }
+      : { kind: 'windows', source: 'ducc', windows: [{ id: 'five_hour', usedPercent: 15 }] },
+  };
+  const f = await createServiceFixture({
+    adapters: { ducc }, customHarnessOverrides: overrides,
+    // As apply() wires it: the page's override is read each time the quota source is asked for.
+    metadata: { ducc: { label: 'Ducc', kind: 'claude-code', get oneApiQuota() { return overrides.ducc.oneApiQuota ? { credentials: async () => null } : undefined; } } },
+  });
+  try {
+    f.makeAgent('hot');
+    await f.h.select({ sessionId: 'hot', harness: 'ducc' });
+    assert.deepEqual((await f.h.models({ sessionId: 'hot' })).models.map(model => model.id), ['own']);
+    assert.equal((await f.h.quota({ sessionId: 'hot' })).kind, 'windows');
+    overrides.ducc = { dshModels: true, oneApiQuota: true };
+    assert.deepEqual((await f.h.models({ sessionId: 'hot' })).models.map(model => model.id), ['own', 'extra']);
+    assert.equal((await f.h.quota({ sessionId: 'hot' })).kind, 'balance');
   } finally { await f.close(); }
 });

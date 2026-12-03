@@ -1041,6 +1041,8 @@ function QuotaChip({ quota, t }: { quota: Quota | undefined; t: T }) {
   const multiplier = quota.kind !== 'windows' && selectedModel ? quota.multipliers?.[selectedModel] : undefined;
   let trigger: ReactNode, panel: ReactNode, level = '';
   if (quota.kind === 'multipliers') {
+    // Rates alone say nothing about a model the gateway does not price.
+    if (multiplier == null) return null;
     trigger = <>{icons.wallet}<span>{t('modelRates')}</span></>;
   } else if (quota.kind === 'balance') {
     const total = balanceText(quota.total);
@@ -1224,7 +1226,8 @@ export function HarnessSelect({ sessionId, useSessions, read, select, quota, vie
   const summary = useSessions(s => s.byId[sessionId]);
   useEffect(() => {
     const version = ++generation.current;
-    setError(undefined);
+    // A newer read abandons any pick still in flight; its answer is dropped, so it must not keep the seat disabled.
+    setBusy(false); setError(undefined);
     void read(sessionId).then(next => { if (generation.current === version) {
       setState(next);
       setKnownAvailableHarnesses(next.availableHarnesses);
@@ -1307,7 +1310,8 @@ export function HarnessPermission({ sessionId, locked, useSessions, read, models
   const summary = useSessions(s => s.byId[sessionId]);
   useEffect(() => {
     const version = ++generation.current;
-    setError(undefined);
+    // A newer read abandons any pick still in flight; its answer is dropped, so it must not keep the seat disabled.
+    setBusy(false); setError(undefined);
     void read(sessionId).then(async next => {
       if (generation.current !== version) return;
       setState(next);
@@ -1368,7 +1372,8 @@ export function HarnessModel({ sessionId, locked, useSessions, read, models, sel
   const summary = useSessions(s => s.byId[sessionId]);
   useEffect(() => {
     const version = ++generation.current;
-    setError(undefined);
+    // A newer read abandons any pick still in flight; its answer is dropped, so it must not keep the seat disabled.
+    setBusy(false); setError(undefined);
     void read(sessionId).then(async next => {
       if (generation.current !== version) return;
       setState(next);

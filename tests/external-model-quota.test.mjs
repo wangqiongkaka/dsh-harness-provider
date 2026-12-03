@@ -68,3 +68,21 @@ test('外部模型按所选服务商读取订阅窗口或余额，独立账户�
     assert.equal(nativeProbes, 0);
   } finally { await ctx.fiber.dispose(); await rm(root, { recursive: true, force: true }); }
 });
+
+test('原生会话选用 DeepSeek Account 时同样显示账户余额', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-native-account-')), ctx = new Context();
+  const agent = { id: 'native', status: 'idle', inbox: { nextTurn: [], nextStep: [] }, session: { header: { cwd: root }, snapshotEvents: () => [],
+    requestHeader: () => ({ config: { provider: 'deepseek-account', model: 'deepseek-chat' } }) } };
+  class Commands extends Service { constructor(ctx) { super(ctx, 'sessionController'); } async resolveAgent() { return { agent }; }
+    async prompt() {} async fork() {} async selectModel() {} updateQueue() {} }
+  try {
+    await ctx.plugin(Typert); await ctx.plugin(Commands);
+    for (const name of ['sessions', 'userQuestions', 'attachments', 'fileUploads']) ctx.provide(name, {});
+    ctx.provide('agents', { get: () => agent });
+    ctx.provide('llm', { listConfigurableProviders: () => [{ provider: 'deepseek-account', settingsNs: 'models', settingsPath: ['deepseek-account'] }] });
+    ctx.provide('settings', { describe: () => [{ ns: 'models', value: {} }] });
+    ctx.provide('deepseekAccount', { async getBalance() { return { status: 'ready', value: [{ currency: 'CNY', balance: '4.10' }], bonusWallets: [{ currency: 'CNY', balance: '0.20' }] }; } });
+    await ctx.plugin({ inject, apply(scope) { new HarnessService(scope, root, {}); } });
+    assert.equal((await ctx.harness.quota({ sessionId: 'native' }))?.total, '4.30');
+  } finally { await ctx.fiber.dispose(); await rm(root, { recursive: true, force: true }); }
+});
