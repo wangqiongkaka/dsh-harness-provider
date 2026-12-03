@@ -42,7 +42,7 @@ import { ClaudeDshModels, isDshModel, dshModelRoute } from './claude-dsh-models.
 import { DshRunner, linkedDirectories, linkedWorkspaces, unwrap } from './dsh-runner.js';
 import { QueuedTurns } from './queued-turns.js';
 import { fetchNativeQuota, nativeQuotaRoute, parseAccountBalance, type NativeRoute, type Quota, type QuotaWindow } from './native-quota.js';
-import { findDuccCredentials, findDucxCredentials, fetchOneApiModelMultipliers, type DuccQuotaCredentials } from './oneapi-quota.js';
+import { findDuccCredentials, findDucxCredentials, fetchOneApiModelMultipliers, type OneApiCredentials } from './oneapi-quota.js';
 import { address, contribution, selectRequest, modelPick, modelRequest, modelsRequest, thinkingRequest, permissionRequest, configRequest, linkRequest, directoriesRequest, secretAnswerRequest, recoveryRequest, harnessesRequest, editRequest, delegateFromUserRequest, startDiscussionFromUserRequest, SETTINGS_ENTRY, updateSettingsRequest } from './remote.js';
 import { DelegationBridge, delegationRequest, delegationReadRequest, discussionRequest, renameRequest, directoryRequest } from './delegation.js';
 import { completionProjection } from './completion-projection.js';
@@ -156,7 +156,7 @@ export interface ExternalHarnessMetadata {
   kind: BuiltinExternalHarness;
   color?: string;
   dshModels?: boolean;
-  oneApiQuota?: { credentials(): Promise<DuccQuotaCredentials | null> };
+  oneApiQuota?: { credentials(): Promise<OneApiCredentials | null> };
 }
 const BUILTIN_HARNESS_METADATA: Record<BuiltinExternalHarness, ExternalHarnessMetadata> = {
   codex: { label: 'Codex', kind: 'codex', dshModels: true },

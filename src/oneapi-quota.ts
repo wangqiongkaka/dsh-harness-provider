@@ -153,7 +153,7 @@ export function parseOneApiModelMultipliers(raw: unknown): Map<string, number> {
 }
 
 /** The same gateway account supplies model prices for both ducc and ducx. */
-export async function fetchOneApiModelMultipliers(credentials: DuccQuotaCredentials | null, fetchImpl: typeof fetch = fetch): Promise<Map<string, number>> {
+export async function fetchOneApiModelMultipliers(credentials: OneApiCredentials | null, fetchImpl: typeof fetch = fetch): Promise<Map<string, number>> {
   if (!credentials) return new Map();
   const response = await fetchImpl(`${credentials.baseURL}/openapi/v2/available_models`, {
     method: 'POST',
