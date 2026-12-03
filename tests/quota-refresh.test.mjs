@@ -414,3 +414,36 @@ test('仅有计费倍率而当前模型没有倍率时不显示空的额度入�
   await button.waitFor({ state: 'detached', timeout: 2_000 });
  } finally { await browser.close(); }
 });
+
+test('手机宽度下 DSH 原生权限保留文字，额度按钮只留数值', async () => {
+ const script = await clientBundle(), browser = await chromium.launch({ headless: true });
+ try {
+  const page = await browser.newPage({ viewport: { width: 390, height: 300 } });
+  // The desktop host's composer row: an anonymous size container, its `.modes` group and the permission trigger, with the
+  // host's own narrow rule (copied from DeepSeek Harness.app) that hides the mode text below 460px.
+  await page.setContent(`<style>
+   .row{container-type:inline-size;display:flex;align-items:center;gap:8px;width:var(--w)}
+   .SJRB_q_trigger{display:inline-flex;align-items:center;gap:4px;min-width:0;max-width:220px;font-size:13px}
+   .SJRB_q_triggerLabel{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+   @container (width<=460px){.SJRB_q_trigger:has(.SJRB_q_triggerIcon) .SJRB_q_triggerLabel{display:none}}
+  </style><div class="row" style="--w:358px"><div class="JZLxKW_modes"><button class="SJRB_q_trigger"><span class="SJRB_q_triggerIcon">◈</span><span class="SJRB_q_triggerLabel">完全权限</span></button></div><div id="windows"></div><div id="balance"></div></div>`);
+  await page.addScriptTag({ content: script });
+  await page.evaluate(() => {
+   const { createElement, createRoot, QuotaChip, styles, zh } = window.HarnessProvider;
+   document.head.append(Object.assign(document.createElement('style'), { textContent: styles }));
+   const t = key => zh[key] ?? key;
+   createRoot(document.getElementById('windows')).render(createElement(QuotaChip, { quota: { kind: 'windows', source: 'kimi', plan: null, windows: [{ id: 'five_hour', label: '5 小时', usedPercent: 0, resetsAt: null }] }, t }));
+   createRoot(document.getElementById('balance')).render(createElement(QuotaChip, { quota: { kind: 'balance', source: 'deepseek-account', currency: 'CNY', total: '94.17', toppedUp: '94.17', granted: '0' }, t }));
+  });
+  const shown = selector => page.locator(selector).evaluate(element => element.innerText.trim());
+  await page.locator('#balance .hp-chip').waitFor();
+  assert.ok(await page.locator('.SJRB_q_triggerLabel').isVisible(), '窄屏应保留权限文字');
+  assert.equal(await shown('#windows .hp-chip'), '100%');
+  assert.equal(await shown('#balance .hp-chip'), '¥94.17');
+  await page.screenshot({ path: '.cache/narrow-composer-mobile.png' });
+
+  await page.locator('.row').evaluate(row => row.style.setProperty('--w', '800px'));
+  assert.equal(await shown('#windows .hp-chip'), '5 小时 100%');
+  assert.equal(await shown('#balance .hp-chip'), '余额 ¥94.17');
+ } finally { await browser.close(); }
+});

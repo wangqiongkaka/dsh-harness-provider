@@ -1046,7 +1046,7 @@ function QuotaChip({ quota, t }: { quota: Quota | undefined; t: T }) {
     trigger = <>{icons.wallet}<span>{t('modelRates')}</span></>;
   } else if (quota.kind === 'balance') {
     const total = balanceText(quota.total);
-    trigger = <>{icons.wallet}<span>{t('balance')} {quota.currency === 'CNY' ? '¥' : '$'}{total}</span></>;
+    trigger = <>{icons.wallet}<span><span className="hp-quota-word">{t('balance')} </span>{quota.currency === 'CNY' ? '¥' : '$'}{total}</span></>;
     panel = <>
       <div className="hp-panel-head"><span className="hp-panel-icon">{icons.wallet}</span><span className="hp-panel-title">{t('balanceTotal')}</span><span className="hp-figure">{quota.currency} {total}</span></div>
       <dl className="hp-rows"><div className="hp-row"><dt>{t('balanceTopped')}</dt><dd>{balanceText(quota.toppedUp)}</dd></div><div className="hp-row"><dt>{t('balanceGranted')}</dt><dd>{balanceText(quota.granted)}</dd></div></dl>
@@ -1061,7 +1061,7 @@ function QuotaChip({ quota, t }: { quota: Quota | undefined; t: T }) {
     const left = (percent: number) => Math.max(0, 100 - Math.round(percent));
     trigger = <>
       {windowIcon(shown.id)}
-      <span>{windowLabel(t, shown.id, shown.label)} {left(shown.usedPercent)}%</span>
+      <span><span className="hp-quota-word">{windowLabel(t, shown.id, shown.label)} </span>{left(shown.usedPercent)}%</span>
       <svg className={`hp-quota-ring${level}`} width="14" height="14" viewBox="0 0 14 14" aria-hidden>
         <circle className="hp-track" cx="7" cy="7" r={RADIUS} />
         <circle className="hp-fill" cx="7" cy="7" r={RADIUS} strokeDasharray={CIRCUMFERENCE}
@@ -1879,6 +1879,9 @@ ${nativeContextColors}
 .hp-directory-trigger:hover,.hp-directory-trigger:focus-visible,.hp-directory-trigger[aria-expanded=true]{color:var(--dsw-alias-label-primary)}
 .hp-directory-trigger svg{flex:none;width:14px;height:14px}
 @container (max-width:480px){.hp-directory-label{display:none}}
+/* Narrow composer row (the host's 460px cut): the host drops the permission mode's text there and keeps only its glyph;
+   keep the text whole, as external Harness sessions show it, and make room by dropping the quota chip's words. */
+@container (max-width:460px){[class*="_modes"]{flex-shrink:0}[class*="_modes"] [class*="_triggerLabel"]{display:block!important}.hp-quota-word{display:none}.hp-root{gap:6px}}
 .hp-panel.hp-directory-panel{--hp-directory-width:min(420px,calc(100vw - 32px));position:fixed;inset:auto;z-index:1100;top:calc(anchor(bottom) + 8px);left:clamp(16px,calc(anchor(right) - var(--hp-directory-width)),calc(100vw - 16px - var(--hp-directory-width)));position-try-fallbacks:--hp-directory-above,--hp-directory-window;width:var(--hp-directory-width);max-height:calc(100dvh - max(16px,var(--dsh-frame-overlay-top,16px)) - 16px);overflow-y:auto}
 .hp-directory-panel[data-hp-menu-surface]{background:transparent}
 @position-try --hp-directory-above{top:auto;bottom:calc(anchor(top) + 8px)}
