@@ -59,6 +59,45 @@ test('配置只接受四个内置 Harness 的名称和隐藏开关', () => {
   assert.throws(() => Config({ builtinHarnesses: { codex: { hidden: 'yes' } } }));
 });
 
+test('自定义 Harness 的页面覆盖改名称、颜色和显示，YAML 原值随目录返回，内置 id 的覆盖无效', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-custom-overrides-')), ctx = new Context();
+  const agents = {};
+  const agent = id => agents[id] ??= { id, status: 'idle', inbox: { nextTurn: [], nextStep: [] }, session: { header: { cwd: root }, snapshotEvents: () => [] } };
+  class Commands extends Service {
+    constructor(ctx) { super(ctx, 'sessionController'); }
+    async resolveAgent(id) { return { agent: agent(id) }; }
+    async prompt() {} async fork() {} async selectModel() {} updateQueue() {}
+  }
+  let settings = { ...defaultSettings(), defaultHarness: 'ducx' };
+  const adapter = { async close() {} };
+  try {
+    await ctx.plugin(Typert); await ctx.plugin(Commands);
+    ctx.provide('agents', { get: agent }); ctx.provide('sessions', {}); ctx.provide('userQuestions', {});
+    ctx.provide('attachments', {}); ctx.provide('fileUploads', {});
+    await ctx.plugin({ inject, apply(scope) { new HarnessService(scope, root, { codex: adapter, ducx: adapter }, () => settings,
+      { ducx: { label: '百度 Codex', kind: 'codex', color: '#2932E1', dshModels: true, oneApiQuota: false } }); } });
+    const h = ctx.harness;
+    const yaml = { label: '百度 Codex', color: '#2932E1', dshModels: true, oneApiQuota: false };
+    assert.deepEqual((await h.harnessCatalog({})).slice(1), [{ id: 'codex', label: 'Codex', kind: 'codex' }, { id: 'ducx', label: '百度 Codex', kind: 'codex', color: '#2932E1', custom: yaml }],
+      '只有自定义项附带 YAML 原值');
+    assert.equal((await h.state({ sessionId: 'bound' })).harness, 'ducx');
+
+    settings = { ...settings, customHarnessOverrides: { ducx: { label: ' 内网 Codex ', color: '#112233', hidden: true }, codex: { label: '不该生效', hidden: true } } };
+    assert.deepEqual((await h.harnessCatalog({})).slice(1), [{ id: 'codex', label: 'Codex', kind: 'codex' }, { id: 'ducx', label: '内网 Codex', kind: 'codex', color: '#112233', custom: yaml }],
+      '覆盖名称去掉首尾空格、颜色生效；YAML 原值不变；内置 id 写在 customHarnessOverrides 里不生效');
+    assert.deepEqual(await h.availableHarnesses({}), ['dsh', 'codex'], '隐藏的自定义项不进选择列表，内置 Codex 不受影响');
+    assert.deepEqual((await h.managedHarnesses({})).map(item => item.label), ['DSH 原生', 'Codex', '内网 Codex'], '受控会话选项不受隐藏影响，只跟随改名');
+    assert.equal((await h.state({ sessionId: 'bound' })).harness, 'ducx', '已绑定会话保持原 Harness');
+    assert.equal((await h.state({ sessionId: 'fresh' })).harness, 'dsh', '默认的自定义 Harness 被隐藏时新会话使用第一个可见项');
+  } finally { await ctx.fiber.dispose(); await rm(root, { recursive: true, force: true }); }
+});
+
+test('配置的自定义 Harness 覆盖校验展示字段', () => {
+  assert.deepEqual(Config({ customHarnessOverrides: { ducx: { label: 'X', color: '#112233', hidden: true, dshModels: false, oneApiQuota: true } } }).customHarnessOverrides.get().ducx,
+    { label: 'X', color: '#112233', hidden: true, dshModels: false, oneApiQuota: true });
+  assert.throws(() => Config({ customHarnessOverrides: { ducx: { color: 'red' } } }));
+});
+
 test('设置面板可改名、清空恢复默认、隐藏内置 Harness，保存后选择器随即显示新名称', async () => {
   const require = createRequire(resolve('node_modules/@deepseek-ai/dsh-client-ui-skill/package.json'));
   const bundle = await build({ stdin: { contents: await readFile('src/client.tsx', 'utf8') + `
@@ -100,7 +139,7 @@ createRoot(document.querySelector('#root')).render(<App />);
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
     page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
-    await page.setContent('<style>:root{--dsw-alias-label-primary:#eee;--dsw-alias-label-secondary:#bbb;--dsw-alias-label-tertiary:#999;--dsw-alias-border-l2:#333;--dsw-alias-border-l4:#555;--dsw-alias-bg-layer-3:#29292c;--dsw-alias-border-l3:#555;--dsw-alias-brand-primary:#4d6bfe;--dsw-alias-label-primary-foreground:#fff}body{margin:24px;background:#1b1b1b;color:#eee;font:14px sans-serif}</style><div id="root"></div>');
+    await page.setContent('<style>:root{--dsw-alias-label-primary:#eee;--dsw-alias-label-secondary:#bbb;--dsw-alias-label-tertiary:#999;--dsw-alias-border-l2:#333;--dsw-alias-border-l4:#555;--dsw-alias-bg-layer-3:#29292c;--dsw-alias-border-l3:#555;--dsw-alias-brand-primary:#4d6bfe;--dsw-alias-label-primary-foreground:#fff;--dsw-alias-interactive-bg-hover:#2c2c30;--dsw-specific-menu:#3a3a3f}body{margin:24px;background:#1b1b1b;color:#eee;font:14px sans-serif}</style><div id="root"></div>');
     await page.addScriptTag({ content: bundle.outputFiles[0].text });
     const row = page.locator('.hp-set-row').filter({ hasText: '内置 Harness' });
     await expect(row).toHaveCount(1).catch(error => { throw new Error(`${error.message}\npage errors: ${errors.join('\n')}`); });
@@ -168,5 +207,79 @@ createRoot(document.querySelector('#root')).render(<App />);
     await shown('DSH 原生').click();
     await expect(shown('Codex')).toBeDisabled();
     await expect(shown('Claude Code')).toBeEnabled();
+  } finally { await browser.close(); }
+});
+
+test('设置面板维护自定义 Harness 的名称、颜色、显示和两个开关，只保存与 YAML 不同的值，名称框收窄', async () => {
+  const require = createRequire(resolve('node_modules/@deepseek-ai/dsh-client-ui-skill/package.json'));
+  const bundle = await build({ stdin: { contents: await readFile('src/client.tsx', 'utf8') + `
+import {createRoot} from 'react-dom/client';
+document.head.append(Object.assign(document.createElement('style'), {textContent: styles}));
+const initial = ${JSON.stringify(defaultSettings())};
+const YAML = {label: '百度 Codex', color: '#2932E1', dshModels: true, oneApiQuota: false};
+window.writes = [];
+window.server = {customHarnessOverrides: {}};
+const loadHarnessCatalog = async () => { const o = window.server.customHarnessOverrides.ducx ?? {};
+  return [{id: 'dsh', kind: 'dsh', label: 'DSH 原生'}, {id: 'codex', kind: 'codex', label: 'Codex'}, {id: 'claude-code', kind: 'claude-code', label: 'Claude Code'}, {id: 'antigravity', kind: 'antigravity', label: 'Antigravity'},
+    {id: 'ducx', kind: 'codex', label: o.label || YAML.label, color: o.color ?? YAML.color, custom: YAML}]; };
+const loadAvailableHarnesses = async () => ['dsh', 'codex', 'claude-code', 'antigravity', 'ducx'].filter(id => !(id === 'ducx' && window.server.customHarnessOverrides.ducx?.hidden));
+function App() {
+  const [snapshot, setSnapshot] = useState({status: 'ready', value: initial, writable: true, user: {}});
+  const form = {set: async (field, value) => { window.writes.push([field, value]); if (field === 'customHarnessOverrides') window.server.customHarnessOverrides = value;
+    setSnapshot(current => ({...current, value: {...current.value, [field]: value}, user: {...current.user, [field]: value}})); return true; }, unset: async () => true};
+  const t = (key, params = {}) => (zh[key] ?? key).replace(/\\{(\\w+)\\}/g, (_, name) => params[name]);
+  return <HarnessSettingsSection useHarnessSettings={pick => pick(snapshot)} form={form} loadHarnessCatalog={loadHarnessCatalog} loadAvailableHarnesses={loadAvailableHarnesses} t={t} />;
+}
+createRoot(document.querySelector('#root')).render(<App />);
+`, resolveDir: resolve('src'), loader: 'tsx' }, bundle: true, write: false, platform: 'browser', format: 'iife', jsx: 'automatic',
+  alias: { react: require.resolve('react'), 'react/jsx-runtime': require.resolve('react/jsx-runtime'), 'react-dom': require.resolve('react-dom'), 'react-dom/client': require.resolve('react-dom/client') },
+  external: ['@deepseek-ai/dsh-client-ui-primitives'] });
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage();
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
+    await page.setContent('<style>:root{--dsw-alias-label-primary:#eee;--dsw-alias-label-secondary:#bbb;--dsw-alias-label-tertiary:#999;--dsw-alias-border-l2:#333;--dsw-alias-border-l4:#555;--dsw-alias-bg-layer-3:#29292c;--dsw-alias-border-l3:#555;--dsw-alias-brand-primary:#4d6bfe;--dsw-alias-label-primary-foreground:#fff;--dsw-alias-interactive-bg-hover:#2c2c30;--dsw-specific-menu:#3a3a3f}body{margin:24px;background:#1b1b1b;color:#eee;font:14px sans-serif}</style><div id="root"></div>');
+    await page.addScriptTag({ content: bundle.outputFiles[0].text });
+    const row = page.locator('.hp-set-row').filter({ hasText: '自定义 Harness' });
+    await expect(row).toHaveCount(1).catch(error => { throw new Error(`${error.message}\npage errors: ${errors.join('\n')}`); });
+    const last = () => page.evaluate(() => window.writes.at(-1));
+    const name = row.getByRole('textbox', { name: '百度 Codex 显示名称', exact: true });
+    const flag = label => row.getByRole('checkbox', { name: label, exact: true });
+    await expect(name).toHaveAttribute('placeholder', '百度 Codex');
+    await expect(flag('DSH 外部模型')).toHaveAttribute('aria-checked', 'true');
+    await expect(flag('OneAPI 额度')).toHaveAttribute('aria-checked', 'false');
+
+    await name.fill('内网 Codex');
+    await name.press('Enter');
+    assert.deepEqual(await last(), ['customHarnessOverrides', { ducx: { label: '内网 Codex' } }]);
+    await flag('DSH 外部模型').click();
+    await flag('OneAPI 额度').click();
+    await row.getByRole('switch', { name: '在选择列表中显示 百度 Codex', exact: true }).click();
+    await row.getByLabel('百度 Codex 颜色').fill('#112233');
+    assert.deepEqual(await last(), ['customHarnessOverrides', { ducx: { label: '内网 Codex', dshModels: false, oneApiQuota: true, hidden: true, color: '#112233' } }]);
+    await expect(row.getByRole('switch', { name: '在选择列表中显示 百度 Codex', exact: true })).toHaveAttribute('aria-checked', 'false');
+
+    for (const width of [390, 1280]) {
+      await page.setViewportSize({ width, height: 900 });
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, `${width}px 下不应出现横向滚动`);
+      for (const right of await page.locator('.hp-set-builtins').getByRole('switch').evaluateAll(items => items.map(item => item.getBoundingClientRect().right)))
+        assert.ok(right <= width, `${width}px 下开关不应被裁切`);
+      const widths = await page.locator('.hp-set-builtin input:not([type=color])').evaluateAll(items => items.map(item => item.getBoundingClientRect().width));
+      assert.ok(widths.length === 5 && widths.every(w => w <= 168), `名称输入框应收窄：${widths}`);
+      await mkdir('.cache', { recursive: true });
+      await page.locator('.hp-set-row').filter({ hasText: 'Harness' }).filter({ has: page.locator('.hp-set-builtins') }).first().locator('xpath=..').screenshot({ path: resolve(`.cache/custom-harnesses-${width === 390 ? 'mobile' : 'desktop'}.png`) });
+    }
+
+    // Set back to the YAML values: nothing is left over.
+    await name.fill('');
+    await name.blur();
+    await flag('DSH 外部模型').click();
+    await flag('OneAPI 额度').click();
+    await row.getByRole('switch', { name: '在选择列表中显示 百度 Codex', exact: true }).click();
+    await row.getByLabel('百度 Codex 颜色').fill('#2932e1');
+    assert.deepEqual(await last(), ['customHarnessOverrides', {}], '改回 YAML 的值后不留任何覆盖');
+    assert.deepEqual(errors, []);
   } finally { await browser.close(); }
 });

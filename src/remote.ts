@@ -11,6 +11,7 @@ export const harnessMetaSchema = z.object({
   label: z.string().min(1),
   kind: z.enum(['dsh', 'codex', 'claude-code', 'antigravity']),
   color: z.string().regex(HEX_COLOR_PATTERN).optional(),
+  custom: z.object({ label: z.string().min(1), color: z.string().regex(HEX_COLOR_PATTERN).optional(), dshModels: z.boolean(), oneApiQuota: z.boolean() }).strict().optional(),
 }).strict();
 export const address = z.object({ sessionId: z.string().min(1) }).strict();
 export const stateSchema = z.object({

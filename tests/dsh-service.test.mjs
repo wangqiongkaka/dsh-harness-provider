@@ -353,7 +353,7 @@ test('remote pages read and write only the plugin settings namespace through the
   assert.deepEqual(await h.readSettings({}),{value:{idleCloseSeconds:30},user:{idleCloseSeconds:30},revision:3,writable:true},'only the projected view of this namespace');
   assert.ok(describes.every(options=>options?.redactSecrets===true),'remote reads are always redacted');
   const ops=[{op:'set',path:['defaultHarness'],value:'codex'},{op:'set',path:['delegateReportBack'],value:true},{op:'unset',path:['idleCloseSeconds']},
-    {op:'set',path:['builtinHarnesses'],value:{antigravity:{hidden:true},'claude-code':{label:'Claude'}}}];
+    {op:'set',path:['builtinHarnesses'],value:{antigravity:{hidden:true},'claude-code':{label:'Claude'}}},{op:'set',path:['customHarnessOverrides'],value:{ducx:{label:'内网',oneApiQuota:true}}}];
   assert.deepEqual(await h.updateSettings({ops,revision:3}),{value:{idleCloseSeconds:30},user:{idleCloseSeconds:30},revision:4,writable:true});
   assert.deepEqual(mutations,[['harness-plugin',ops,3]]);
   assert.equal(await h.updateSettings({ops,revision:3}),null,'a stale revision is refused without the internal error');
@@ -363,6 +363,7 @@ test('remote pages read and write only the plugin settings namespace through the
   await assert.rejects(h.updateSettings({ops:[{op:'set',path:['claudeConfigDir'],value:'/tmp/evil'}]}),'nor the Claude config directory');
   await assert.rejects(h.updateSettings({ops:[{op:'set',path:['codexConfigDir'],value:'/tmp/evil'}]}),'nor the Codex config directory');
   await assert.rejects(h.updateSettings({ops:[{op:'set',path:['acpStderr','deep'],value:true}]}));
+  await assert.rejects(h.updateSettings({ops:[{op:'set',path:['customHarnesses'],value:[]}]}),'custom Harness launch fields stay YAML-only');
   assert.equal(mutations.length,2,'rejected keys never reach the settings service');
   present=false;
   assert.equal(await h.readSettings({}),null,'a namespace the Host does not serve reads as null');

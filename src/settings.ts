@@ -25,6 +25,13 @@ const customHarnessSchema = Schema.object({
 });
 /** A built-in Harness's display name (empty keeps the default) and whether its pickers hide it; bound sessions keep working. */
 const builtinHarnessSchema = Schema.object({ label: Schema.string(), hidden: Schema.boolean() });
+/**
+ * Page-editable display options of a custom Harness, keyed by its `id`; unset fields keep the YAML entry's value. Launch
+ * fields (command, args, env, configDir) stay YAML-only: a page-editable field is writable by every remote connection.
+ */
+const customHarnessOverrideSchema = Schema.object({
+  label: Schema.string(), color: Schema.string().pattern(HEX_COLOR_PATTERN), hidden: Schema.boolean(), dshModels: Schema.boolean(), oneApiQuota: Schema.boolean(),
+});
 export const Config = Schema.object({
   /** Plugin state directory; not live, since sidecars would have to move with it. */
   root: Schema.string(),
@@ -38,6 +45,7 @@ export const Config = Schema.object({
   /** Extra isolated Harnesses backed by `codex` or `claude-code`; YAML-only, never edited from DSH Settings. */
   customHarnesses: Schema.array(customHarnessSchema).default([]),
   builtinHarnesses: Schema.object({ dsh: builtinHarnessSchema, codex: builtinHarnessSchema, 'claude-code': builtinHarnessSchema, antigravity: builtinHarnessSchema }).default({}).volatile(),
+  customHarnessOverrides: Schema.dict(customHarnessOverrideSchema).default({}).volatile(),
   defaultHarness: Schema.string().pattern(/^(?:last|dsh|(?!harness$)[a-z0-9][a-z0-9_-]{0,63})$/).default('last').volatile(),
   idleCloseSeconds: count(5, 60),
   delegateHarnesses: Schema.array(Schema.string().pattern(HARNESS_SELECTION_PATTERN)).default(['codex']).volatile(),

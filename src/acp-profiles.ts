@@ -183,7 +183,7 @@ const limitsOf = (settings: SettingsSource) => (): Partial<AcpLimits> => {
  * Both agents would otherwise spend a model request on naming every new session; DSH keeps its own titles, so the
  * native thread is named after the first prompt line instead. `command` pins the executable over the live setting.
  */
-export function codexProfile(options: { harnessId?: string; command?: string; configDir?: string; args?: readonly string[]; env?: Readonly<Record<string, string>>; isolated?: boolean; environment: NodeJS.ProcessEnv; settings?: SettingsSource; dshModels?: ClaudeDshModels; oneApiQuota?: OneApiQuotaProbe }): AcpProfile {
+export function codexProfile(options: { harnessId?: string; command?: string; configDir?: string; args?: readonly string[]; env?: Readonly<Record<string, string>>; isolated?: boolean; environment: NodeJS.ProcessEnv; settings?: SettingsSource; dshModels?: ClaudeDshModels; dshModelsEnabled?: () => boolean; oneApiQuota?: OneApiQuotaProbe }): AcpProfile {
   const settings = options.settings ?? defaultSettings;
   const command = () => options.command ?? (options.isolated ? '' : settings().codexCommand);
   const configDir = () => options.configDir ?? (options.isolated ? undefined : settings().codexConfigDir?.trim() || undefined);
@@ -205,7 +205,7 @@ export function codexProfile(options: { harnessId?: string; command?: string; co
     nativeSubagents: true,
     isInstalled: () => isCommandInstalled(command(), configuredEnvironment(options.environment)),
     ...(options.dshModels ? {
-      modelCatalog: () => options.dshModels!.catalog(),
+      modelCatalog: async () => options.dshModelsEnabled?.() === false ? undefined : options.dshModels!.catalog(),
       modelEnvironment: (model, thinking) => isDshModel(model) ? options.dshModels!.codexEnvironment(model!.id, thinking) : Promise.resolve({}),
       authRequest: env => env.DSH_CODEX_GATEWAY_URL && env.DSH_CODEX_GATEWAY_TOKEN ? {
         methodId: 'gateway',
@@ -340,7 +340,7 @@ export function claudeRateLimitSnapshot(rateLimit: unknown): HarnessAccountSnaps
       : window])) });
 }
 
-export function claudeProfile(options: { harnessId?: string; environment: NodeJS.ProcessEnv; command?: string; configDir?: string; args?: readonly string[]; env?: Readonly<Record<string, string>>; isolated?: boolean; settings?: SettingsSource; dshModels?: ClaudeDshModels; oneApiQuota?: OneApiQuotaProbe }): AcpProfile {
+export function claudeProfile(options: { harnessId?: string; environment: NodeJS.ProcessEnv; command?: string; configDir?: string; args?: readonly string[]; env?: Readonly<Record<string, string>>; isolated?: boolean; settings?: SettingsSource; dshModels?: ClaudeDshModels; dshModelsEnabled?: () => boolean; oneApiQuota?: OneApiQuotaProbe }): AcpProfile {
   const settings = options.settings ?? defaultSettings;
   // An empty setting means unset: the environment variable and the usual install locations still apply.
   const command = () => options.command ?? (options.isolated ? undefined : (settings().claudeCommand || undefined));
@@ -362,7 +362,7 @@ export function claudeProfile(options: { harnessId?: string; environment: NodeJS
       try { resolveClaudeExecutable(configuredEnvironment(options.environment), command()); return true; } catch { return false; }
     },
     ...(options.dshModels ? {
-      modelCatalog: () => options.dshModels!.catalog(),
+      modelCatalog: async () => options.dshModelsEnabled?.() === false ? undefined : options.dshModels!.catalog(),
       modelEnvironment: (model, thinking) => isDshModel(model) ? options.dshModels!.environment(model!.id, thinking) : Promise.resolve({}),
       close: () => options.dshModels!.close(),
     } : {}),

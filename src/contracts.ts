@@ -35,6 +35,8 @@ export interface HarnessMeta {
   label: string;
   kind: 'dsh' | BuiltinExternalHarness;
   color?: string;
+  /** A custom Harness's YAML values, under the page overrides the other fields already apply. */
+  custom?: { label: string; color?: string; dshModels: boolean; oneApiQuota: boolean };
 }
 
 export const supportsModelConfig = (harness: string, model: string | undefined, configId: string, kind?: string): boolean => {

@@ -383,9 +383,9 @@ test('HarnessService 全链路支持自定义 Harness 并处理配置隔离、�
       { id: 'dsh', label: 'DSH 原生', kind: 'dsh' },
       { id: 'codex', label: 'Codex', kind: 'codex' },
       { id: 'claude-code', label: 'Claude Code', kind: 'claude-code' },
-      { id: 'ducx', label: '百度 Codex', kind: 'codex', color: '#2932E1' },
-      { id: 'ducc', label: '百度 Claude', kind: 'claude-code' },
-      { id: 'missing-custom', label: '已下线', kind: 'codex' },
+      { id: 'ducx', label: '百度 Codex', kind: 'codex', color: '#2932E1', custom: { label: '百度 Codex', color: '#2932E1', dshModels: false, oneApiQuota: false } },
+      { id: 'ducc', label: '百度 Claude', kind: 'claude-code', custom: { label: '百度 Claude', dshModels: true, oneApiQuota: false } },
+      { id: 'missing-custom', label: '已下线', kind: 'codex', custom: { label: '已下线', dshModels: false, oneApiQuota: false } },
     ]);
     assert.deepEqual(await h.managedHarnesses({}), [
       { id: 'dsh', label: 'DSH 原生' },
@@ -583,10 +583,13 @@ test('apply 注入自定义 Harness 并保持默认插件入口行为', async ()
       apply: scope => applyHost(scope, PluginConfig({
         root,
         customHarnesses: [{ id: 'ducx', label: '百度 Codex', kind: 'codex', command: 'ducx-entry', color: '#2932E1' }],
+        customHarnessOverrides: { ducx: { label: 'Codex 内网', color: '#112233', hidden: true } },
       })),
     });
     const catalog = await ctx.harness.harnessCatalog({});
-    assert.ok(catalog.some(entry => entry.id === 'ducx' && entry.label === '百度 Codex' && entry.kind === 'codex' && entry.color === '#2932E1'));
+    assert.deepEqual(catalog.find(entry => entry.id === 'ducx'), { id: 'ducx', label: 'Codex 内网', kind: 'codex', color: '#112233',
+      custom: { label: '百度 Codex', color: '#2932E1', dshModels: false, oneApiQuota: false } }, '页面覆盖值生效，同时附带 YAML 原值供设置页对照');
+    assert.ok(!(await ctx.harness.availableHarnesses({})).includes('ducx'), '页面隐藏的自定义 Harness 不进选择列表');
   } finally {
     process.env.PATH = previousPath;
     await ctx.fiber.dispose();
@@ -635,8 +638,30 @@ test('oneApiQuota 自定义 claude-code Harness 从运行中的 ducc 引擎进�
     try { assert.deepEqual(await codexGateway.inspectAccount(), { kind: 'balance', source: 'ducx', currency: 'CNY', total: '1470.5', granted: '0', toppedUp: '1470.5' }); }
     finally { await codexGateway.close(); }
     assert.equal(seen.length, 2);
+    // 4. 设置页切换开关：同一 Profile 在读取额度时才取开关值，不需要重建 adapter。
+    let quota = false;
+    const live = new AcpAdapter({ profile: claudeProfile({ harnessId: 'ducc', command: 'ducc', configDir: '/nonexistent/ducc-home', isolated: true, environment, settings: () => settings,
+      get oneApiQuota() { return quota ? { credentials: () => findDuccCredentials(readEnvironment, async () => processes) } : undefined; } }), environment });
+    try {
+      assert.equal(await live.inspectAccount(), null, '关闭时走 CLI 探测');
+      quota = true;
+      assert.equal((await live.inspectAccount())?.kind, 'balance', '打开后下一次读取即改读网关余额');
+    } finally { await live.close(); }
+    assert.equal(seen.length, 3);
     // 4. 配置归一化：开关默认关闭，开启后随自定义项传递。
     assert.equal(normalizeCustomHarnesses([{ id: 'ducc', kind: 'claude-code', command: 'ducc' }])[0].oneApiQuota, false);
     assert.equal(normalizeCustomHarnesses([{ id: 'ducc', kind: 'claude-code', command: 'ducc', oneApiQuota: true }])[0].oneApiQuota, true);
   } finally { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); }
+});
+
+test('自定义 Harness 的 DSH 外部模型开关在读取模型目录时生效，切换不需要重建 Profile', async () => {
+  let enabled = true;
+  const dshModels = { catalog: async () => ({ provider: 'marker' }), close: async () => {} };
+  for (const make of [codexProfile, claudeProfile]) {
+    const profile = make({ harnessId: 'custom', command: 'custom-cli', isolated: true, environment: {}, dshModels, dshModelsEnabled: () => enabled });
+    enabled = true;
+    assert.deepEqual(await profile.modelCatalog(), { provider: 'marker' });
+    enabled = false;
+    assert.equal(await profile.modelCatalog(), undefined, `${profile.kind} 关闭后不再提供 DSH 外部模型`);
+  }
 });
