@@ -54,7 +54,8 @@ export interface AcpProfile {
    * that defines it carries the Host's session instructions there. Instructions never enter the user's prompt.
    */
   sessionMeta?(kind: 'create' | 'resume', instructions?: string, discussion?: true, modelEnvironment?: NodeJS.ProcessEnv): Record<string, unknown> | undefined;
-  modelCatalog?(): Promise<HarnessModelCatalog>;
+  /** DSH models offered beside the native ones; undefined while a live switch has them off. */
+  modelCatalog?(): Promise<HarnessModelCatalog | undefined>;
   modelEnvironment?(model?: HarnessModelRef, thinkingOptionId?: string): Promise<NodeJS.ProcessEnv>;
   authRequest?(environment: NodeJS.ProcessEnv): Record<string, unknown> | undefined;
   close?(): Promise<void>;

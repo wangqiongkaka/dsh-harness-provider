@@ -88,14 +88,14 @@ export async function apply(ctx: Context, config: ReturnType<typeof Config> = Co
     };
     const metadata: Record<string, ExternalHarnessMetadata> = { ...BUILTIN_HARNESS_METADATA };
     for (const entry of normalizeCustomHarnesses(config.customHarnesses)) {
-      adapters[entry.id] = new AcpAdapter({
-        profile: entry.kind === 'codex'
-          ? codexProfile({ harnessId: entry.id, command: entry.command, configDir: entry.configDir, args: entry.args, env: entry.env, isolated: true, environment, settings, ...(entry.dshModels ? { dshModels } : {}), ...(entry.oneApiQuota ? { oneApiQuota: { credentials: findDucxCredentials } } : {}) })
-          : claudeProfile({ harnessId: entry.id, command: entry.command, configDir: entry.configDir, args: entry.args, env: entry.env, isolated: true, environment, settings, ...(entry.dshModels ? { dshModels } : {}),
-            ...(entry.oneApiQuota ? { oneApiQuota: { credentials: findDuccCredentials } } : {}) }),
-        environment,
-      });
-      metadata[entry.id] = { label: entry.label, kind: entry.kind, ...(entry.color ? { color: entry.color } : {}), dshModels: entry.dshModels };
+      // The page can switch DSH models and the OneAPI quota live; both are read when used, so no adapter is rebuilt.
+      const override = () => settings().customHarnessOverrides?.[entry.id];
+      const credentials = entry.kind === 'codex' ? findDucxCredentials : findDuccCredentials;
+      const options = { harnessId: entry.id, command: entry.command, configDir: entry.configDir, args: entry.args, env: entry.env, isolated: true, environment, settings,
+        dshModels, dshModelsEnabled: () => override()?.dshModels ?? entry.dshModels,
+        get oneApiQuota() { return (override()?.oneApiQuota ?? entry.oneApiQuota) ? { credentials } : undefined; } };
+      adapters[entry.id] = new AcpAdapter({ profile: entry.kind === 'codex' ? codexProfile(options) : claudeProfile(options), environment });
+      metadata[entry.id] = { label: entry.label, kind: entry.kind, ...(entry.color ? { color: entry.color } : {}), dshModels: entry.dshModels, oneApiQuota: entry.oneApiQuota };
     }
     new HarnessService(scope, resolve(config.root ?? resolve(process.env.DSH_HOME ?? resolve(homedir(), '.dsh'), 'harness-plugin')), adapters, settings, metadata);
     // The plugin ships its own Settings page, so DSH need not build one from the schema; without Settings it runs unchanged.
@@ -155,6 +155,7 @@ export interface ExternalHarnessMetadata {
   kind: BuiltinExternalHarness;
   color?: string;
   dshModels?: boolean;
+  oneApiQuota?: boolean;
 }
 const BUILTIN_HARNESS_METADATA: Record<BuiltinExternalHarness, ExternalHarnessMetadata> = {
   codex: { label: 'Codex', kind: 'codex', dshModels: true },
@@ -676,8 +677,16 @@ export class HarnessService extends TypertRemoteService {
   private missingAdapterMessage(harness: string): string {
     return `Harness "${harness}" 未配置或已移除，请在 cordis.patch.yml 中恢复后再继续`;
   }
+  /** The registered metadata, with a custom Harness's page overrides applied over its YAML values. */
   private metaOf(harness: string): ExternalHarnessMetadata | undefined {
-    return this.registryMetadata[harness];
+    const base = this.registryMetadata[harness];
+    const override = base && !(BUILTIN_EXTERNAL_HARNESSES as readonly string[]).includes(harness) ? this.settings().customHarnessOverrides?.[harness] : undefined;
+    if (!override) return base;
+    const label = override.label?.trim();
+    return { ...base, ...(label ? { label } : {}), ...(override.color ? { color: override.color } : {}) };
+  }
+  private isHidden(harness: string): boolean {
+    return (this.builtinSetting(harness) ?? (this.registryMetadata[harness] ? this.settings().customHarnessOverrides?.[harness] : undefined))?.hidden === true;
   }
   private kindOf(harness: string): BuiltinExternalHarness | undefined {
     return this.metaOf(harness)?.kind;
@@ -685,13 +694,15 @@ export class HarnessService extends TypertRemoteService {
   private labelOf(harness: string): string {
     return this.builtinSetting(harness)?.label?.trim() || (harness === 'dsh' ? 'DSH 原生' : this.metaOf(harness)?.label ?? harness);
   }
-  /** The user's rename / hide of a built-in Harness; custom Harnesses carry their own label and are never hidden. */
+  /** The user's rename / hide of a built-in Harness; a custom Harness's live with its other overrides in `metaOf`. */
   private builtinSetting(harness: string) {
     const settings = this.settings().builtinHarnesses;
     return harness === 'dsh' || (BUILTIN_EXTERNAL_HARNESSES as readonly string[]).includes(harness) ? settings?.[harness as keyof typeof settings] : undefined;
   }
+  // Every codex / claude-code adapter routes a bound DSH model; a custom Harness's `dshModels` only decides whether they are offered.
   private usesDshModels(harness: string): boolean {
-    return this.metaOf(harness)?.dshModels ?? (harness === 'claude-code' || harness === 'codex');
+    const kind = this.kindOf(harness);
+    return kind === 'codex' || kind === 'claude-code';
   }
   private requireAdapter(harness: string): HarnessAdapter {
     const adapter = this.adapters[harness];
@@ -707,8 +718,10 @@ export class HarnessService extends TypertRemoteService {
     return [
       { id: 'dsh', label: this.labelOf('dsh'), kind: 'dsh' },
       ...this.registeredExternalHarnesses().map(id => {
-        const meta = this.metaOf(id)!;
-        return { id, label: this.labelOf(id), kind: meta.kind, ...(meta.color ? { color: meta.color } : {}) };
+        const meta = this.metaOf(id)!, yaml = this.registryMetadata[id]!;
+        const custom = (BUILTIN_EXTERNAL_HARNESSES as readonly string[]).includes(id) ? {}
+          : { custom: { label: yaml.label, ...(yaml.color ? { color: yaml.color } : {}), dshModels: yaml.dshModels ?? false, oneApiQuota: yaml.oneApiQuota ?? false } };
+        return { id, label: this.labelOf(id), kind: meta.kind, ...(meta.color ? { color: meta.color } : {}), ...custom };
       }),
     ];
   }
@@ -717,7 +730,7 @@ export class HarnessService extends TypertRemoteService {
     return Boolean(adapter) && (adapter.isInstalled?.() ?? true);
   }
   private availableExternalHarnesses(): Binding['harness'][] {
-    return this.registeredExternalHarnesses().filter(harness => this.isHarnessInstalled(harness) && !this.builtinSetting(harness)?.hidden);
+    return this.registeredExternalHarnesses().filter(harness => this.isHarnessInstalled(harness) && !this.isHidden(harness));
   }
   /** Every picker's choices; hiding them all would leave nothing to pick, so DSH native then stays. */
   private visibleHarnesses(): Array<'dsh' | Binding['harness']> {
@@ -797,7 +810,7 @@ export class HarnessService extends TypertRemoteService {
       const configured = this.settings().defaultHarness;
       let preferred = (configured === 'last' ? (await this.bindings.readDefaults()).harness : configured) ?? 'dsh';
       // A hidden default (or last choice) is no longer offered: start on the first Harness the pickers do offer.
-      if (this.builtinSetting(preferred)?.hidden) preferred = this.visibleHarnesses()[0]!;
+      if (this.isHidden(preferred)) preferred = this.visibleHarnesses()[0]!;
       if (preferred === 'dsh') {
         if (configured !== 'last') await this.bindings.writeNativeSelection(sessionId);
         return this.view();

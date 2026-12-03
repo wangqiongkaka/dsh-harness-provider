@@ -119,6 +119,8 @@ const zh = {
   'setting.defaultHarness': '新会话默认 Harness', 'setting.defaultHarness.hint': '新会话首次打开时使用此 Harness；可随时手动切换，已有会话保持原选择。',
   'setting.builtinHarnesses': '内置 Harness', 'setting.builtinHarnesses.hint': '修改内置 Harness 的显示名称（留空使用默认名称），或关闭开关在切换、默认 Harness、委派和讨论的选择列表中隐藏它；已在使用它的会话不受影响。默认 Harness 被隐藏时，新会话使用第一个可见项。',
   builtinName: '{name} 显示名称', builtinShown: '在选择列表中显示 {name}',
+  'setting.customHarnessOverrides': '自定义 Harness', 'setting.customHarnessOverrides.hint': '修改 customHarnesses 中各项的显示名称、颜色、是否在选择列表中显示，以及是否提供 DSH 外部模型、读取 OneAPI 额度；保存后立即生效，关闭 DSH 外部模型后已在使用它的会话照常运行。留空或改回 YAML 的值即沿用 YAML。新增、删除，以及启动命令、参数、环境变量和配置目录仍只能在 YAML 中修改。',
+  customColor: '{name} 颜色', customOptions: '{name} 选项', 'custom.dshModels': 'DSH 外部模型', 'custom.oneApiQuota': 'OneAPI 额度',
   'setting.idleCloseSeconds': '空闲回收（秒）', 'setting.idleCloseSeconds.hint': '会话不在屏幕上且空闲超过该时长后关闭原生进程，下一轮按原生会话恢复；仍有后台任务时保留。',
   'setting.delegateHarnesses': '委派默认目标', 'setting.delegateHarnesses.hint': '进入委派模式时预选的 Harness。',
   'setting.delegateReportBack': '委派默认回传', 'setting.delegateReportBack.hint': '进入委派模式时预选“完成后回传到当前会话”。',
@@ -189,6 +191,8 @@ const en: Record<keyof typeof zh,string> = {
   'setting.defaultHarness':'Default Harness for new sessions', 'setting.defaultHarness.hint':'Used when a new session first opens. You can switch manually; existing sessions keep their selection.',
   'setting.builtinHarnesses':'Built-in Harnesses', 'setting.builtinHarnesses.hint':'Rename a built-in Harness (empty keeps the default name), or switch it off to hide it from the switcher, default Harness, delegation and discussion choices; sessions already using it are unaffected. A hidden default makes new sessions start on the first visible one.',
   builtinName:'{name} display name', builtinShown:'Show {name} in choices',
+  'setting.customHarnessOverrides':'Custom Harnesses', 'setting.customHarnessOverrides.hint':'Change the display name, color and visibility of each customHarnesses entry, and whether it offers DSH external models or reads OneAPI quota; changes apply at once, and sessions already on a DSH external model keep it when that is switched off. Empty or back to the YAML value keeps the YAML. Adding or removing entries, and their command, args, env and config directory, stay YAML-only.',
+  customColor:'{name} color', customOptions:'{name} options', 'custom.dshModels':'DSH external models', 'custom.oneApiQuota':'OneAPI quota',
   'setting.idleCloseSeconds':'Idle close (seconds)', 'setting.idleCloseSeconds.hint':'An off-screen session idle this long closes its native process and resumes on the next turn; background tasks keep it open.',
   'setting.delegateHarnesses':'Default delegation targets', 'setting.delegateHarnesses.hint':'Harnesses preselected when delegation mode opens.',
   'setting.delegateReportBack':'Report back by default', 'setting.delegateReportBack.hint':'Preselects "Report back to this session when complete".',
@@ -1479,8 +1483,54 @@ function BuiltinHarnessEditor({ value, available, disabled, t, onChange }: { val
     </div>;
   })}</div>;
 }
+/** A color swatch committed when the picker closes (`change`), not on every step of a drag (`input`). */
+function ColorInput({ value, label, disabled, onCommit }: { value: string; label: string; disabled: boolean; onCommit: (color: string) => void }) {
+  const ref = useRef<HTMLInputElement>(null);
+  const commit = useRef(onCommit);
+  commit.current = onCommit;
+  useEffect(() => {
+    const input = ref.current;
+    if (!input) return;
+    const listener = () => { if (input.value !== value) commit.current(input.value); };
+    input.addEventListener('change', listener);
+    return () => input.removeEventListener('change', listener);
+  }, [value]);
+  return <input ref={ref} key={value} type="color" className="hp-set-color" defaultValue={value} aria-label={label} disabled={disabled} />;
+}
+type CustomHarnessOverrides = NonNullable<Settings['customHarnessOverrides']>;
+type CustomHarnessOverride = CustomHarnessOverrides[string];
+const CUSTOM_FLAGS = ['dshModels', 'oneApiQuota'] as const;
+/** One block per custom Harness: the display options the page may change over its YAML entry; launch fields stay in YAML. */
+function CustomHarnessEditor({ catalog, value, available, disabled, t, onChange }: { catalog: readonly HarnessMeta[]; value: CustomHarnessOverrides; available: readonly State['harness'][]; disabled: boolean; t: T; onChange: (next: CustomHarnessOverrides) => void }) {
+  return <div className="hp-set-builtins">{catalog.flatMap(item => item.custom ? [{ id: item.id, yaml: item.custom }] : []).map(({ id, yaml }) => {
+    const entry: CustomHarnessOverride = value[id] ?? {};
+    const name = yaml.label;
+    const flags = { dshModels: entry.dshModels ?? yaml.dshModels, oneApiQuota: entry.oneApiQuota ?? yaml.oneApiQuota };
+    // Only what differs from the YAML entry is written, so a field set back to its YAML value leaves no override.
+    const update = (patch: CustomHarnessOverride) => {
+      const kept = Object.fromEntries(Object.entries({ ...entry, ...patch }).filter(([field, setting]) => setting !== undefined && setting !== ''
+        && !(field === 'hidden' && setting === false) && !(field === 'color' && String(setting).toLowerCase() === yaml.color?.toLowerCase()) && !((field === 'dshModels' || field === 'oneApiQuota') && setting === yaml[field])));
+      const rest = Object.fromEntries(Object.entries(value).filter(([other]) => other !== id));
+      onChange(Object.keys(kept).length ? { ...rest, [id]: kept } : rest);
+    };
+    const lastShown = !entry.hidden && available.length === 1 && available[0] === id;
+    return <div key={id} className="hp-set-custom">
+      <div className="hp-set-builtin">
+        <span className="hp-set-builtin-name" title={id}>{name}</span>
+        <DraftInput value={entry.label ?? ''} placeholder={name} label={t('builtinName', { name })} disabled={disabled} onCommit={draft => update({ label: draft.trim() })} />
+        <Toggle checked={!entry.hidden} label={t('builtinShown', { name })} disabled={disabled || lastShown} onChange={shown => update({ hidden: !shown })} />
+        <ColorInput value={entry.color ?? yaml.color ?? '#8e8e93'} label={t('customColor', { name })} disabled={disabled} onCommit={color => update({ color })} />
+      </div>
+      <div className="hp-delegate-harness hp-set-custom-flags" role="group" aria-label={t('customOptions', { name })}>
+        {CUSTOM_FLAGS.map(field => <button key={field} type="button" role="checkbox" aria-checked={flags[field]} disabled={disabled} onClick={() => update({ [field]: !flags[field] })}>
+          {flags[field] && <Check />}{t(`custom.${field}`)}
+        </button>)}
+      </div>
+    </div>;
+  })}</div>;
+}
 export function HarnessSettingsSection({ useHarnessSettings, form, loadAvailableHarnesses, loadHarnessCatalog, t }: SettingsSectionProps) {
-  useHarnessCatalog();
+  const catalog = useHarnessCatalog();
   const snapshot = useHarnessSettings(value => value);
   const [failed, setFailed] = useState<SettingField>();
   const [available, setAvailable] = useState<readonly State['harness'][]>(ALL_HARNESSES);
@@ -1491,8 +1541,8 @@ export function HarnessSettingsSection({ useHarnessSettings, form, loadAvailable
     if (loadAvailableHarnesses) void loadAvailableHarnesses().then(next => { if (live.current && next.length) { setAvailable(next); setKnownAvailableHarnesses(next); } }, () => {});
   }, [loadAvailableHarnesses, loadHarnessCatalog]);
   // Also on a reset or an edit made elsewhere (YAML, a remote page), not only on this page's own save.
-  const builtinHarnesses = JSON.stringify(snapshot.value?.builtinHarnesses ?? {});
-  useEffect(() => { live.current = true; refreshHarnesses(); return () => { live.current = false; }; }, [refreshHarnesses, builtinHarnesses]);
+  const overrides = JSON.stringify([snapshot.value?.builtinHarnesses ?? {}, snapshot.value?.customHarnessOverrides ?? {}]);
+  useEffect(() => { live.current = true; refreshHarnesses(); return () => { live.current = false; }; }, [refreshHarnesses, overrides]);
   const value = snapshot.value;
   if (snapshot.status !== 'ready' || !value) return <div className="hp-set">
     <h2 className="hp-set-page">{t('settingsNav')}</h2>
@@ -1532,6 +1582,8 @@ export function HarnessSettingsSection({ useHarnessSettings, form, loadAvailable
         onChange={next => settle('defaultHarness', form.set('defaultHarness', next))} />)}
       {row('builtinHarnesses', <BuiltinHarnessEditor value={value.builtinHarnesses ?? {}} available={available} disabled={disabled} t={t}
         onChange={next => settle('builtinHarnesses', form.set('builtinHarnesses', next).then((ok: boolean) => { if (ok) refreshHarnesses(); return ok; }))} />, true)}
+      {catalog.some(item => item.custom) && row('customHarnessOverrides', <CustomHarnessEditor catalog={catalog} value={value.customHarnessOverrides ?? {}} available={available} disabled={disabled} t={t}
+        onChange={next => settle('customHarnessOverrides', form.set('customHarnessOverrides', next).then((ok: boolean) => { if (ok) refreshHarnesses(); return ok; }))} />, true)}
       {row('idleCloseSeconds', number('idleCloseSeconds'))}
     </>)}
     {group('settingsGroup.delegation', <>
@@ -1881,7 +1933,12 @@ ${nativeContextColors}
 .hp-set-builtins{display:flex;flex-direction:column;gap:6px;width:100%}
 .hp-set-builtin{display:flex;align-items:center;gap:12px}
 .hp-set-builtin-name{flex:0 0 112px;color:var(--dsw-alias-label-secondary);font-size:14px;line-height:20px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.hp-set-control .hp-set-builtin input{flex:0 1 260px;width:auto;min-width:0}
+.hp-set-control .hp-set-builtin input:not([type=color]){flex:0 1 168px;width:auto;min-width:0;padding:3px 8px;border-radius:6px}
+.hp-set-custom{display:flex;flex-direction:column;gap:4px}
+.hp-set-control .hp-set-custom-flags{align-self:flex-start;margin-left:124px;font-size:13px;line-height:18px}
+.hp-set-control .hp-set-custom-flags button{height:22px;padding:0 8px}
+.hp-set-control input.hp-set-color{flex:none;box-sizing:border-box;width:28px;height:24px;padding:2px;border-radius:6px;cursor:pointer}
+@media(max-width:600px){.hp-set-control .hp-set-custom-flags{margin-left:0}}
 .hp-switch{box-sizing:border-box;position:relative;flex:0 0 auto;width:36px;height:20px;padding:2px;border:0;border-radius:10px;background:var(--dsw-alias-border-l3);cursor:pointer}
 .hp-switch[aria-checked=true]{background:var(--dsw-alias-brand-primary)}.hp-switch:disabled{opacity:.5;cursor:default}
 .hp-switch:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:2px}
