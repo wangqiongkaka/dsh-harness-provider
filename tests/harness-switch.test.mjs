@@ -7,6 +7,8 @@ import { createRequire } from 'node:module';
 import { test } from 'node:test';
 import { build } from 'esbuild';
 import { chromium, expect } from '@playwright/test';
+import { Session } from '@deepseek-ai/dsh-session';
+import { createSystemMessage, createUserMessage } from '@deepseek-ai/dsh-llm';
 import { Context, Service } from '@deepseek-ai/cordis';
 import Typert from '@deepseek-ai/dsh-typert-registry';
 import { HarnessService, inject } from '../dist/dsh.js';
@@ -723,4 +725,65 @@ window.__HarnessTest = { React, useCallback, useEffect, useState, useSyncExterna
   } finally {
     await browser.close();
   }
+});
+
+
+test('外部权限缺失时切换保守映射，不继承宿主完全访问权限', async () => {
+  const f = await createServiceFixture();
+  try {
+    f.ctx.provide('shell', { sandboxMode: 'danger-full-access' });
+    for (const [target, permission] of [['antigravity', 'blocked'], ['claude-code', 'auto'], ['ducx', 'agent']]) {
+      f.makeAgent(target);
+      await f.h.bindings.write({ version: 1, sessionId: target, harness: 'codex', cwd: f.root, locked: true });
+      assert.equal((await f.h.select({ sessionId: target, harness: target })).permission, permission);
+    }
+  } finally { await f.close(); }
+});
+
+test('继承分支 clear 后切换与再次分支均不复活历史，明确选择清理前消息仍可分支', async () => {
+  const f = await createServiceFixture();
+  try {
+    f.makeAgent('cleared-branch', { inheritedEventCount: 2, events: [
+      { seq: 0, type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: '清理前的继承记录' }] } },
+      { seq: 1, type: 'turn/end', data: { turn: 1 } },
+    ] });
+    await f.h.bindings.write({ version: 1, sessionId: 'cleared-branch', harness: 'codex', cwd: f.root, locked: false });
+    await f.h.harnessCommand('cleared-branch', 'clear', '/clear', '', [], new AbortController().signal);
+    const child = await f.ctx.sessionController.fork({ sessionId: 'cleared-branch' });
+    await f.h.select({ sessionId: child.sessionId, harness: 'claude-code' });
+    assert.equal((await f.h.bindings.read(child.sessionId)).carry, undefined);
+    await f.h.select({ sessionId: 'cleared-branch', harness: 'claude-code' });
+    assert.equal((await f.h.bindings.read('cleared-branch')).carry, undefined);
+    const early = await f.ctx.sessionController.fork({ sessionId: 'cleared-branch', atSeq: 0 });
+    assert.deepEqual((await f.h.bindings.read(early.sessionId)).carry, { throughSeq: 1 });
+  } finally { await f.close(); }
+});
+
+test('clear 后切回原生的模型历史排除旧对话，保留系统说明与界面记录，冷恢复仍生效', async () => {
+  const f = await createServiceFixture();
+  try {
+    const session = Session.create('native-clear');
+    session._getWorkingDirectory = () => f.root;
+    const agent = f.makeAgent('native-clear');
+    agent.session = session;
+    session.append('system/message', { turn: 1, step: 1, message: createSystemMessage('保留系统说明') }, { surfaceOp: 'append' });
+    session.append('user/message', createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: '清理前的旧秘密' }] }), { surfaceOp: 'append' });
+    await f.h.bindings.write({ version: 1, sessionId: agent.id, harness: 'codex', cwd: f.root, locked: true });
+    await f.h.harnessCommand(agent.id, 'clear', '/clear', '', [], new AbortController().signal);
+    session.append('user/message', createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: '清理后的新问题' }] }), { surfaceOp: 'append' });
+    await f.h.select({ sessionId: agent.id, harness: 'dsh' });
+    const text = current => JSON.stringify(current.deriveMessages());
+    assert.doesNotMatch(text(session), /旧秘密/);
+    assert.match(text(session), /保留系统说明/);
+    assert.match(text(session), /清理后的新问题/);
+    assert.match(JSON.stringify(session.snapshotEvents()), /旧秘密/, '界面事件必须保留');
+    const restored = Session.create(session.id, session.snapshotEvents(), session.header);
+    assert.doesNotMatch(text(restored), /旧秘密/);
+    assert.match(text(restored), /清理后的新问题/);
+    const child = await f.ctx.sessionController.fork({ sessionId: agent.id });
+    await f.h.select({ sessionId: child.sessionId, harness: 'claude-code' });
+    assert.equal((await f.h.bindings.read(child.sessionId)).carry.fromSeq, 2, '原生分支应保留清理边界');
+    const early = Session.create('early', session.snapshotEvents().slice(0, 2), { ...session.header, id: 'early' });
+    assert.match(text(early), /旧秘密/, '明确从清理前分支仍能继承当时历史');
+  } finally { await f.close(); }
 });

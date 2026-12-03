@@ -5,7 +5,7 @@ import { readdir, realpath, stat } from 'node:fs/promises';
 import { Context } from '@deepseek-ai/cordis';
 import { TypertRemoteService, RemoteError } from '@deepseek-ai/dsh-typert-protocol';
 import { SessionId } from '@deepseek-ai/dsh-session';
-import { createUserMessage, type ContentBlock } from '@deepseek-ai/dsh-llm';
+import { createSystemMessage, createUserMessage, type ContentBlock } from '@deepseek-ai/dsh-llm';
 import type { SessionRequestId } from '@deepseek-ai/dsh-api-session-controller';
 import { defineTool } from '@deepseek-ai/dsh-tools';
 import { brandString } from '@deepseek-ai/dsh-brand';
@@ -355,7 +355,11 @@ export class HarnessService extends TypertRemoteService {
     }, 'harness: adapters');
     ctx.on('agent/pre-step', async (payload, next) => {
       const binding = await this.bindings.read(payload.agent.id);
-      if (!binding) return next();
+      if (!binding) {
+        const selection = await this.bindings.readNativeSelection(payload.agent.id);
+        if (selection?.clearedThroughSeq !== undefined) await this.clearNativeHistory(payload.agent, selection.clearedThroughSeq);
+        return next();
+      }
       await this.runner.run(payload, binding);
       queuedTurns.completed(payload.agent, payload.turn, payload.signal, binding);
       return { kind: 'enter', messages: [] };
@@ -1219,6 +1223,23 @@ export class HarnessService extends TypertRemoteService {
     return dir?.get?.(agent.session) ?? current?.cwd ?? agent.session.header.cwd;
   }
 
+  /** Replace cleared model history only; append-origin events remain available to the UI and early forks. */
+  private async clearNativeHistory(agent: Awaited<ReturnType<HarnessService['agent']>>, throughSeq: number): Promise<void> {
+    const session = agent.session;
+    const events = session.snapshotEvents();
+    const groups: Array<typeof session.surface.nodes[number][]> = [];
+    let group: typeof session.surface.nodes[number][] = [];
+    for (const seq of session.surface?.nodes ?? []) {
+      if (seq < throughSeq && events[seq]?.type !== 'system/message') group.push(seq);
+      else if (group.length) { groups.push(group); group = []; }
+    }
+    if (group.length) groups.push(group);
+    for (const nodes of groups) session.append('system/message', {
+      turn: 0, step: 0, message: createSystemMessage(''),
+    }, { surfaceOp: { op: 'replace', startSeq: nodes[0]!, endSeq: nodes[nodes.length - 1]! }, sourceEventSeqs: nodes });
+    if (groups.length) await this.ctx.sessions.flush(session);
+  }
+
   /** Maps permission conservatively by security tier across external Harnesses without silent elevation. */
   private mapPermission(fromHarness: string, fromPermission: string | undefined, toKind: BuiltinExternalHarness): string {
     const fromKind = this.kindOf(fromHarness);
@@ -1335,6 +1356,7 @@ export class HarnessService extends TypertRemoteService {
           } : validStash;
 
           if (request.harness === 'dsh') {
+            if (clearedThroughSeq !== undefined) await this.clearNativeHistory(agent, clearedThroughSeq);
             await this.bindings.writeNativeSelection(request.sessionId, undefined, {
               ...(nextStash ? { stashed: nextStash } : {}),
               ...(clearedThroughSeq !== undefined ? { clearedThroughSeq } : {}),
@@ -1345,7 +1367,8 @@ export class HarnessService extends TypertRemoteService {
           } else {
             let carry: Binding['carry'];
             if (!started) {
-              carry = inherited ? { throughSeq: inherited } : undefined;
+              const fromSeq = clearedThroughSeq ?? 0;
+              carry = inherited > fromSeq ? { throughSeq: inherited, ...(fromSeq > 0 ? { fromSeq } : {}) } : undefined;
             } else {
               const minSeq = clearedThroughSeq ?? 0;
               const throughSeq = events.length;
@@ -1354,7 +1377,7 @@ export class HarnessService extends TypertRemoteService {
               if (hasContent) carry = { throughSeq, ...(minSeq > 0 ? { fromSeq: minSeq } : {}), reason: 'switch' };
             }
             const toKind = this.kindOf(request.harness);
-            const permissionHint = current?.permission && toKind ? this.mapPermission(current.harness, current.permission, toKind) : undefined;
+            const permissionHint = current && toKind ? this.mapPermission(current.harness, current.permission, toKind) : undefined;
             binding = await this.bind(agent, request.sessionId, request.harness, {
               locked: started,
               ...(cwd ? { cwd } : {}),
@@ -1976,7 +1999,18 @@ export class HarnessService extends TypertRemoteService {
     const fork: typeof controller.fork = async request => {
       return this.bindings.serial(request.sessionId, async () => {
         const binding = await this.bindings.read(request.sessionId);
-        if (!binding) return native.fork(request);
+        if (!binding) {
+          const selection = await this.bindings.readNativeSelection(request.sessionId);
+          const child = await native.fork(request);
+          if (selection) {
+            const boundary = selection.clearedThroughSeq;
+            const clearedThroughSeq = boundary !== undefined && (request.atSeq === undefined || request.atSeq >= boundary) ? boundary : undefined;
+            await this.bindings.serial(child.sessionId, () => this.bindings.writeNativeSelection(child.sessionId, undefined, {
+              clearedThroughSeq, linked: selection.linked, linkedPaths: selection.linkedPaths,
+            }));
+          }
+          return child;
+        }
         if (binding.delegation?.discussion) throw new Error('讨论会话不能创建分支');
         const agent = await this.agent(request.sessionId);
         if (binding.pending || binding.fileRewind || agent.status === 'running' || agent.inbox.nextTurn.length || agent.inbox.nextStep.length) throw new Error('请先等待当前请求结束或完成恢复');
