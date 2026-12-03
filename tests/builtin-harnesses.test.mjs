@@ -246,20 +246,32 @@ createRoot(document.querySelector('#root')).render(<App />);
     await expect(row).toHaveCount(1).catch(error => { throw new Error(`${error.message}\npage errors: ${errors.join('\n')}`); });
     const last = () => page.evaluate(() => window.writes.at(-1));
     const name = row.getByRole('textbox', { name: '百度 Codex 显示名称', exact: true });
-    const flag = label => row.getByRole('checkbox', { name: label, exact: true });
+    const more = row.getByRole('button', { name: '百度 Codex 选项', exact: true });
+    const flag = label => row.getByRole('switch', { name: `百度 Codex ${label}`, exact: true });
+    const shown = row.getByRole('switch', { name: '在选择列表中显示 百度 Codex', exact: true });
     await expect(name).toHaveAttribute('placeholder', '百度 Codex');
-    await expect(flag('DSH 外部模型')).toHaveAttribute('aria-checked', 'true');
-    await expect(flag('OneAPI 额度')).toHaveAttribute('aria-checked', 'false');
+    // Closed: one line like a built-in Harness, with a tag for each option that is on.
+    await expect(more).toHaveAttribute('aria-expanded', 'false');
+    await expect(more).toHaveText('DSH 模型');
+    await expect(flag('DSH 外部模型')).toHaveCount(0);
 
     await name.fill('内网 Codex');
     await name.press('Enter');
     assert.deepEqual(await last(), ['customHarnessOverrides', { ducx: { label: '内网 Codex' } }]);
+    await more.click();
+    await expect(more).toHaveAttribute('aria-expanded', 'true');
+    await expect(row.getByRole('button', { name: '颜色 #2932e1', exact: true })).toHaveAttribute('aria-pressed', 'true');
+    await expect(flag('DSH 外部模型')).toHaveAttribute('aria-checked', 'true');
+    await expect(flag('OneAPI 额度')).toHaveAttribute('aria-checked', 'false');
     await flag('DSH 外部模型').click();
     await flag('OneAPI 额度').click();
-    await row.getByRole('switch', { name: '在选择列表中显示 百度 Codex', exact: true }).click();
-    await row.getByLabel('百度 Codex 颜色').fill('#112233');
-    assert.deepEqual(await last(), ['customHarnessOverrides', { ducx: { label: '内网 Codex', dshModels: false, oneApiQuota: true, hidden: true, color: '#112233' } }]);
-    await expect(row.getByRole('switch', { name: '在选择列表中显示 百度 Codex', exact: true })).toHaveAttribute('aria-checked', 'false');
+    await shown.click();
+    await row.getByRole('button', { name: '颜色 #3fae6a', exact: true }).click();
+    assert.deepEqual(await last(), ['customHarnessOverrides', { ducx: { label: '内网 Codex', dshModels: false, oneApiQuota: true, hidden: true, color: '#3fae6a' } }]);
+    await row.getByLabel('百度 Codex 自定义颜色').fill('#112233');
+    assert.deepEqual((await last())[1].ducx.color, '#112233', '色板外的颜色走自定义取色');
+    await expect(row.locator('.hp-set-swatch[aria-pressed=true]')).toHaveCount(0);
+    await expect(shown).toHaveAttribute('aria-checked', 'false');
 
     for (const width of [390, 1280]) {
       await page.setViewportSize({ width, height: 900 });
@@ -272,13 +284,16 @@ createRoot(document.querySelector('#root')).render(<App />);
       await page.locator('.hp-set-row').filter({ hasText: 'Harness' }).filter({ has: page.locator('.hp-set-builtins') }).first().locator('xpath=..').screenshot({ path: resolve(`.cache/custom-harnesses-${width === 390 ? 'mobile' : 'desktop'}.png`) });
     }
 
+    await more.click();
+    await expect(more).toHaveText('OneAPI', { useInnerText: true });
+    await more.click();
     // Set back to the YAML values: nothing is left over.
     await name.fill('');
     await name.blur();
     await flag('DSH 外部模型').click();
     await flag('OneAPI 额度').click();
-    await row.getByRole('switch', { name: '在选择列表中显示 百度 Codex', exact: true }).click();
-    await row.getByLabel('百度 Codex 颜色').fill('#2932e1');
+    await shown.click();
+    await row.getByRole('button', { name: '颜色 #2932e1', exact: true }).click();
     assert.deepEqual(await last(), ['customHarnessOverrides', {}], '改回 YAML 的值后不留任何覆盖');
     assert.deepEqual(errors, []);
   } finally { await browser.close(); }

@@ -121,7 +121,8 @@ const zh = {
   'setting.builtinHarnesses': '内置 Harness', 'setting.builtinHarnesses.hint': '修改内置 Harness 的显示名称（留空使用默认名称），或关闭开关在切换、默认 Harness、委派和讨论的选择列表中隐藏它；已在使用它的会话不受影响。默认 Harness 被隐藏时，新会话使用第一个可见项。',
   builtinName: '{name} 显示名称', builtinShown: '在选择列表中显示 {name}',
   'setting.customHarnessOverrides': '自定义 Harness', 'setting.customHarnessOverrides.hint': '修改 customHarnesses 中各项的显示名称、颜色、是否在选择列表中显示，以及是否提供 DSH 外部模型、读取 OneAPI 额度；保存后立即生效，关闭 DSH 外部模型后已在使用它的会话照常运行。留空或改回 YAML 的值即沿用 YAML。新增、删除，以及启动命令、参数、环境变量和配置目录仍只能在 YAML 中修改。',
-  customColor: '{name} 颜色', customOptions: '{name} 选项', 'custom.dshModels': 'DSH 外部模型', 'custom.oneApiQuota': 'OneAPI 额度',
+  customColor: '{name} 颜色', customOptions: '{name} 选项', customMore: '选项', customColorLabel: '颜色', customSwatch: '颜色 {color}', customColorPick: '{name} 自定义颜色', customFlag: '{name} {flag}',
+  'custom.dshModels': 'DSH 外部模型', 'custom.oneApiQuota': 'OneAPI 额度', 'custom.dshModels.tag': 'DSH 模型', 'custom.oneApiQuota.tag': 'OneAPI', 'custom.dshModels.hint': '在模型列表中提供', 'custom.oneApiQuota.hint': '额度改读网关余额',
   'setting.idleCloseSeconds': '空闲回收（秒）', 'setting.idleCloseSeconds.hint': '会话不在屏幕上且空闲超过该时长后关闭原生进程，下一轮按原生会话恢复；仍有后台任务时保留。',
   'setting.delegateHarnesses': '委派默认目标', 'setting.delegateHarnesses.hint': '进入委派模式时预选的 Harness。',
   'setting.delegateReportBack': '委派默认回传', 'setting.delegateReportBack.hint': '进入委派模式时预选“完成后回传到当前会话”。',
@@ -194,7 +195,8 @@ const en: Record<keyof typeof zh,string> = {
   'setting.builtinHarnesses':'Built-in Harnesses', 'setting.builtinHarnesses.hint':'Rename a built-in Harness (empty keeps the default name), or switch it off to hide it from the switcher, default Harness, delegation and discussion choices; sessions already using it are unaffected. A hidden default makes new sessions start on the first visible one.',
   builtinName:'{name} display name', builtinShown:'Show {name} in choices',
   'setting.customHarnessOverrides':'Custom Harnesses', 'setting.customHarnessOverrides.hint':'Change the display name, color and visibility of each customHarnesses entry, and whether it offers DSH external models or reads OneAPI quota; changes apply at once, and sessions already on a DSH external model keep it when that is switched off. Empty or back to the YAML value keeps the YAML. Adding or removing entries, and their command, args, env and config directory, stay YAML-only.',
-  customColor:'{name} color', customOptions:'{name} options', 'custom.dshModels':'DSH external models', 'custom.oneApiQuota':'OneAPI quota',
+  customColor:'{name} color', customOptions:'{name} options', customMore:'Options', customColorLabel:'Color', customSwatch:'Color {color}', customColorPick:'{name} custom color', customFlag:'{name} {flag}',
+  'custom.dshModels':'DSH external models', 'custom.oneApiQuota':'OneAPI quota', 'custom.dshModels.tag':'DSH models', 'custom.oneApiQuota.tag':'OneAPI', 'custom.dshModels.hint':'Offer them in the model list', 'custom.oneApiQuota.hint':'Read the gateway balance as quota',
   'setting.idleCloseSeconds':'Idle close (seconds)', 'setting.idleCloseSeconds.hint':'An off-screen session idle this long closes its native process and resumes on the next turn; background tasks keep it open.',
   'setting.delegateHarnesses':'Default delegation targets', 'setting.delegateHarnesses.hint':'Harnesses preselected when delegation mode opens.',
   'setting.delegateReportBack':'Report back by default', 'setting.delegateReportBack.hint':'Preselects "Report back to this session when complete".',
@@ -1505,12 +1507,22 @@ function ColorInput({ value, label, disabled, onCommit }: { value: string; label
 type CustomHarnessOverrides = NonNullable<Settings['customHarnessOverrides']>;
 type CustomHarnessOverride = CustomHarnessOverrides[string];
 const CUSTOM_FLAGS = ['dshModels', 'oneApiQuota'] as const;
-/** One block per custom Harness: the display options the page may change over its YAML entry; launch fields stay in YAML. */
+const SWATCHES = ['#8e8e93', '#4d6bfe', '#2932e1', '#e08a3c', '#3fae6a', '#d6487e'];
+/**
+ * One line per custom Harness, shaped like a built-in one, plus an options panel (color, DSH models, OneAPI quota) that opens on
+ * demand; while closed, the options it has on show as tags. Launch fields stay in YAML.
+ */
 function CustomHarnessEditor({ catalog, value, available, disabled, t, onChange }: { catalog: readonly HarnessMeta[]; value: CustomHarnessOverrides; available: readonly State['harness'][]; disabled: boolean; t: T; onChange: (next: CustomHarnessOverrides) => void }) {
+  const [open, setOpen] = useState<ReadonlySet<string>>(() => new Set());
+  const panelId = useId();
   return <div className="hp-set-builtins">{catalog.flatMap(item => item.custom ? [{ id: item.id, yaml: item.custom }] : []).map(({ id, yaml }) => {
     const entry: CustomHarnessOverride = value[id] ?? {};
     const name = yaml.label;
     const flags = { dshModels: entry.dshModels ?? yaml.dshModels, oneApiQuota: entry.oneApiQuota ?? yaml.oneApiQuota };
+    const color = entry.color ?? yaml.color ?? SWATCHES[0]!;
+    // The YAML color comes first, so going back to it is one click; a color outside the swatches lights the custom one.
+    const swatches = [...new Set([(yaml.color ?? SWATCHES[0]!).toLowerCase(), ...SWATCHES])];
+    const custom = !swatches.includes(color.toLowerCase());
     // Only what differs from the YAML entry is written, so a field set back to its YAML value leaves no override.
     const update = (patch: CustomHarnessOverride) => {
       const kept = Object.fromEntries(Object.entries({ ...entry, ...patch }).filter(([field, setting]) => setting !== undefined && setting !== ''
@@ -1519,18 +1531,37 @@ function CustomHarnessEditor({ catalog, value, available, disabled, t, onChange 
       onChange(Object.keys(kept).length ? { ...rest, [id]: kept } : rest);
     };
     const lastShown = !entry.hidden && available.length === 1 && available[0] === id;
+    const expanded = open.has(id);
+    const toggleOpen = () => setOpen(current => { const next = new Set(current); if (!next.delete(id)) next.add(id); return next; });
     return <div key={id} className="hp-set-custom">
       <div className="hp-set-builtin">
-        <span className="hp-set-builtin-name" title={id}>{name}</span>
+        <span className="hp-set-builtin-name hp-set-custom-name" title={id}><span className="hp-set-custom-dot" style={{ background: color }} aria-hidden /><span>{name}</span></span>
         <DraftInput value={entry.label ?? ''} placeholder={name} label={t('builtinName', { name })} disabled={disabled} onCommit={draft => update({ label: draft.trim() })} />
         <Toggle checked={!entry.hidden} label={t('builtinShown', { name })} disabled={disabled || lastShown} onChange={shown => update({ hidden: !shown })} />
-        <ColorInput value={entry.color ?? yaml.color ?? '#8e8e93'} label={t('customColor', { name })} disabled={disabled} onCommit={color => update({ color })} />
+        <button type="button" className="hp-set-custom-more" aria-expanded={expanded} aria-controls={`${panelId}-${id}`} aria-label={t('customOptions', { name })} onClick={toggleOpen}>
+          {expanded ? t('customMore') : CUSTOM_FLAGS.filter(field => flags[field]).map(field => <span key={field} className="hp-set-custom-tag">{t(`custom.${field}.tag`)}</span>)}
+          {!expanded && !CUSTOM_FLAGS.some(field => flags[field]) && t('customMore')}
+          <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden><path d={expanded ? 'M4 10l4-4 4 4' : 'M4 6l4 4 4-4'} stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"/></svg>
+        </button>
       </div>
-      <div className="hp-delegate-harness hp-set-custom-flags" role="group" aria-label={t('customOptions', { name })}>
-        {CUSTOM_FLAGS.map(field => <button key={field} type="button" role="checkbox" aria-checked={flags[field]} disabled={disabled} onClick={() => update({ [field]: !flags[field] })}>
-          {flags[field] && <Check />}{t(`custom.${field}`)}
-        </button>)}
-      </div>
+      {expanded && <div id={`${panelId}-${id}`} className="hp-set-custom-panel">
+        <div className="hp-set-custom-option">
+          <span className="hp-set-custom-label">{t('customColorLabel')}</span>
+          <div className="hp-set-swatches" role="group" aria-label={t('customColor', { name })}>
+            {swatches.map(swatch => <button key={swatch} type="button" className="hp-set-swatch" style={{ background: swatch }} aria-pressed={swatch === color.toLowerCase()}
+              aria-label={t('customSwatch', { color: swatch })} disabled={disabled} onClick={() => update({ color: swatch })} />)}
+            <span className="hp-set-swatch hp-set-swatch-custom" style={custom ? { background: color } : undefined} aria-current={custom || undefined}>
+              {!custom && <svg width="10" height="10" viewBox="0 0 16 16" fill="none" aria-hidden><path d="M8 3v10M3 8h10" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round"/></svg>}
+              <ColorInput value={color} label={t('customColorPick', { name })} disabled={disabled} onCommit={picked => update({ color: picked })} />
+            </span>
+          </div>
+        </div>
+        {CUSTOM_FLAGS.map(field => <div key={field} className="hp-set-custom-option">
+          <span className="hp-set-custom-label">{t(`custom.${field}`)}</span>
+          <span className="hp-set-custom-hint">{t(`custom.${field}.hint`)}</span>
+          <Toggle checked={flags[field]} label={t('customFlag', { name, flag: t(`custom.${field}`) })} disabled={disabled} onChange={on => update({ [field]: on })} />
+        </div>)}
+      </div>}
     </div>;
   })}</div>;
 }
@@ -1941,11 +1972,25 @@ ${nativeContextColors}
 .hp-set-builtin{display:flex;align-items:center;gap:12px}
 .hp-set-builtin-name{flex:0 0 112px;color:var(--dsw-alias-label-secondary);font-size:14px;line-height:20px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .hp-set-control .hp-set-builtin input:not([type=color]){flex:0 1 168px;width:auto;min-width:0;padding:3px 8px;border-radius:6px}
-.hp-set-custom{display:flex;flex-direction:column;gap:4px}
-.hp-set-control .hp-set-custom-flags{align-self:flex-start;margin-left:124px;font-size:13px;line-height:18px}
-.hp-set-control .hp-set-custom-flags button{height:22px;padding:0 8px}
-.hp-set-control input.hp-set-color{flex:none;box-sizing:border-box;width:28px;height:24px;padding:2px;border-radius:6px;cursor:pointer}
-@media(max-width:600px){.hp-set-control .hp-set-custom-flags{margin-left:0}}
+.hp-set-custom{display:flex;flex-direction:column;gap:6px}
+.hp-set-custom-name{display:flex;align-items:center;gap:8px}
+.hp-set-custom-name>span:last-child{overflow:hidden;text-overflow:ellipsis}
+.hp-set-custom-dot{flex:none;width:10px;height:10px;border-radius:50%}
+.hp-set-custom-more{display:inline-flex;align-items:center;gap:4px;flex:none;height:26px;padding:0 8px;border:0;border-radius:6px;background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:12px;line-height:16px;white-space:nowrap;cursor:pointer}
+.hp-set-custom-more:hover,.hp-set-custom-more[aria-expanded=true]{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}
+.hp-set-custom-more:focus-visible,.hp-set-swatch:focus-visible,.hp-set-swatch-custom:focus-within{outline:2px solid var(--dsw-alias-border-l3);outline-offset:2px}
+.hp-set-custom-tag{display:inline-flex;align-items:center;height:18px;padding:0 6px;border-radius:4px;background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-secondary);font-size:11px;line-height:14px}
+.hp-set-custom-panel{box-sizing:border-box;max-width:420px;margin-left:124px;padding:12px 14px;border-radius:8px;background:var(--dsw-alias-interactive-bg-hover);display:flex;flex-direction:column;gap:12px}
+.hp-set-custom-option{display:flex;align-items:center;gap:12px;min-height:22px}
+.hp-set-custom-label{flex:0 0 92px;color:var(--dsw-alias-label-secondary);font-size:13px;line-height:18px}
+.hp-set-custom-hint{flex:1;min-width:0;color:var(--dsw-alias-label-tertiary);font-size:12px;line-height:16px}
+.hp-set-swatches{display:flex;flex-wrap:wrap;gap:10px}
+.hp-set-swatch{position:relative;box-sizing:border-box;width:20px;height:20px;padding:0;border:0;border-radius:50%;cursor:pointer}
+.hp-set-swatch[aria-pressed=true],.hp-set-swatch-custom[aria-current]{box-shadow:0 0 0 2px var(--dsw-alias-bg-layer-3),0 0 0 4px var(--dsw-alias-label-primary)}
+.hp-set-swatch:disabled{opacity:.4;cursor:not-allowed}
+.hp-set-swatch-custom{display:inline-flex;align-items:center;justify-content:center;color:var(--dsw-alias-label-secondary);box-shadow:inset 0 0 0 1px var(--dsw-alias-border-l3)}
+.hp-set-control .hp-set-swatch-custom input.hp-set-color{position:absolute;inset:0;width:100%;height:100%;padding:0;border:0;opacity:0;cursor:pointer}
+@media(max-width:600px){.hp-set-custom-panel{margin-left:0}}
 .hp-switch{box-sizing:border-box;position:relative;flex:0 0 auto;width:36px;height:20px;padding:2px;border:0;border-radius:10px;background:var(--dsw-alias-border-l3);cursor:pointer}
 .hp-switch[aria-checked=true]{background:var(--dsw-alias-brand-primary)}.hp-switch:disabled{opacity:.5;cursor:default}
 .hp-switch:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:2px}
