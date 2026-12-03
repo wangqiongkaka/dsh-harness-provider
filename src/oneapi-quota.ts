@@ -18,7 +18,7 @@ const run = promisify(execFile);
 export type ProcessEnvironmentReader = (pid: string) => Promise<Record<string, string> | null>;
 
 /** What a running ducc session carries; the gateway address comes from the session, so a different deployment needs no setting. */
-export interface DuccQuotaCredentials { baseURL: string; username: string; token: string }
+export interface OneApiCredentials { baseURL: string; username: string; token: string }
 
 /** The Claude Code engine ducc starts, below its own install directory: the process that carries the credentials. */
 const DUCC_ENGINE_COMMAND = 'claude-code/bin/claude.exe';
@@ -44,14 +44,17 @@ async function listProcesses(): Promise<ProcessRow[]> {
 /**
  * macOS has no /proc; `ps eww` prints the command and then the environment on one line, all space-separated, so a
  * value's own spaces cannot be told from separators. Entries are cut at each `NAME=`, which keeps a value intact up
- * to the next variable.
+ * to the next variable; a later entry wins over a `NAME=` look-alike among the command's arguments.
  */
+export function parsePsEnvironment(line: string): Record<string, string> {
+  const cuts = [...line.matchAll(/(?:^|\s)([A-Za-z_][A-Za-z0-9_]*)=/g)];
+  return Object.fromEntries(cuts.map((cut, index) => [cut[1]!, line.slice(cut.index + cut[0].length, cuts[index + 1]?.index ?? line.length).trim()]));
+}
+
 async function readDarwinEnvironment(pid: string): Promise<Record<string, string> | null> {
   try {
     const { stdout } = await run('ps', ['eww', '-o', 'command=', '-p', pid], { maxBuffer: 64 * 1024 * 1024 });
-    const line = stdout.split('\n')[0] ?? '';
-    const cuts = [...line.matchAll(/(?:^|\s)([A-Za-z_][A-Za-z0-9_]*)=/g)];
-    return Object.fromEntries(cuts.map((cut, index) => [cut[1]!, line.slice(cut.index + cut[0].length, cuts[index + 1]?.index ?? line.length).trim()]));
+    return parsePsEnvironment(stdout.split('\n')[0] ?? '');
   } catch { return null; }
 }
 
@@ -65,7 +68,7 @@ function readLinuxEnvironment(pid: string): Promise<Record<string, string> | nul
 }
 
 /** Credentials of the first running ducc session; null when none is running or none can be read. */
-export async function findDuccCredentials(readEnvironment: ProcessEnvironmentReader = process.platform === 'linux' ? readLinuxEnvironment : readDarwinEnvironment, list: () => Promise<ProcessRow[]> = listProcesses): Promise<DuccQuotaCredentials | null> {
+export async function findDuccCredentials(readEnvironment: ProcessEnvironmentReader = process.platform === 'linux' ? readLinuxEnvironment : readDarwinEnvironment, list: () => Promise<ProcessRow[]> = listProcesses): Promise<OneApiCredentials | null> {
   const candidates = (await list()).filter(row => row.command.includes(DUCC_ENGINE_COMMAND) && !row.command.includes(DUCC_LAUNCHER_COMMAND));
   for (const row of candidates) {
     const env = await readEnvironment(row.pid);
@@ -80,7 +83,7 @@ export async function findDuccCredentials(readEnvironment: ProcessEnvironmentRea
  * the gateway is the `oneapi` provider of the Codex home it reports.
  */
 export async function findDucxCredentials(readEnvironment: ProcessEnvironmentReader = process.platform === 'linux' ? readLinuxEnvironment : readDarwinEnvironment,
-  list: () => Promise<ProcessRow[]> = listProcesses): Promise<DuccQuotaCredentials | null> {
+  list: () => Promise<ProcessRow[]> = listProcesses): Promise<OneApiCredentials | null> {
   for (const row of (await list()).filter(row => /codex$/i.test(row.command.split(' ')[0] ?? ''))) {
     const env = await readEnvironment(row.pid);
     const home = env?.CODEX_HOME?.trim(), username = env?.DUCX_USERNAME?.trim(), token = env?.ONEAPI_AUTH_TOKEN?.trim();
@@ -106,7 +109,7 @@ const oneApiQuota = z.object({
 }).passthrough();
 
 /** One quota read of the gateway the running session talks to. */
-export async function fetchDuccQuota(credentials: DuccQuotaCredentials | null, source: string, fetchImpl: typeof fetch = fetch): Promise<Quota> {
+export async function fetchOneApiQuota(credentials: OneApiCredentials | null, source: string, fetchImpl: typeof fetch = fetch): Promise<Quota> {
   // No running session: nothing to ask the gateway with.
   if (!credentials) return null;
   const url = `${credentials.baseURL}/openapi/v3/user/quota?username=${encodeURIComponent(credentials.username)}`;

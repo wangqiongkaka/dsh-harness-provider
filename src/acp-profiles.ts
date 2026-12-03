@@ -13,13 +13,12 @@ import type { AvailableCommand } from '@agentclientprotocol/sdk/unstable';
 import pkg from '../package.json' with { type: 'json' };
 import { isDshModel, type ClaudeDshModels } from './claude-dsh-models.js';
 import type { HarnessAccountSnapshot, HarnessPlugin, HostTurnSnapshot } from './contracts.js';
-import type { Quota } from './native-quota.js';
 import { defaultSettings, feedbackOf, type SettingsSource } from './settings.js';
 import { interactionInstructions } from './feedback.js';
 import { CodexRpc } from './codex-rpc.js';
 import { ClaudeInspector, ClaudeNotInstalledError, isCommandInstalled, resolveClaudeExecutable, resolveConfigDir, withClaudeConfigDir, withNodeOnPath, withReclaudeEnvironment, withUserShellEnvironment } from './claude-sdk.js';
 import type { AcpLimits, AcpProfile } from './acp-adapter.js';
-import { fetchDuccQuota, type DuccQuotaCredentials } from './oneapi-quota.js';
+import { fetchOneApiQuota, type OneApiCredentials } from './oneapi-quota.js';
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 const bundled = (name: string) => fileURLToPath(new URL(`./${name}`, import.meta.url));
@@ -184,7 +183,7 @@ const limitsOf = (settings: SettingsSource) => (): Partial<AcpLimits> => {
  * Both agents would otherwise spend a model request on naming every new session; DSH keeps its own titles, so the
  * native thread is named after the first prompt line instead. `command` pins the executable over the live setting.
  */
-export function codexProfile(options: { harnessId?: string; command?: string; configDir?: string; args?: readonly string[]; env?: Readonly<Record<string, string>>; isolated?: boolean; environment: NodeJS.ProcessEnv; settings?: SettingsSource; dshModels?: ClaudeDshModels ; oneApiQuota?: OneApiQuotaProbe }): AcpProfile {
+export function codexProfile(options: { harnessId?: string; command?: string; configDir?: string; args?: readonly string[]; env?: Readonly<Record<string, string>>; isolated?: boolean; environment: NodeJS.ProcessEnv; settings?: SettingsSource; dshModels?: ClaudeDshModels; oneApiQuota?: OneApiQuotaProbe }): AcpProfile {
   const settings = options.settings ?? defaultSettings;
   const command = () => options.command ?? (options.isolated ? '' : settings().codexCommand);
   const configDir = () => options.configDir ?? (options.isolated ? undefined : settings().codexConfigDir?.trim() || undefined);
@@ -232,7 +231,7 @@ export function codexProfile(options: { harnessId?: string; command?: string; co
     skillInvocation: (command: AvailableCommand) => command.name.startsWith('$') ? command.name : `/${command.name}`,
     titleCommand: title => `/rename ${title}`,
     // A gateway account is read from the gateway itself; the CLI's rate limits carry none of its yuan balance.
-    inspectAccount: () => options.oneApiQuota ? gatewayAccount(options.harnessId ?? 'codex', options.oneApiQuota.credentials()) : codexAccount(command(), configuredEnvironment(options.environment), options.args),
+    inspectAccount: async () => options.oneApiQuota ? fetchOneApiQuota(await options.oneApiQuota.credentials(), options.harnessId ?? 'codex') : codexAccount(command(), configuredEnvironment(options.environment), options.args),
     listPlugins: cwd => codexPlugins(command(), configuredEnvironment(options.environment), cwd, options.args),
     turnOutcomes: threadId => codexTurnOutcomes(command(), configuredEnvironment(options.environment), threadId, options.args),
     limits: limitsOf(settings),
@@ -319,15 +318,11 @@ export function claudeAccountSnapshot(usage: { rate_limits_available?: boolean; 
 }
 
 /**
- * Account of a Claude Code distribution in front of a OneAPI gateway (ducc): its yuan balance, read from the gateway
- * with the credentials of a running session. It is a `Quota`, not a `HarnessAccountSnapshot`: the balance view needs
- * no windows, and a session never pushes updates for it.
+ * How a profile in front of a OneAPI gateway (ducc, ducx) finds a running session's gateway credentials; null when
+ * none is running. Its account is the gateway's yuan balance: a `Quota`, not a `HarnessAccountSnapshot`, since the
+ * balance view needs no windows and a session never pushes updates for it.
  */
-/** How a profile finds a running session's gateway credentials; null when none is running. */
-interface OneApiQuotaProbe { credentials(): Promise<DuccQuotaCredentials | null> }
-async function gatewayAccount(harness: string, credentials: Promise<DuccQuotaCredentials | null>): Promise<Quota | null> {
-  return fetchDuccQuota(await credentials, harness);
-}
+interface OneApiQuotaProbe { credentials(): Promise<OneApiCredentials | null> }
 
 /**
  * The plan windows Claude Code pushes while a session runs. claude-agent-acp forwards the SDK's `rate_limit_event` whole
@@ -397,7 +392,7 @@ export function claudeProfile(options: { harnessId?: string; environment: NodeJS
     titleCommand: title => `/rename ${title}`,
     inspectAccount: async () => {
       // A gateway account is read from the gateway itself: the CLI's rate_limits carries none of its yuan balance.
-      if (options.oneApiQuota) return gatewayAccount(options.harnessId ?? 'claude-code', options.oneApiQuota.credentials());
+      if (options.oneApiQuota) return fetchOneApiQuota(await options.oneApiQuota.credentials(), options.harnessId ?? 'claude-code');
       const claudeCommand = command();
       const claudeConfigDir = configDir();
       const inspector = new ClaudeInspector({

@@ -23,6 +23,8 @@ const customHarnessSchema = Schema.object({
   oneApiQuota: Schema.boolean().default(false),
   color: Schema.string().pattern(HEX_COLOR_PATTERN),
 });
+/** A built-in Harness's display name (empty keeps the default) and whether its pickers hide it; bound sessions keep working. */
+const builtinHarnessSchema = Schema.object({ label: Schema.string(), hidden: Schema.boolean() });
 export const Config = Schema.object({
   /** Plugin state directory; not live, since sidecars would have to move with it. */
   root: Schema.string(),
@@ -35,6 +37,7 @@ export const Config = Schema.object({
   claudeConfigDir: Schema.string().volatile(),
   /** Extra isolated Harnesses backed by `codex` or `claude-code`; YAML-only, never edited from DSH Settings. */
   customHarnesses: Schema.array(customHarnessSchema).default([]),
+  builtinHarnesses: Schema.object({ dsh: builtinHarnessSchema, codex: builtinHarnessSchema, 'claude-code': builtinHarnessSchema, antigravity: builtinHarnessSchema }).default({}).volatile(),
   defaultHarness: Schema.string().pattern(/^(?:last|dsh|(?!harness$)[a-z0-9][a-z0-9_-]{0,63})$/).default('last').volatile(),
   idleCloseSeconds: count(5, 60),
   delegateHarnesses: Schema.array(Schema.string().pattern(HARNESS_SELECTION_PATTERN)).default(['codex']).volatile(),

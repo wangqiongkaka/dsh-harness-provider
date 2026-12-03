@@ -687,7 +687,12 @@ export class HarnessService extends TypertRemoteService {
     return this.metaOf(harness)?.kind;
   }
   private labelOf(harness: string): string {
-    return harness === 'dsh' ? 'DSH 原生' : this.metaOf(harness)?.label ?? harness;
+    return this.builtinSetting(harness)?.label?.trim() || (harness === 'dsh' ? 'DSH 原生' : this.metaOf(harness)?.label ?? harness);
+  }
+  /** The user's rename / hide of a built-in Harness; custom Harnesses carry their own label and are never hidden. */
+  private builtinSetting(harness: string) {
+    const settings = this.settings().builtinHarnesses;
+    return harness === 'dsh' || (BUILTIN_EXTERNAL_HARNESSES as readonly string[]).includes(harness) ? settings?.[harness as keyof typeof settings] : undefined;
   }
   private usesDshModels(harness: string): boolean {
     return this.metaOf(harness)?.dshModels ?? (harness === 'claude-code' || harness === 'codex');
@@ -704,10 +709,10 @@ export class HarnessService extends TypertRemoteService {
   }
   private buildHarnessCatalog(): HarnessMeta[] {
     return [
-      { id: 'dsh', label: 'DSH 原生', kind: 'dsh' },
+      { id: 'dsh', label: this.labelOf('dsh'), kind: 'dsh' },
       ...this.registeredExternalHarnesses().map(id => {
         const meta = this.metaOf(id)!;
-        return { id, label: meta.label, kind: meta.kind, ...(meta.color ? { color: meta.color } : {}) };
+        return { id, label: this.labelOf(id), kind: meta.kind, ...(meta.color ? { color: meta.color } : {}) };
       }),
     ];
   }
@@ -716,11 +721,16 @@ export class HarnessService extends TypertRemoteService {
     return Boolean(adapter) && (adapter.isInstalled?.() ?? true);
   }
   private availableExternalHarnesses(): Binding['harness'][] {
-    return this.registeredExternalHarnesses().filter(harness => this.isHarnessInstalled(harness));
+    return this.registeredExternalHarnesses().filter(harness => this.isHarnessInstalled(harness) && !this.builtinSetting(harness)?.hidden);
+  }
+  /** Every picker's choices; hiding them all would leave nothing to pick, so DSH native then stays. */
+  private visibleHarnesses(): Array<'dsh' | Binding['harness']> {
+    const visible = [...(this.builtinSetting('dsh')?.hidden ? [] : ['dsh' as const]), ...this.availableExternalHarnesses()];
+    return visible.length ? visible : ['dsh'];
   }
   async availableHarnesses(raw: unknown): Promise<Array<'dsh' | Binding['harness']>> {
     z.object({}).strict().parse(raw);
-    return ['dsh', ...this.availableExternalHarnesses()];
+    return this.visibleHarnesses();
   }
   async harnessCatalog(raw: unknown): Promise<HarnessMeta[]> {
     z.object({}).strict().parse(raw);
@@ -729,7 +739,8 @@ export class HarnessService extends TypertRemoteService {
   /** The installed Harnesses `manageSession` accepts, with their names, for a plugin to offer as its choices. */
   async managedHarnesses(raw: unknown): Promise<Array<{ id: 'dsh' | Binding['harness']; label: string }>> {
     z.object({}).strict().parse(raw);
-    const ids = ['dsh', ...this.availableExternalHarnesses()] as const;
+    // Another plugin's choices, outside the pickers a user hides from: every installed Harness, DSH native included.
+    const ids = ['dsh', ...this.registeredExternalHarnesses().filter(harness => this.isHarnessInstalled(harness))] as const;
     return ids.map(id => ({ id, label: this.labelOf(id) }));
   }
 
@@ -788,8 +799,9 @@ export class HarnessService extends TypertRemoteService {
       const delegated = current ? undefined : await this.bindings.readDelegated(sessionId);
       if (current || delegated || await this.bindings.isNative(sessionId) || !this.fresh(agent)) return this.view(current, Boolean(delegated), agent.session.snapshotEvents());
       const configured = this.settings().defaultHarness;
-      const preferred = configured === 'last' ? (await this.bindings.readDefaults()).harness : configured;
-      if (!preferred) return this.view();
+      let preferred = (configured === 'last' ? (await this.bindings.readDefaults()).harness : configured) ?? 'dsh';
+      // A hidden default (or last choice) is no longer offered: start on the first Harness the pickers do offer.
+      if (this.builtinSetting(preferred)?.hidden) preferred = this.visibleHarnesses()[0]!;
       if (preferred === 'dsh') {
         if (configured !== 'last') await this.bindings.writeNativeSelection(sessionId);
         return this.view();
@@ -1960,7 +1972,7 @@ export class HarnessService extends TypertRemoteService {
   private view(binding?: Binding, permanentLocked = false, events: readonly SessionEvent[] = []) {
     const authStatus = binding && !(this.usesDshModels(binding.harness) && isDshModel(binding.model))
       ? this.accountStatuses.get(binding.harness) : undefined;
-    return { ...(authStatus ? { authStatus } : {}), harness: binding?.harness ?? 'dsh' as const, availableHarnesses: ['dsh' as const, ...this.availableExternalHarnesses()], harnessCatalog: this.buildHarnessCatalog(),
+    return { ...(authStatus ? { authStatus } : {}), harness: binding?.harness ?? 'dsh' as const, availableHarnesses: this.visibleHarnesses(), harnessCatalog: this.buildHarnessCatalog(),
       locked: Boolean(binding?.managedBy || binding?.delegation || permanentLocked),
       model: binding?.model?.id ?? null, thinking: binding?.thinking ?? null, permission: binding?.permission ?? null,
       configs: binding?.configs ?? {}, linked: binding ? linkedWorkspaces(this.ctx, binding).map(workspace => workspace.id as string) : [], linkedPaths: binding?.linkedPaths ?? [], recoveryRequired: !!binding?.pending, editableTurns: binding?.turns?.map(entry => entry.turn) ?? [],
