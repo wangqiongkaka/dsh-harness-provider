@@ -42,7 +42,7 @@ import { ClaudeDshModels, isDshModel, dshModelRoute } from './claude-dsh-models.
 import { DshRunner, linkedDirectories, linkedWorkspaces, unwrap } from './dsh-runner.js';
 import { QueuedTurns } from './queued-turns.js';
 import { fetchNativeQuota, nativeQuotaRoute, parseAccountBalance, type NativeRoute, type Quota, type QuotaWindow } from './native-quota.js';
-import { findDuccCredentials, findDucxCredentials } from './oneapi-quota.js';
+import { findDuccCredentials, findDucxCredentials, fetchOneApiModelMultipliers, type DuccQuotaCredentials } from './oneapi-quota.js';
 import { address, contribution, selectRequest, modelPick, modelRequest, modelsRequest, thinkingRequest, permissionRequest, configRequest, linkRequest, directoriesRequest, secretAnswerRequest, recoveryRequest, harnessesRequest, editRequest, delegateFromUserRequest, startDiscussionFromUserRequest, SETTINGS_ENTRY, updateSettingsRequest } from './remote.js';
 import { DelegationBridge, delegationRequest, delegationReadRequest, discussionRequest, renameRequest, directoryRequest } from './delegation.js';
 import { completionProjection } from './completion-projection.js';
@@ -88,14 +88,15 @@ export async function apply(ctx: Context, config: ReturnType<typeof Config> = Co
     };
     const metadata: Record<string, ExternalHarnessMetadata> = { ...BUILTIN_HARNESS_METADATA };
     for (const entry of normalizeCustomHarnesses(config.customHarnesses)) {
+      const oneApiQuota = entry.oneApiQuota ? { credentials: entry.kind === 'codex' ? findDucxCredentials : findDuccCredentials } : undefined;
       adapters[entry.id] = new AcpAdapter({
         profile: entry.kind === 'codex'
-          ? codexProfile({ harnessId: entry.id, command: entry.command, configDir: entry.configDir, args: entry.args, env: entry.env, isolated: true, environment, settings, ...(entry.dshModels ? { dshModels } : {}), ...(entry.oneApiQuota ? { oneApiQuota: { credentials: findDucxCredentials } } : {}) })
+          ? codexProfile({ harnessId: entry.id, command: entry.command, configDir: entry.configDir, args: entry.args, env: entry.env, isolated: true, environment, settings, ...(entry.dshModels ? { dshModels } : {}), ...(oneApiQuota ? { oneApiQuota } : {}) })
           : claudeProfile({ harnessId: entry.id, command: entry.command, configDir: entry.configDir, args: entry.args, env: entry.env, isolated: true, environment, settings, ...(entry.dshModels ? { dshModels } : {}),
-            ...(entry.oneApiQuota ? { oneApiQuota: { credentials: findDuccCredentials } } : {}) }),
+            ...(oneApiQuota ? { oneApiQuota } : {}) }),
         environment,
       });
-      metadata[entry.id] = { label: entry.label, kind: entry.kind, ...(entry.color ? { color: entry.color } : {}), dshModels: entry.dshModels };
+      metadata[entry.id] = { label: entry.label, kind: entry.kind, ...(entry.color ? { color: entry.color } : {}), dshModels: entry.dshModels, ...(oneApiQuota ? { oneApiQuota } : {}) };
     }
     new HarnessService(scope, resolve(config.root ?? resolve(process.env.DSH_HOME ?? resolve(homedir(), '.dsh'), 'harness-plugin')), adapters, settings, metadata);
     // The plugin ships its own Settings page, so DSH need not build one from the schema; without Settings it runs unchanged.
@@ -155,6 +156,7 @@ export interface ExternalHarnessMetadata {
   kind: BuiltinExternalHarness;
   color?: string;
   dshModels?: boolean;
+  oneApiQuota?: { credentials(): Promise<DuccQuotaCredentials | null> };
 }
 const BUILTIN_HARNESS_METADATA: Record<BuiltinExternalHarness, ExternalHarnessMetadata> = {
   codex: { label: 'Codex', kind: 'codex', dshModels: true },
@@ -312,6 +314,8 @@ export class HarnessService extends TypertRemoteService {
   private readonly pluginCatalogs = new Map<string, { until: number; plugins: Promise<HarnessPlugin[]> }>();
   // ponytail: per-source quota cache; account probes are rate-limited upstream and identical across sessions.
   private readonly quotas = new Map<string, { until: number; work: Promise<Quota> }>();
+  /** OneAPI model multipliers share the model catalog lifetime and are isolated by gateway credentials. */
+  private readonly modelMultipliers = new Map<string, { until: number; work: Promise<Map<string, number>> }>();
   // The login each external Harness last reported; kept in memory only, so it also shows while no process is open.
   private readonly accountStatuses = new Map<Binding['harness'], HarnessAuthStatus>();
   // External Harness account quota, one per harness: probing spawns a throwaway CLI process, so it goes stale-while-revalidate
@@ -1473,8 +1477,13 @@ export class HarnessService extends TypertRemoteService {
     const lastThinking = remembered?.thinking && catalog.thinkingOptions.some(option => option.id === remembered.thinking) && allowed.includes(remembered.thinking) ? remembered.thinking : undefined;
     const defaultThinking = current?.defaultThinkingOptionId ?? catalog.defaultThinkingOptionId;
     const kind = this.kindOf(binding.harness);
+    const multipliers = await this.billingMultipliers(binding.harness);
     return {
-      models: catalog.models.map(model => ({ id: model.ref.id, label: model.label, resolved: model.resolvedModelLabel ?? null, thinkingOptionIds: model.supportedThinkingOptionIds ?? null })),
+      models: catalog.models.map(model => {
+        const multiplier = isDshModel(model.ref) ? undefined : multipliers.get(model.ref.id);
+        return { id: model.ref.id, label: model.label, resolved: model.resolvedModelLabel ?? null, thinkingOptionIds: model.supportedThinkingOptionIds ?? null,
+          ...(multiplier !== undefined ? { billingMultiplier: multiplier } : {}) };
+      }),
       defaultModel: defaultId !== undefined ? { id: defaultId, label: fallback?.label ?? defaultId, resolved: fallback?.resolvedModelLabel ?? null } : null,
       thinkingOptions: catalog.thinkingOptions.map(option => ({ id: option.id, label: option.label })),
       defaultThinkingOptionId: lastThinking ?? (defaultThinking && allowed.includes(defaultThinking) ? defaultThinking : null),
@@ -1486,6 +1495,26 @@ export class HarnessService extends TypertRemoteService {
         choices: option.choices?.map(choice => ({ value: choice.value, label: choice.label, description: choice.description ?? null })) ?? null })),
       error: null,
     };
+  }
+
+  /** Price metadata is optional: a missing login or failed price request must not hide the Harness's models. */
+  private async billingMultipliers(harness: string): Promise<Map<string, number>> {
+    try {
+      const credentials = await this.metaOf(harness)?.oneApiQuota?.credentials();
+      if (!credentials) return new Map();
+      const key = createHash('sha256').update(JSON.stringify([credentials.baseURL, credentials.username, credentials.token])).digest('hex');
+      const cached = this.modelMultipliers.get(key);
+      if (cached && cached.until > Date.now()) return await cached.work;
+      const entry = { until: Infinity, work: fetchOneApiModelMultipliers(credentials).then(rates => {
+        entry.until = Date.now() + this.settings().catalogCacheSeconds * 1000;
+        return rates;
+      }, error => {
+        if (this.modelMultipliers.get(key) === entry) this.modelMultipliers.delete(key);
+        throw error;
+      }) };
+      this.modelMultipliers.set(key, entry);
+      return await entry.work;
+    } catch { return new Map(); }
   }
 
   /** The directory this binding's live session pushed; a live session of another Harness says nothing about it. */
