@@ -352,3 +352,5 @@ DSH `0.2.2-rc.2` 的 macOS 桌面发行包已验证类型检查、构建和全�
 ## 许可证
 
 本项目采用 [MIT License](LICENSE)。第三方依赖许可见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+
+DSH 原生的 `baidu-oneapi` 模型使用模型配置中的 API Key 查询计费倍率，并复用 Ducc 登录查询余额。启用 `oneApiQuota` 的 Ducc／Ducx 也优先复用此模型配置 Key 查询倍率，共享查询缓存；缺少该配置时沿用原有凭据读取方式。优先使用运行中的 Ducc／Ducx 凭据；没有运行进程时，读取 Ducc 的 `~/.comate/login-user/<用户名>` 登录令牌和 `~/.baidu-cc/baidu-cc/settings.json` 网关地址。仅存在一个本地登录账号时采用该账号；登录信息缺失、过期或账号不唯一时不显示余额。

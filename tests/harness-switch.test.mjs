@@ -514,6 +514,29 @@ test('刚切换尚未发消息的会话可直接创建分支并正确继承上�
   }
 });
 
+test('新会话的权限通知不阻止切换 Harness，仍保留通知且不把会话视为已经开始', async () => {
+  const f = await createServiceFixture();
+  try {
+    const agent = f.makeAgent('permission-notice', { events: [] });
+    const notice = createUserMessage({ source: { kind: 'user-approval' }, content: [{ type: 'text', text: '权限已更新' }] });
+    agent.inbox.nextStep.push(notice);
+    const state = await f.h.select({ sessionId: agent.id, harness: 'codex' });
+    assert.equal(state.harness, 'codex');
+    assert.equal(state.locked, false);
+    assert.deepEqual(agent.inbox.nextStep, [notice]);
+    assert.equal(agent.session.snapshotEvents().some(event => event.type === 'user/message'), false, '空白会话不应附加已经开始会话的切换通知');
+
+    agent.status = 'running';
+    await assert.rejects(f.h.select({ sessionId: agent.id, harness: 'antigravity' }), /请先等待/);
+    agent.status = 'idle';
+    agent.inbox.nextStep.push(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: '真实请求' }] }));
+    await assert.rejects(f.h.select({ sessionId: agent.id, harness: 'antigravity' }), /请先等待/);
+    agent.inbox.nextStep.length = 0;
+    agent.inbox.nextTurn.push(notice);
+    await assert.rejects(f.h.select({ sessionId: agent.id, harness: 'antigravity' }), /请先等待/);
+  } finally { await f.close(); }
+});
+
 test('安全拦截边界：运行中、排队中、待确认、待恢复文件、后台任务、未安装及受控/委派/讨论会话均拒绝切换且无副作用', async () => {
   const f = await createServiceFixture({
     adapters: {
@@ -602,7 +625,7 @@ window.__HarnessTest = { React, useCallback, useEffect, useState, useSyncExterna
   try {
     const page = await browser.newPage({ viewport: { width: 960, height: 900 } });
     await page.setContent('<style>:root{--dsw-alias-label-primary:#eee;--dsw-alias-label-secondary:#bbb;--dsw-alias-label-tertiary:#888;--dsw-alias-label-dimmed:#555;--dsw-alias-label-caption:#888;--dsw-alias-border-l1:#444;--dsw-alias-border-l2:#333;--dsw-alias-border-l3:#555;--dsw-alias-interactive-bg-hover:#262629;--dsw-specific-menu:#2c2c30;--dsw-specific-bubble:#232327;--dsw-elevation-prominent:0 8px 24px rgba(0,0,0,.45)}body{margin:24px;background:#18181b;color:#eee;font:14px -apple-system,sans-serif}.row{display:flex;align-items:center;gap:12px;padding:12px 16px;border:1px solid #333;border-radius:12px;background:#1f1f24;margin-bottom:16px}.label{width:140px;color:#999;font-size:12px;flex:none}</style><div id="root"></div>');
-    await page.addScriptTag({ content: bundle.outputFiles[0].text });
+    await page.addScriptTag({ content: 'window.require = () => ({});\n' + bundle.outputFiles[0].text });
     await page.evaluate(() => {
       const { React, createRoot, useCallback, useEffect, useState } = window.__HarnessTest;
       const { HarnessSelect, HarnessModel, HarnessPermission, EditableUserMessage, zh, styles } = window.__HarnessTest;
@@ -772,6 +795,8 @@ test('clear 后切回原生的模型历史排除旧对话，保留系统说明�
     await f.h.harnessCommand(agent.id, 'clear', '/clear', '', [], new AbortController().signal);
     session.append('user/message', createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: '清理后的新问题' }] }), { surfaceOp: 'append' });
     await f.h.select({ sessionId: agent.id, harness: 'dsh' });
+    const replacement = session.snapshotEvents().findLast(event => event.type === 'system/message');
+    assert.ok(replacement.data.turn > 0 && replacement.data.step > 0, 'v4 系统消息的轮次和步骤必须为正数');
     const text = current => JSON.stringify(current.deriveMessages());
     assert.doesNotMatch(text(session), /旧秘密/);
     assert.match(text(session), /保留系统说明/);

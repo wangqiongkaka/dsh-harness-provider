@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseZaiQuota, parseDeepSeekBalance, fetchNativeQuota, nativeQuotaRoute } from '../dist/native-quota.js';
@@ -350,4 +350,23 @@ test('ducx OneAPI 额度：从 codex 引擎进程读取用户名和令牌，网�
     // 引擎进程的配置目录读不到 oneapi 提供方：null。
     assert.equal(await findDucxCredentials(async () => environments[33], async () => processes.slice(2)), null);
   } finally { await rm(home, { recursive: true, force: true }); }
+});
+
+
+test('Ducc 退出后可复用唯一的本地登录记录，缺失或多账号时不猜测账号', async () => {
+  const quota = await import('../dist/oneapi-quota.js');
+  const root = await mkdtemp(join(tmpdir(), 'ducc-login-'));
+  try {
+    await mkdir(join(root, '.comate/login-user'), { recursive: true });
+    await mkdir(join(root, '.baidu-cc/baidu-cc'), { recursive: true });
+    assert.equal(quota.findDuccLoginCredentials(root), null);
+    await writeFile(join(root, '.comate/login-user/alice'), 'fixture-jwt\n');
+    await writeFile(join(root, '.baidu-cc/baidu-cc/settings.json'), JSON.stringify({ env: { ANTHROPIC_BASE_URL: 'https://example.test/' } }));
+    assert.deepEqual(quota.findDuccLoginCredentials(root), { baseURL: 'https://example.test', username: 'alice', token: 'fixture-jwt' });
+    await writeFile(join(root, '.comate/login-user/bob'), 'other-jwt');
+    assert.equal(quota.findDuccLoginCredentials(root), null);
+    await rm(join(root, '.comate/login-user/bob'));
+    await writeFile(join(root, '.comate/login-user/alice'), '');
+    assert.equal(quota.findDuccLoginCredentials(root), null);
+  } finally { await rm(root, { recursive: true, force: true }); }
 });

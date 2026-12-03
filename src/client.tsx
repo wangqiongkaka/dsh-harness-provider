@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type ComponentType, type ReactNode } from 'react';
 import { BUILTIN_EXTERNAL_HARNESSES, HARNESS_SELECTION_PATTERN, HEX_COLOR_PATTERN, supportsModelConfig, type HarnessMeta } from './contracts.js';
 import { createPortal } from 'react-dom';
+import { Tag } from '@deepseek-ai/dsh-client-ui-primitives';
 import type { Context } from '@deepseek-ai/cordis';
 import type { RemoteResult } from '@deepseek-ai/dsh-typert-protocol';
 import type {} from '@deepseek-ai/dsh-api-remotes/client';
@@ -60,7 +61,7 @@ type Api = {
   usage(request: {sessionId: string}): Promise<RemoteResult<Usage>>;
   harnesses(request: {sessionIds: string[]}): Promise<RemoteResult<Record<string, {harness: State['harness']; delegated: boolean; running: boolean; cwd?: string}>>>;
   completions(request: {sessionIds: string[]}): Promise<RemoteResult<Record<string, number | null>>>;
-  quota(request: {sessionId: string}): Promise<RemoteResult<Quota>>;
+  quota(request: {sessionId: string; provider?: string}): Promise<RemoteResult<Quota>>;
   viewing(request: {sessionId: string}): Promise<RemoteResult<null>>;
   subagents(request: {sessionId: string}): Promise<RemoteResult<Subagents>>;
   plugins(request: {sessionId: string}): Promise<RemoteResult<Plugin[]>>;
@@ -78,7 +79,7 @@ const zh = {
   retry: '重试', locked: '委派、讨论或受控会话不支持切换 Harness', switchBusy: '请先等待当前请求或恢复完成后再切换 Harness',
   recovery: '上次请求结果未确认，已暂停发送以避免重复执行。', loading: '加载中',
   menuModel: '模型', menuEffort: '强度', effortDefault: '默认', emptyModels: '没有可用模型', emptyEfforts: '当前模型不支持调整强度',
-  billingMultiplier: '计费 {value}',
+  modelRates: '模型计费倍率', billingMultiplier: '计费 {value}',
   fastMode: '快速模式', collaborationMode: '协作模式', enabled: '开启', disabled: '关闭',
   'effort.off': '关闭', 'effort.auto': '自动', 'effort.minimal': '极低', 'effort.low': '低', 'effort.medium': '中',
   'effort.high': '高', 'effort.xhigh': '极高', 'effort.max': '最大', 'effort.ultra': '极限', 'effort.default': '默认',
@@ -152,7 +153,7 @@ const en: Record<keyof typeof zh,string> = {
   retry:'Retry', locked:'Delegated, discussion, and managed sessions cannot switch Harness.', switchBusy:'Wait for the current request or recovery to finish before switching Harness.',
   recovery:'The previous request was not confirmed. Sending is paused to avoid duplicate execution.', loading:'Loading',
   menuModel:'Model', menuEffort:'Effort', effortDefault:'Default', emptyModels:'No models available', emptyEfforts:'This model has no effort levels',
-  billingMultiplier:'Billing {value}',
+  modelRates:'Model billing multipliers', billingMultiplier:'Billing {value}',
   fastMode:'Fast mode', collaborationMode:'Collaboration mode', enabled:'On', disabled:'Off',
   'effort.off':'Off', 'effort.auto':'Auto', 'effort.minimal':'Minimal', 'effort.low':'Low', 'effort.medium':'Medium',
   'effort.high':'High', 'effort.xhigh':'Extra High', 'effort.max':'Max', 'effort.ultra':'Ultra', 'effort.default':'Default',
@@ -279,7 +280,7 @@ interface Injected {
   subscribe(listener: () => void): () => void;
 }
 /** Live read of one session's routed provider; both the /model popup and the composer seat write the same selection. */
-type ModelProvider = { get(): string | null; subscribe(onChange: () => void): () => void };
+type ModelProvider = { get(): string | null; model?(): string | null; subscribe(onChange: () => void): () => void };
 type T = (key: Key, params?: Record<string, unknown>) => string;
 type LeftProps = PropsRuntime<'conversation.input.left'> & PropsLocale<'harness'> & InjectFace<Injected>;
 type ModelProps = PropsRuntime<'conversation.input.model'> & PropsLocale<'harness'> & InjectFace<Injected>;
@@ -513,10 +514,10 @@ function useViewing(viewing: Injected['viewing'], sessionId: string, external: b
  * The session's routed model provider, re-read whenever the host's directory publishes a new selection. It stays null
  * while the host has no directory to read, so quota keeps polling on its interval instead of failing.
  */
-function useModelProvider(modelProvider: Injected['modelProvider'], sessionId: string): string | null {
+function useModelRoute(modelProvider: Injected['modelProvider'], sessionId: string): string | null {
   const handle = modelProvider(sessionId);
   const subscribe = useCallback((onChange: () => void) => handle?.subscribe(onChange) ?? (() => {}), [handle]);
-  const getSnapshot = useCallback(() => handle?.get() ?? null, [handle]);
+  const getSnapshot = useCallback(() => `${handle?.get() ?? ''}\0${handle?.model?.() ?? ''}`, [handle]);
   // A third, server-side reader keeps the seat renderable outside a browser (where no host directory exists).
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
@@ -1006,6 +1007,23 @@ function DelegationDock(props: DelegationDockProps) {
 
 const RADIUS = 5.5, CIRCUMFERENCE = 2 * Math.PI * RADIUS;
 
+export function NativeModelLabel({ sessionId, provider, model, placement, readQuota, resolveText, t }:
+  PropsRuntime<'conversation.input.model.label'> & PropsLocale<'harness'> & {
+    readQuota: (id: string, provider: string) => Promise<Quota>;
+    resolveText: (text: NonNullable<PropsRuntime<'conversation.input.model.label'>['model']['badge']>['text']) => string;
+  }) {
+  const quota = usePolled<Quota>(() => provider.id === 'baidu-oneapi' ? readQuota(sessionId, provider.id) : Promise.resolve(null),
+    60_000, [sessionId, provider.id]);
+  const multiplier = placement !== 'trigger' && quota && quota.kind !== 'windows' ? quota.multipliers?.[model.id] : undefined;
+  const badge = model.badge && <Tag tone={model.badge.tone}>{resolveText(model.badge.text)}</Tag>;
+  return <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, maxWidth: '100%' }}>
+    {placement === 'trigger' && badge}
+    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{model.name}</span>
+    {placement !== 'trigger' && badge}
+    {multiplier != null && <span className="hp-option-billing" style={{ flexShrink: 0 }}>{t('billingMultiplier', { value: `${multiplier}×` })}</span>}
+  </span>;
+}
+
 // ---- quota chip: five-hour remaining capacity (or the balance), with all windows in the panel ----
 /** Classify consumed capacity: quota remaining <=30% / <=10%, context used >=70% / >=90%. */
 const tier = (percent: number) => percent >= 90 ? ' hp-danger' : percent >= 70 ? ' hp-warn' : '';
@@ -1019,8 +1037,12 @@ function QuotaChip({ quota, t }: { quota: Quota | undefined; t: T }) {
   useDismiss(open, close, root);
   const popover = useOnScreen<HTMLDivElement>([open, quota?.kind]);
   if (!quota) return null;
+  const selectedModel = quota.kind !== 'windows' ? quota.selectedModel : undefined;
+  const multiplier = quota.kind !== 'windows' && selectedModel ? quota.multipliers?.[selectedModel] : undefined;
   let trigger: ReactNode, panel: ReactNode, level = '';
-  if (quota.kind === 'balance') {
+  if (quota.kind === 'multipliers') {
+    trigger = <>{icons.wallet}<span>{t('modelRates')}</span></>;
+  } else if (quota.kind === 'balance') {
     const total = balanceText(quota.total);
     trigger = <>{icons.wallet}<span>{t('balance')} {quota.currency === 'CNY' ? '¥' : '$'}{total}</span></>;
     panel = <>
@@ -1068,6 +1090,10 @@ function QuotaChip({ quota, t }: { quota: Quota | undefined; t: T }) {
     </button>
     {open && <div ref={popover} className="hp-panel hp-panel-left" role="dialog" aria-label={t('quotaAria')}>
       {panel}
+      {selectedModel && multiplier != null && <section>
+        <strong>{t('modelRates')}</strong>
+        <dl className="hp-rows"><div className="hp-row"><dt style={{ overflowWrap: 'anywhere' }}>{selectedModel}</dt><dd>{multiplier}×</dd></div></dl>
+      </section>}
       <div className="hp-foot" title={foot}>{foot}</div>
     </div>}
   </div>;
@@ -1217,11 +1243,11 @@ export function HarnessSelect({ sessionId, useSessions, read, select, quota, vie
   }, [open, sessionId, read]);
   // Switching the session's model provider changes whose account the quota describes, so the provider joins the
   // dependencies: a switch re-reads at once, while the interval still covers a window moving on its own.
-  const provider = useModelProvider(modelProvider, sessionId);
+  const route = useModelRoute(modelProvider, sessionId);
   const authStatus = usePolled(() => state?.harness && state.harness !== 'dsh' ? read(sessionId).then(next => next.authStatus ?? null) : Promise.resolve(null), 15_000, [sessionId, state?.harness, state?.model]);
   // The login itself, as the host compares it: a status still loading or absent is not another account.
   const account = authStatus ? `${authStatus.kind}\0${authStatus.account?.email ?? authStatus.detail ?? ''}` : '';
-  const quotaView = usePolled(() => quota(sessionId), 60_000, [sessionId, state?.harness, state?.model, summary?.running, provider, account], [sessionId, state?.harness, state?.model, provider, account]);
+  const quotaView = usePolled(() => quota(sessionId), 60_000, [sessionId, state?.harness, state?.model, summary?.running, route, account], [sessionId, state?.harness, state?.model, route, account]);
   useViewing(viewing, sessionId, state !== undefined && state.harness !== 'dsh' && (summary?.retainedBy.mainView ?? 0) > 0);
   async function choose(next: State['harness']) {
     const version = generation.current; setBusy(true); setError(undefined); setOpen(false);
@@ -2381,7 +2407,7 @@ export async function apply(ctx: Context): Promise<void> {
       let handle: ModelProvider;
       try {
         const { store } = directories.directoryFor(id as never);
-        handle = { get: () => store.getSnapshot().current?.provider ?? null, subscribe: onChange => store.subscribe(onChange) };
+        handle = { get: () => store.getSnapshot().current?.provider ?? null, model: () => store.getSnapshot().current?.model ?? null, subscribe: onChange => store.subscribe(onChange) };
       } catch { return null; }
       providers.set(id, handle);
       return handle;
@@ -2478,6 +2504,19 @@ export async function apply(ctx: Context): Promise<void> {
       const refresh=setInterval(()=>{fetched.clear();schedule();},5_000);
       return ()=>{observer.disconnect();clearInterval(refresh);cancelAnimationFrame(frame);frame=0;for (const button of document.querySelectorAll('[data-hp-collapse-all]')) button.remove();for (const button of document.querySelectorAll<HTMLElement>('[data-hp-panel-tip]')) { button.removeAttribute('title'); delete button.dataset.hpPanelTip; }for (const row of document.querySelectorAll<HTMLElement>('[data-hp-harness],[data-hp-delegated],[data-hp-running],[data-hp-closed]')) { delete row.dataset.hpHarness; delete row.dataset.hpDelegated; delete row.dataset.hpRunning; delete row.dataset.hpClosed; }};
     },'harness: sidebar marks');
+    const nativeQuotaReads = new Map<string, { at: number; value: Promise<Quota> }>();
+    const readNativeQuota = (sessionId: string, provider: string) => {
+      const key = `${sessionId}\0${provider}`;
+      const cached = nativeQuotaReads.get(key);
+      if (cached && Date.now() - cached.at < 60_000) return cached.value;
+      const result = value(scope.remote.harness.quota({ sessionId, provider }));
+      nativeQuotaReads.set(key, { at: Date.now(), value: result });
+      return result;
+    };
+    scope.slots.inject('conversation.input.model.label', () => scope.slots.register({
+      name: 'conversation.input.model.label', id: 'harness-model-billing', locale: 'harness',
+      inject: () => ({ readQuota: readNativeQuota, resolveText: (text: NonNullable<PropsRuntime<'conversation.input.model.label'>['model']['badge']>['text']) => ctx.locale.resolveText(text) }),
+    }, NativeModelLabel));
     scope.slots.inject('conversation.input.left',()=>scope.slots.register({
       name:'conversation.input.left',id:'harness-selector',order:-100,locale:'harness',inject:()=>api,
     },HarnessSelect));

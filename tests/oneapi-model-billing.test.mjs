@@ -11,6 +11,7 @@ import { Context, Service } from '@deepseek-ai/cordis';
 import Typert from '@deepseek-ai/dsh-typert-registry';
 import { modelRef } from '../dist/acp-adapter.js';
 import { HarnessService, inject } from '../dist/dsh.js';
+import { dshModelId } from '../dist/claude-dsh-models.js';
 import { defaultSettings } from '../dist/settings.js';
 
 const available = {
@@ -54,7 +55,7 @@ test('OneAPI 计费倍数取 capability.ratio，POST 查询，不从计费分类
   await assert.rejects(fetchOneApiModelMultipliers(credentials, async () => ({ ok: true, json: async () => ({ ...available, success: false }) })), /无有效模型目录/);
 });
 
-test('ducc 与 ducx 模型列表按原始 ID 补充计费倍数，缓存按网关账号隔离，查询失败不阻断模型选择', async () => {
+test('ducc 与 ducx 无运行凭据时使用模型配置 Key 补充倍率，共享缓存且查询失败不阻断模型选择', async () => {
   const root = await mkdtemp(join(tmpdir(), 'dsh-model-billing-'));
   const ctx = new Context();
   let calls = 0, failing = false, credentials, settings = defaultSettings();
@@ -82,6 +83,8 @@ test('ducc 与 ducx 模型列表按原始 ID 补充计费倍数，缓存按网�
     { ref: { id: 'GLM-5.3-Flash' }, label: 'GLM-5.3-Flash', resolvedModelLabel: '原模型说明' },
     // 名称含中文时适配器把 ID 编成 b64.…（与真实 ducx 目录一致）；倍数按还原后的模型名匹配。
     { ref: modelRef('gpt-6.1-sol-满血版'), label: '6.1 Sol 满血版' },
+    // ducc（Claude Code）模型带 [1m] 上下文后缀，网关目录只列出基础模型名。
+    { ref: modelRef('GLM-5.3[1m]'), label: 'GLM-5.3' },
     { ref: { id: 'unknown' }, label: '未知倍数模型' },
     { ref: { id: 'dsh~fixture' }, label: '外部模型 (DSH)' },
   ];
@@ -89,7 +92,7 @@ test('ducc 与 ducx 模型列表按原始 ID 补充计费倍数，缓存按网�
     return { status: 'ready', capabilities: {}, catalog: { models: nativeModels, thinkingOptions: [],
       defaultModel: { id: 'GLM-5.3-Flash' } } };
   }, async close() {} };
-  const probe = { credentials: async () => credentials };
+  const probe = { credentials: async () => null };
   try {
     await ctx.plugin(Typert); await ctx.plugin(Commands);
     ctx.provide('agents', { get: () => agent }); ctx.provide('sessions', {});
@@ -101,13 +104,19 @@ test('ducc 与 ducx 模型列表按原始 ID 补充计费倍数，缓存按网�
         ducc: { label: 'ducc', kind: 'claude-code', oneApiQuota: probe },
       });
     } });
+    ctx.harness.nativeRoute = async provider => {
+      assert.equal(provider, 'baidu-oneapi');
+      return credentials ? { baseURL: credentials.baseURL + '/v1', apiKey: credentials.token } : null;
+    };
+    ctx.harness.baiduCredentials = async () => null;
     const models = harness => ctx.harness.models({ sessionId: 'bound', harness });
     const result = await models('ducx');
     assert.equal(result.models[0].billingMultiplier, 0.2, '截图中的 GLM 模型必须显示网关实际计费倍数');
     assert.equal(result.models[0].resolved, '原模型说明');
     assert.equal(result.models[1].billingMultiplier, 0.1, '使用还原后的模型名匹配，显示名称可以不同');
-    assert.equal(result.models[2].billingMultiplier, undefined);
-    assert.equal(result.models[3].billingMultiplier, undefined, 'DSH 模型不使用 OneAPI 倍数');
+    assert.equal(result.models[2].billingMultiplier, 1, 'ducc 带 [1m] 上下文后缀的模型名能匹配网关倍率');
+    assert.equal(result.models[3].billingMultiplier, undefined);
+    assert.equal(result.models[4].billingMultiplier, undefined, 'DSH 模型不使用 OneAPI 倍数');
     assert.equal(result.defaultModel.label, 'GLM-5.3-Flash', '计费信息不改变模型名称或选择 ID');
     await Promise.all([models('ducx'), models('ducc')]);
     assert.equal(calls, 1, '同网关账号的 ducc 和 ducx 共用模型倍数查询缓存');
@@ -116,10 +125,10 @@ test('ducc 与 ducx 模型列表按原始 ID 补充计费倍数，缓存按网�
 
     credentials = null;
     assert.ok((await models('ducx')).models.every(model => model.billingMultiplier === undefined));
-    assert.equal(calls, 1, '凭据读不到时不沿用其他账号的倍数');
+    assert.equal(calls, 1, '模型配置 Key 缺失时不沿用旧 Key 的倍数');
     credentials = { baseURL: `http://127.0.0.1:${server.address().port}`, username: 'alice', token: 'fixture-two' };
     assert.equal((await models('ducx')).models[0].billingMultiplier, 0.2);
-    assert.equal(calls, 2, '账号凭据改变后重新查询');
+    assert.equal(calls, 2, '模型配置 Key 改变后重新查询');
 
     failing = true; credentials = { ...credentials, token: 'fixture-failure' };
     const failed = await models('ducx');
@@ -142,6 +151,48 @@ test('ducc 与 ducx 模型列表按原始 ID 补充计费倍数，缓存按网�
   }
 });
 
+test('百度提供商在原生会话和外部目录复用运行账号，凭据消失后不显示旧余额', async t => {
+  const h = Object.create(HarnessService.prototype);
+  let credentials = { baseURL: 'https://example.test', username: 'alice', token: 'fixture-token' };
+  h.baiduCredentials = async () => credentials;
+  let modelKey = 'configured-model-key';
+  h.nativeRoute = async () => modelKey ? { baseURL: 'https://example.test/v1', apiKey: modelKey } : null;
+  h.agent = async () => ({ session: { requestHeader: () => ({ config: { provider: 'baidu-oneapi' } }) } });
+  h.bindings = { read: async () => undefined };
+  h.ctx = { get: key => key === 'sessionProjections' ? { stateOf: () => ({ pending: { provider: 'baidu-oneapi', model: 'GLM-5.3-Flash' } }) } : undefined };
+  h.modelMultipliers = new Map(); h.quotas = new Map(); h.settings = defaultSettings;
+  h.adapters = { codex: {} }; h.registryMetadata = {};
+  h.inspection = async () => ({ catalog: { models: ['baidu-oneapi', 'other'].map(p => ({
+    ref: { id: dshModelId(p, 'GLM-5.3-Flash') }, label: p })), thinkingOptions: [] } });
+  let remaining = 12;
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    if (String(url).endsWith('/available_models')) {
+      return init.headers.Authorization === 'Bearer configured-model-key'
+        ? new Response(JSON.stringify(available)) : new Response('{}', { status: 401 });
+    }
+    assert.equal(init.headers.Authorization, 'Bearer fixture-token');
+    return new Response(JSON.stringify({ success: true, data: { remaining_quota: remaining } }));
+  });
+  h.agent = async () => ({ session: { requestHeader: () => ({ config: { provider: 'zai-coding-cn' } }) } });
+  const balance = await h.quota({ sessionId: 'native', provider: 'baidu-oneapi' });
+  h.agent = async () => ({ session: { requestHeader: () => ({ config: { provider: 'baidu-oneapi' } }) } });
+  assert.equal(balance?.total, '12');
+  assert.equal(balance.selectedModel, 'GLM-5.3-Flash');
+  assert.equal(balance?.multipliers['GLM-5.3-Flash'], 0.2);
+  h.quotas.clear(); remaining = undefined;
+  assert.equal((await h.quota({ sessionId: 'native' })).kind, 'multipliers');
+  h.agent = async () => ({ session: { header: { cwd: '/tmp' } } });
+  h.bindings.readDefaults = async () => ({});
+  const catalog = await h.models({ sessionId: 'native', harness: 'codex' });
+  assert.deepEqual(catalog.models.map(m => m.billingMultiplier), [0.2, undefined]);
+  credentials = null;
+  h.bindings.read = async () => ({ harness: 'codex', model: { id: dshModelId('baidu-oneapi', 'GLM-5.3-Flash') } });
+  h.usesDshModels = () => true;
+  assert.equal((await h.quota({ sessionId: 'native' })).kind, 'multipliers', '没有 Ducc 登录时仍能用模型 Key 查询倍率');
+  modelKey = null;
+  assert.equal(await h.quota({ sessionId: 'native' }), null);
+});
+
 test('构建后的模型菜单显示计费倍数，桌面与窄屏不截断倍率，选择时仍使用原始模型 ID', async () => {
   const require = createRequire(resolve('node_modules/@deepseek-ai/dsh-client-ui-skill/package.json'));
   const runtime = await build({ stdin: { contents: `
@@ -151,6 +202,17 @@ import * as JSX from 'react/jsx-runtime';
 import { createRoot } from 'react-dom/client';
 const modules = { react: React, 'react-dom': ReactDOM, 'react/jsx-runtime': JSX };
 window.__ModuleLoader__ = { load({ factory }) { window.client = factory(name => modules[name] ?? {}); } };
+window.mountNativeLabels = () => {
+  createRoot(document.querySelector('#native-root')).render(React.createElement('div', { role: 'menu' },
+    ...[
+      { provider: { id: 'baidu-oneapi' }, model: { id: 'ERNIE-Light-DT-1.0', name: 'ERNIE-Light-DT-1.0' }, placement: 'option' },
+      { provider: { id: 'baidu-oneapi' }, model: { id: 'unknown', name: '未知模型' }, placement: 'option' },
+      { provider: { id: 'zai-coding-cn' }, model: { id: 'GLM-5.4', name: 'GLM-5.4' }, placement: 'option' },
+    ].map(props => React.createElement('div', { role: 'menuitem', key: props.model.id },
+      React.createElement(window.client.NativeModelLabel, { ...props, sessionId: 'bound',
+        readQuota: async () => ({ kind: 'balance', multipliers: { 'ERNIE-Light-DT-1.0': 0.1 } }),
+        resolveText: text => text, t: (key, params) => '计费 ' + params?.value })))));
+};
 window.mountModel = catalog => {
   let state = { harness: 'ducx', model: 'gpt-6.1-sol-满血版', thinking: null, configs: {}, recoveryRequired: false };
   createRoot(document.querySelector('#root')).render(React.createElement(window.client.HarnessModel, {
@@ -207,6 +269,14 @@ body{margin:24px;background:#202124;color:#eee;font:14px sans-serif}#root{positi
     await page.getByRole('menuitemradio', { name: /GLM-5.3-Flash.*计费 0.2×/ }).click();
     assert.equal(await page.evaluate(() => window.selectedModel), 'GLM-5.3-Flash');
     await expect(page.locator('.hp-chip-label')).toHaveText('GLM-5.3-Flash');
+    await page.setViewportSize({ width: 414, height: 640 });
+    await page.setContent('<style>body{background:#26272a;color:#eee;font:16px sans-serif} [role=menuitem]{padding:16px;width:300px}</style><div id="native-root"></div>');
+    await page.evaluate(() => window.mountNativeLabels());
+    await expect(page.getByRole('menuitem', { name: /ERNIE-Light-DT-1.0.*计费 0.1×/ })).toBeVisible();
+    await expect(page.getByRole('menuitem', { name: '未知模型', exact: true })).toBeVisible();
+    await expect(page.getByRole('menuitem', { name: 'GLM-5.4', exact: true })).toBeVisible();
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+    await page.screenshot({ path: resolve('.cache/native-model-billing-mobile.png') });
     assert.deepEqual(errors, []);
   } finally { await browser.close(); }
 });

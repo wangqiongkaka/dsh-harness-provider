@@ -18,7 +18,7 @@ async function clientBundle() {
   stdin: { contents: `${source}\nexport { QuotaChip, styles, zh };\nexport { createRoot } from 'react-dom/client';\nexport { createElement, useSyncExternalStore } from 'react';`, resolveDir: resolve('src'), loader: 'tsx' },
   bundle: true, write: false, platform: 'browser', format: 'iife', globalName: 'HarnessProvider', jsx: 'automatic', nodePaths, logLevel: 'warning', external: ['@deepseek-ai/dsh-client-ui-primitives'],
  });
- return bundle.outputFiles[0].text;
+ return 'window.require = () => ({});\n' + bundle.outputFiles[0].text;
 }
 
 test('外部模型切换立即刷新当前账户，旧结果不覆盖订阅用量与余额', async () => {
@@ -69,9 +69,11 @@ test('外部模型切换立即刷新当前账户，旧结果不覆盖订阅用�
   await button.click();
   await page.evaluate(() => { const a = window.__externalQuota; a.state.model = 'dsh~wallet'; for (const l of a.listeners) l(); });
   await page.waitForFunction(() => window.__externalQuota.pending.some(item => item.model === 'dsh~wallet'));
-  await page.evaluate(() => { for (const item of window.__externalQuota.pending.filter(item => item.model === 'dsh~wallet')) item.resolve({ kind: 'balance', source: '余额账户', currency: 'CNY', total: '12.30', granted: '0.20', toppedUp: '12.10' }); });
+  await page.evaluate(() => { for (const item of window.__externalQuota.pending.filter(item => item.model === 'dsh~wallet')) item.resolve({ kind: 'balance', source: 'baidu-oneapi', selectedModel: 'GLM-5.3-Flash', multipliers: { 'GLM-5.3-Flash': 0.2, 'other-model': 10 }, currency: 'CNY', total: '12.30', granted: '0.20', toppedUp: '12.10' }); });
   await page.waitForFunction(label => document.querySelector('[aria-label="' + label + '"]')?.textContent.includes('12.30'), aria);
   await button.click();
+  assert.match(await page.getByRole('dialog').textContent(), /GLM-5.3-Flash0.2×/);
+  assert.doesNotMatch(await page.getByRole('dialog').textContent(), /other-model/);
   const bounds = await page.locator('.hp-panel').boundingBox();
   await page.screenshot({ path: resolve('.cache/external-balance-mobile.png'), clip: { x: 12, y: bounds.y - 12, width: 366, height: 700 - bounds.y } });
   assert.ok(await page.evaluate(() => window.__externalQuota.reads) < 15, 'selection notifications must not loop');
@@ -119,10 +121,10 @@ test('switching the session model provider re-reads account quota immediately', 
   await page.evaluate(() => {
    const { createElement, createRoot, HarnessSelect } = window.HarnessProvider;
    const listeners = new Set();
-   const session = { provider: 'deepseek-official' };
+   const session = { provider: 'deepseek-official', model: 'first' };
    const state = { harness: 'dsh', locked: false, model: null, thinking: null, permission: null, configs: {}, recoveryRequired: false, editableTurns: [] };
    // One handle per session, as the plugin caches it: React keeps a single subscription across renders.
-   const handle = { get: () => session.provider, subscribe: onChange => { listeners.add(onChange); return () => listeners.delete(onChange); } };
+   const handle = { get: () => session.provider, model: () => session.model, subscribe: onChange => { listeners.add(onChange); return () => listeners.delete(onChange); } };
    const seat = {
     sessionId: 's1', useSessions: selector => selector({ byId: {} }), read: async () => state,
     select: async () => state, changed: () => {}, t: key => key,
@@ -136,7 +138,10 @@ test('switching the session model provider re-reads account quota immediately', 
   await page.waitForFunction(() => window.__seat.seat.calls.length >= 1, undefined, { timeout: 10_000 });
   // The seat loads its Harness state after mount, which legitimately polls once more; the switch is what follows.
   await page.getByRole('button', { name: 'quotaAria', exact: true }).waitFor();
-  const settled = await page.evaluate(() => window.__seat.seat.calls.length);
+  let settled = await page.evaluate(() => window.__seat.seat.calls.length);
+  await page.evaluate(() => { window.__seat.session.model = 'second'; for (const listener of window.__seat.listeners) listener(); });
+  await page.waitForFunction(count => window.__seat.seat.calls.length > count, settled, { timeout: 1000 });
+  settled = await page.evaluate(() => window.__seat.seat.calls.length);
   await page.evaluate(() => { window.__seat.session.provider = 'zai-coding-cn'; for (const listener of window.__seat.listeners) listener(); });
   await page.waitForFunction(count => window.__seat.seat.calls.length > count, settled, { timeout: 5_000 });
   await page.waitForFunction(() => !document.querySelector('[aria-label="quotaAria"]'), undefined, { timeout: 1000 });
@@ -288,7 +293,7 @@ test('command/executed for /clear notifies HarnessContext to clear the context r
  const require = createRequire(resolve('node_modules/@deepseek-ai/dsh-client-ui-skill/package.json'));
  let client;
  runInNewContext(await readFile('dist/client.js', 'utf8'), {
-  window: { __ModuleLoader__: { load: ({ factory }) => { client = factory(require); } } },
+  window: { __ModuleLoader__: { load: ({ factory }) => { client = factory(name => name === '@deepseek-ai/dsh-client-ui-primitives' ? {} : require(name)); } } },
   document: { createElement: () => ({ setAttribute() {}, remove() {} }), head: { append() {} }, body: {}, querySelectorAll: () => [] },
   MutationObserver: class { observe() {} disconnect() {} }, requestAnimationFrame: () => 1, cancelAnimationFrame() {}, setInterval: () => 1, clearInterval() {},
  });

@@ -13,6 +13,7 @@ export const harnessMetaSchema = z.object({
   color: z.string().regex(HEX_COLOR_PATTERN).optional(),
   custom: z.object({ label: z.string().min(1), color: z.string().regex(HEX_COLOR_PATTERN).optional(), dshModels: z.boolean(), oneApiQuota: z.boolean() }).strict().optional(),
 }).strict();
+export const quotaRequest = z.object({ sessionId: z.string().min(1), provider: z.string().min(1).optional() }).strict();
 export const address = z.object({ sessionId: z.string().min(1) }).strict();
 export const stateSchema = z.object({
   harness: selection, availableHarnesses: z.array(selection).optional(), harnessCatalog: z.array(harnessMetaSchema).optional(), locked: z.boolean(), model: z.string().nullable(), thinking: z.string().nullable(), permission: z.string().nullable(),
@@ -69,7 +70,8 @@ export const quotaWindowSchema = z.object({
 /** Account quota of whatever serves the session's model: rolling windows, a prepaid balance, or nothing known. */
 export const quotaSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('windows'), source: z.string(), plan: z.string().nullable(), windows: z.array(quotaWindowSchema) }),
-  z.object({ kind: z.literal('balance'), source: z.string(), currency: z.string(), total: z.string(), granted: z.string(), toppedUp: z.string() }),
+  z.object({ kind: z.literal('balance'), source: z.string(), currency: z.string(), total: z.string(), granted: z.string(), toppedUp: z.string(), multipliers: z.record(z.string(), z.number()).optional(), selectedModel: z.string().optional() }),
+  z.object({ kind: z.literal('multipliers'), source: z.string(), multipliers: z.record(z.string(), z.number()), selectedModel: z.string().optional() }),
 ]).nullable();
 /** Sidebar marks: the Harness of each listed session and whether it was delegated, read from bindings only (no agent load, no remembered-Harness binding). */
 export const harnessesRequest = z.object({ sessionIds: z.array(z.string().min(1)).max(1000) }).strict();
@@ -146,7 +148,7 @@ export const descriptors: InvocationDescriptor[] = [
   ['state', address, stateSchema], ['select', selectRequest, stateSchema], ['availableHarnesses', z.object({}).strict(), z.array(selection)], ['harnessCatalog', z.object({}).strict(), z.array(harnessMetaSchema)],
   ['models', modelsRequest, modelsSchema], ['selectModel', modelRequest, stateSchema],
   ['selectThinking', thinkingRequest, stateSchema], ['selectPermission', permissionRequest, stateSchema], ['selectConfig', configRequest, stateSchema], ['linkProjects', linkRequest, stateSchema], ['directories', directoriesRequest, directoriesSchema],
-  ['usage', address, usageSchema], ['harnesses', harnessesRequest, harnessesSchema], ['completions', harnessesRequest, completionsSchema], ['quota', address, quotaSchema],
+  ['usage', address, usageSchema], ['harnesses', harnessesRequest, harnessesSchema], ['completions', harnessesRequest, completionsSchema], ['quota', quotaRequest, quotaSchema],
   ['delegateFromUser', delegateFromUserRequest, delegationAcceptedSchema],
   ['startDiscussionFromUser', startDiscussionFromUserRequest, discussionAcceptedSchema], ['workspaces', address, workspacesSchema],
   ['subagents', address, subagentsSchema], ['plugins', address, pluginsSchema], ['viewing', address, z.null()],

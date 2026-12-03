@@ -42,8 +42,8 @@ import { ClaudeDshModels, isDshModel, dshModelRoute } from './claude-dsh-models.
 import { DshRunner, linkedDirectories, linkedWorkspaces, unwrap } from './dsh-runner.js';
 import { QueuedTurns } from './queued-turns.js';
 import { fetchNativeQuota, nativeQuotaRoute, parseAccountBalance, type NativeRoute, type Quota, type QuotaWindow } from './native-quota.js';
-import { findDuccCredentials, findDucxCredentials, fetchOneApiModelMultipliers, type OneApiCredentials } from './oneapi-quota.js';
-import { address, contribution, selectRequest, modelPick, modelRequest, modelsRequest, thinkingRequest, permissionRequest, configRequest, linkRequest, directoriesRequest, secretAnswerRequest, recoveryRequest, harnessesRequest, editRequest, delegateFromUserRequest, startDiscussionFromUserRequest, SETTINGS_ENTRY, updateSettingsRequest } from './remote.js';
+import { findDuccLoginCredentials, findDuccCredentials, findDucxCredentials, fetchOneApiQuota, fetchOneApiModelMultipliers, type OneApiCredentials } from './oneapi-quota.js';
+import { address, contribution, quotaRequest, selectRequest, modelPick, modelRequest, modelsRequest, thinkingRequest, permissionRequest, configRequest, linkRequest, directoriesRequest, secretAnswerRequest, recoveryRequest, harnessesRequest, editRequest, delegateFromUserRequest, startDiscussionFromUserRequest, SETTINGS_ENTRY, updateSettingsRequest } from './remote.js';
 import { DelegationBridge, delegationRequest, delegationReadRequest, discussionRequest, renameRequest, directoryRequest } from './delegation.js';
 import { completionProjection } from './completion-projection.js';
 import { workingDirectory } from './working-directory.js';
@@ -90,7 +90,7 @@ export async function apply(ctx: Context, config: ReturnType<typeof Config> = Co
     for (const entry of normalizeCustomHarnesses(config.customHarnesses)) {
       // The page can switch DSH models and the OneAPI quota live; both are read when used (quota, billing multipliers), so no adapter is rebuilt.
       const override = () => settings().customHarnessOverrides?.[entry.id];
-      const credentials = entry.kind === 'codex' ? findDucxCredentials : findDuccCredentials;
+      const credentials = entry.kind === 'codex' ? findDucxCredentials : async () => await findDuccCredentials() ?? findDuccLoginCredentials();
       const oneApiQuota = () => (override()?.oneApiQuota ?? entry.oneApiQuota) ? { credentials } : undefined;
       const options = { harnessId: entry.id, command: entry.command, configDir: entry.configDir, args: entry.args, env: entry.env, isolated: true, environment, settings,
         dshModels, dshModelsEnabled: () => override()?.dshModels ?? entry.dshModels, get oneApiQuota() { return oneApiQuota(); } };
@@ -1267,7 +1267,7 @@ export class HarnessService extends TypertRemoteService {
     }
     if (group.length) groups.push(group);
     for (const nodes of groups) session.append('system/message', {
-      turn: 0, step: 0, message: createSystemMessage(''),
+      turn: 1, step: 1, message: createSystemMessage(''),
     }, { surfaceOp: { op: 'replace', startSeq: nodes[0]!, endSeq: nodes[nodes.length - 1]! }, sourceEventSeqs: nodes });
     if (groups.length) await this.ctx.sessions.flush(session);
   }
@@ -1303,7 +1303,7 @@ export class HarnessService extends TypertRemoteService {
       if (await this.bindings.managedOwner(request.sessionId)) throw new Error('受控会话的 Harness 由工单管理方决定');
       const delegated = await this.bindings.readDelegated(request.sessionId);
       if (delegated) throw new Error(delegated.delegation.discussion ? '讨论会话不能切换 Harness' : '委派会话不能切换 Harness');
-      if (agent.status === 'running' || agent.inbox.nextTurn.length || agent.inbox.nextStep.length) throw new Error('请先等待当前请求结束');
+      if (this.hasPendingRequest(agent)) throw new Error('请先等待当前请求结束');
       if (current?.pending) throw new Error('请先等待当前请求结束并处理未确认结果');
       if (current?.fileRewind) throw new Error('请先完成文件与对话恢复，再切换 Harness');
       const live = this.runner.live.get(request.sessionId);
@@ -1440,14 +1440,20 @@ export class HarnessService extends TypertRemoteService {
     });
   }
 
+  private hasPendingRequest(agent: Awaited<ReturnType<HarnessService['agent']>>): boolean {
+    // Permission changes inject a next-step notice without waking the agent.
+    return agent.status === 'running' || agent.inbox.nextTurn.length > 0
+      || agent.inbox.nextStep.some(message => message.source?.kind !== 'user-approval');
+  }
+
   private fresh(agent: Awaited<ReturnType<HarnessService['agent']>>): boolean {
-    return agent.status !== 'running' && agent.inbox.nextTurn.length === 0 && agent.inbox.nextStep.length === 0
+    return !this.hasPendingRequest(agent)
       && !agent.session.snapshotEvents().some(event => event.type === 'turn/start' || event.type === 'user/message');
   }
   /** No prompt of its own yet: a new session, or a branch that has only its inherited history; its Harness can still change. */
   private unstarted(agent: Awaited<ReturnType<HarnessService['agent']>>): boolean {
     const inherited = agent.session.inheritedEventCount ?? 0;
-    return agent.status !== 'running' && agent.inbox.nextTurn.length === 0 && agent.inbox.nextStep.length === 0
+    return !this.hasPendingRequest(agent)
       && !agent.session.snapshotEvents().some(event => event.seq >= inherited && isConversationEvent(event));
   }
 
@@ -1503,11 +1509,28 @@ export class HarnessService extends TypertRemoteService {
     const lastThinking = remembered?.thinking && catalog.thinkingOptions.some(option => option.id === remembered.thinking) && allowed.includes(remembered.thinking) ? remembered.thinking : undefined;
     const defaultThinking = current?.defaultThinkingOptionId ?? catalog.defaultThinkingOptionId;
     const kind = this.kindOf(binding.harness);
-    const multipliers = await this.billingMultipliers(binding.harness);
+    const baiduModels = new Map<string, string>();
+    for (const model of catalog.models) {
+      if (!isDshModel(model.ref)) continue;
+      try {
+        const [provider, id] = dshModelRoute(model.ref.id);
+        if (provider === 'baidu-oneapi') baiduModels.set(model.ref.id, id);
+      } catch { /* Ignore malformed external refs in adapter catalogs. */ }
+    }
+    const oneApiQuota = this.metaOf(binding.harness)?.oneApiQuota;
+    const [multipliers, baiduRates] = await Promise.all([
+      this.billingMultipliers(() => oneApiQuota && (binding.harness === 'ducc' || binding.harness === 'ducx')
+        ? this.baiduModelCredentials() : oneApiQuota?.credentials()),
+      baiduModels.size ? this.billingMultipliers(() => this.baiduModelCredentials()) : new Map<string, number>(),
+    ]);
     return {
       models: catalog.models.map(model => {
-        // The gateway names models as ducx does; a ref the adapter encoded (b64.…, e.g. a Chinese name) is read back first.
-        const multiplier = isDshModel(model.ref) ? undefined : multipliers.get(modelValue(model.ref));
+        // The gateway names models as ducx does; a ref the adapter encoded (b64.…, e.g. a Chinese name) is read back first,
+        // and Claude Code's context-window suffix (`[1m]`) is stripped when the gateway only lists the bare model name.
+        const name = modelValue(model.ref);
+        const multiplier = isDshModel(model.ref)
+          ? baiduRates.get(baiduModels.get(model.ref.id) ?? '')
+          : multipliers.get(name) ?? multipliers.get(name.replace(/\[\d+[km]\]$/i, ''));
         return { id: model.ref.id, label: model.label, resolved: model.resolvedModelLabel ?? null, thinkingOptionIds: model.supportedThinkingOptionIds ?? null,
           ...(multiplier !== undefined ? { billingMultiplier: multiplier } : {}) };
       }),
@@ -1524,10 +1547,19 @@ export class HarnessService extends TypertRemoteService {
     };
   }
 
+  private async baiduCredentials() {
+    return await findDuccCredentials() ?? await findDucxCredentials() ?? findDuccLoginCredentials();
+  }
+
+  private async baiduModelCredentials(): Promise<OneApiCredentials | null> {
+    const route = await this.nativeRoute('baidu-oneapi');
+    return route?.baseURL ? { baseURL: new URL(route.baseURL).origin, username: '', token: route.apiKey } : this.baiduCredentials();
+  }
+
   /** Price metadata is optional: a missing login or failed price request must not hide the Harness's models. */
-  private async billingMultipliers(harness: string): Promise<Map<string, number>> {
+  private async billingMultipliers(read: () => Promise<OneApiCredentials | null> | undefined): Promise<Map<string, number>> {
     try {
-      const credentials = await this.metaOf(harness)?.oneApiQuota?.credentials();
+      const credentials = await read();
       if (!credentials) return new Map();
       const key = createHash('sha256').update(JSON.stringify([credentials.baseURL, credentials.username, credentials.token])).digest('hex');
       const cached = this.modelMultipliers.get(key);
@@ -1915,12 +1947,13 @@ export class HarnessService extends TypertRemoteService {
   }
 
   async quota(raw: unknown): Promise<Quota> {
-    const { sessionId } = address.parse(raw);
+    const { sessionId, provider: requestedProvider } = quotaRequest.parse(raw);
     const agent = await this.agent(sessionId);
     const binding = await this.bindings.read(sessionId);
-    let provider: string | undefined;
+    let provider = requestedProvider;
+    let selectedModel: string | undefined;
     if (binding) {
-      if (this.usesDshModels(binding.harness) && isDshModel(binding.model)) provider = dshModelRoute(binding.model!.id)[0];
+      if (this.usesDshModels(binding.harness) && isDshModel(binding.model)) [provider, selectedModel] = dshModelRoute(binding.model!.id);
       // An external Harness probe spawns a throwaway CLI process, so reads answer the cached snapshot and only a
       // missing or reset snapshot, or a finished turn of a Harness that pushes nothing (in the background), starts a probe.
       else return this.harnessQuota(binding.harness)?.read() ?? null;
@@ -1931,7 +1964,23 @@ export class HarnessService extends TypertRemoteService {
       return parseAccountBalance(await account.getBalance({ version: hostPackage.version, locale: Intl.DateTimeFormat().resolvedOptions().locale,
         timezoneOffsetSeconds: -new Date().getTimezoneOffset() * 60 }), provider);
     }
-    const route = await this.nativeRoute(agent, provider);
+    const selection = this.ctx.get('sessionProjections')?.stateOf(agent.session, 'modelSelection');
+    provider ??= selection?.pending?.provider ?? selection?.lastUsed?.provider ?? agent.session.requestHeader()?.config.provider
+      ?? this.ctx.get('agentDefaultModel')?.currentSelection().provider;
+    if (provider === 'baidu-oneapi') {
+      selectedModel ??= selection?.pending?.model ?? selection?.lastUsed?.model ?? agent.session.requestHeader()?.config.model
+        ?? this.ctx.get('agentDefaultModel')?.currentSelection().model;
+      const credentials = await this.baiduCredentials();
+      const key = createHash('sha256').update(JSON.stringify(credentials)).digest('hex');
+      const [balance, rates] = await Promise.all([
+        credentials ? this.cachedQuota(`baidu-oneapi\0${key}`, () => fetchOneApiQuota(credentials, 'baidu-oneapi')).catch(() => null) : null,
+        this.billingMultipliers(() => this.baiduModelCredentials()),
+      ]);
+      if (!rates.size) return balance;
+      const multipliers = Object.fromEntries(rates);
+      return balance?.kind === 'balance' ? { ...balance, multipliers, selectedModel } : { kind: 'multipliers', source: provider, multipliers, selectedModel };
+    }
+    const route = await this.nativeRoute(provider);
     if (!route) return null;
     const account = createHash('sha256').update(route.apiKey).digest('hex');
     return this.cachedQuota(`native\0${route.source}\0${route.baseURL}\0${account}`, () => fetchNativeQuota(route));
@@ -1962,11 +2011,8 @@ export class HarnessService extends TypertRemoteService {
   }
 
   /** Endpoint and key of the native provider the session currently routes to; null when the host exposes neither. */
-  private async nativeRoute(agent: Awaited<ReturnType<HarnessService['agent']>>, selectedProvider?: string): Promise<NativeRoute | null> {
+  private async nativeRoute(provider?: string): Promise<NativeRoute | null> {
     const ctx = this.ctx;
-    const selection = ctx.get('sessionProjections')?.stateOf(agent.session, 'modelSelection');
-    const provider = selectedProvider ?? selection?.pending?.provider ?? selection?.lastUsed?.provider ?? agent.session.requestHeader()?.config.provider
-      ?? ctx.get('agentDefaultModel')?.currentSelection().provider;
     const settings = ctx.get('settings');
     if (!provider || !settings) return null;
     const registration = ctx.get('llm')?.listConfigurableProviders().find(entry => entry.provider === provider);

@@ -3,11 +3,12 @@
  * in yuan; ducc's own status line shows the same numbers.
  *
  * ducc hands `BAIDU_CC_USERNAME`, `DUCC_AUTH_TOKEN` and `ANTHROPIC_BASE_URL` to the Claude Code engine it starts, so
- * the credentials of this endpoint exist only in the environment of a running ducc session. Nothing else is consulted.
+ * running sessions provide these credentials; native DSH models can also reuse Ducc’s persisted Comate login.
  */
 import { execFile } from 'node:child_process';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { homedir } from 'node:os';
 import { promisify } from 'node:util';
 import { z } from 'zod';
 import type { Quota } from './native-quota.js';
@@ -76,6 +77,25 @@ export async function findDuccCredentials(readEnvironment: ProcessEnvironmentRea
     if (baseURL && username && token) return { baseURL: baseURL.replace(/\/+$/, ''), username, token };
   }
   return null;
+}
+
+/**
+ * Ducc 2.1.322.3 reads ~/.comate/login-user/<username> as its JWT and uses its installed gateway settings.
+ * Multiple saved users have no unambiguous active account, so leave account selection to a running engine.
+ */
+export function findDuccLoginCredentials(home = homedir()): OneApiCredentials | null {
+  try {
+    const directory = join(home, '.comate/login-user');
+    const users = readdirSync(directory, { withFileTypes: true }).filter(entry => entry.isFile());
+    if (users.length !== 1) return null;
+    const username = users[0]!.name;
+    const token = readFileSync(join(directory, username), 'utf8').trim();
+    const settings = z.object({ env: z.object({ ANTHROPIC_BASE_URL: z.url() }) })
+      .parse(JSON.parse(readFileSync(join(home, '.baidu-cc/baidu-cc/settings.json'), 'utf8')));
+    const baseURL = settings.env.ANTHROPIC_BASE_URL.replace(/\/+$/, '');
+    if (!token || /\s/.test(token) || !['http:', 'https:'].includes(new URL(baseURL).protocol)) return null;
+    return { baseURL, username, token };
+  } catch { return null; }
 }
 
 /**
