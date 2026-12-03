@@ -1,0 +1,210 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { createServer } from 'node:http';
+import { mkdtemp, mkdir, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { createRequire } from 'node:module';
+import { build } from 'esbuild';
+import { chromium, expect } from '@playwright/test';
+import { Context, Service } from '@deepseek-ai/cordis';
+import Typert from '@deepseek-ai/dsh-typert-registry';
+import { HarnessService, inject } from '../dist/dsh.js';
+import { defaultSettings } from '../dist/settings.js';
+
+const available = {
+  success: true,
+  data: [
+    { model: 'GLM-5.3-Flash', capability: { ratio: '0.2x' }, price_type: '高性价比模型' },
+    { model: 'GLM-5.3', capability: { ratio: '1.0x' } },
+    { model: 'gpt-6.1-sol-满血版', capability: { ratio: '0.1x' }, price_type: '高级模型' },
+    { model: 'dsh~fixture', capability: { ratio: '5x' } },
+  ],
+};
+
+test('OneAPI 计费倍数取 capability.ratio，POST 查询，不从计费分类推算或把缺失值当作一倍', async () => {
+  const { fetchOneApiModelMultipliers, parseOneApiModelMultipliers } = await import('../dist/oneapi-quota.js');
+  const calls = [];
+  const credentials = { baseURL: 'http://oneapi.example:8602', username: 'alice', token: 'fixture-token' };
+  const rates = await fetchOneApiModelMultipliers(credentials, async (url, options) => {
+    calls.push([url, options.method, options.headers.Authorization, options.body, options.redirect]);
+    return { ok: true, json: async () => available };
+  });
+  assert.equal(rates.get('GLM-5.3-Flash'), 0.2);
+  assert.equal(rates.get('GLM-5.3'), 1);
+  assert.equal(rates.get('gpt-6.1-sol-满血版'), 0.1);
+  assert.deepEqual(calls, [['http://oneapi.example:8602/openapi/v2/available_models', 'POST', 'Bearer fixture-token', '{}', 'error']]);
+  assert.equal((await fetchOneApiModelMultipliers(null, () => assert.fail('没有凭据时不发请求'))).size, 0);
+
+  const parsed = parseOneApiModelMultipliers({ success: true, data: [
+    { model: 'free', capability: { ratio: '0x' } },
+    { model: 'expensive', capability: { ratio: '10.2x' } },
+    { model: 'missing', price_type: '高级模型' },
+    { model: 'negative', capability: { ratio: '-1x' } },
+    { model: 'text', capability: { ratio: '昂贵模型' } },
+    { model: 'without-unit', capability: { ratio: '2' } },
+    { model: 'overflow', capability: { ratio: `${'9'.repeat(400)}x` } },
+    null,
+  ] });
+  assert.deepEqual([...parsed], [['free', 0], ['expensive', 10.2]]);
+  assert.equal(parseOneApiModelMultipliers({ ...available, success: false }).size, 0);
+  assert.equal(parseOneApiModelMultipliers({ success: true, data: null }).size, 0);
+  await assert.rejects(fetchOneApiModelMultipliers(credentials, async () => ({ ok: false, status: 503 })), /HTTP 503/);
+  await assert.rejects(fetchOneApiModelMultipliers(credentials, async () => ({ ok: true, json: async () => ({ ...available, success: false }) })), /无有效模型目录/);
+});
+
+test('ducc 与 ducx 模型列表按原始 ID 补充计费倍数，缓存按网关账号隔离，查询失败不阻断模型选择', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-model-billing-'));
+  const ctx = new Context();
+  let calls = 0, failing = false, credentials, settings = defaultSettings();
+  const server = createServer(async (request, response) => {
+    calls++;
+    assert.equal(request.method, 'POST');
+    assert.equal(request.url, '/openapi/v2/available_models');
+    assert.match(request.headers.authorization, /^Bearer fixture-/);
+    let body = '';
+    for await (const chunk of request) body += chunk;
+    assert.equal(body, '{}');
+    response.writeHead(failing ? 503 : 200, { 'content-type': 'application/json' });
+    response.end(JSON.stringify(available));
+  });
+  await new Promise(done => server.listen(0, '127.0.0.1', done));
+  credentials = { baseURL: `http://127.0.0.1:${server.address().port}`, username: 'alice', token: 'fixture-one' };
+  const agent = { id: 'bound', status: 'idle', inbox: { nextTurn: [], nextStep: [] },
+    session: { header: { cwd: root }, snapshotEvents: () => [] } };
+  class Commands extends Service {
+    constructor(scope) { super(scope, 'sessionController'); }
+    async resolveAgent() { return { agent }; }
+    async prompt() {} async fork() {} async selectModel() {} updateQueue() {}
+  }
+  const nativeModels = [
+    { ref: { id: 'GLM-5.3-Flash' }, label: 'GLM-5.3-Flash', resolvedModelLabel: '原模型说明' },
+    { ref: { id: 'gpt-6.1-sol-满血版' }, label: '6.1 Sol 满血版' },
+    { ref: { id: 'unknown' }, label: '未知倍数模型' },
+    { ref: { id: 'dsh~fixture' }, label: '外部模型 (DSH)' },
+  ];
+  const adapter = { isInstalled: () => true, async inspect() {
+    return { status: 'ready', capabilities: {}, catalog: { models: nativeModels, thinkingOptions: [],
+      defaultModel: { id: 'GLM-5.3-Flash' } } };
+  }, async close() {} };
+  const probe = { credentials: async () => credentials };
+  try {
+    await ctx.plugin(Typert); await ctx.plugin(Commands);
+    ctx.provide('agents', { get: () => agent }); ctx.provide('sessions', {});
+    ctx.provide('userQuestions', {}); ctx.provide('sessionProjections', { stateOf: () => undefined });
+    ctx.provide('attachments', {}); ctx.provide('fileUploads', {});
+    await ctx.plugin({ inject, apply(scope) {
+      new HarnessService(scope, root, { ducx: adapter, ducc: adapter, codex: adapter }, () => settings, {
+        ducx: { label: 'ducx', kind: 'codex', oneApiQuota: probe },
+        ducc: { label: 'ducc', kind: 'claude-code', oneApiQuota: probe },
+      });
+    } });
+    const models = harness => ctx.harness.models({ sessionId: 'bound', harness });
+    const result = await models('ducx');
+    assert.equal(result.models[0].billingMultiplier, 0.2, '截图中的 GLM 模型必须显示网关实际计费倍数');
+    assert.equal(result.models[0].resolved, '原模型说明');
+    assert.equal(result.models[1].billingMultiplier, 0.1, '使用原始模型 ID 匹配，显示名称可以不同');
+    assert.equal(result.models[2].billingMultiplier, undefined);
+    assert.equal(result.models[3].billingMultiplier, undefined, 'DSH 模型不使用 OneAPI 倍数');
+    assert.equal(result.defaultModel.label, 'GLM-5.3-Flash', '计费信息不改变模型名称或选择 ID');
+    await Promise.all([models('ducx'), models('ducc')]);
+    assert.equal(calls, 1, '同网关账号的 ducc 和 ducx 共用模型倍数查询缓存');
+    assert.ok((await models('codex')).models.every(model => model.billingMultiplier === undefined));
+    assert.equal(calls, 1, '未启用 OneAPI 的 Harness 不查倍率');
+
+    credentials = null;
+    assert.ok((await models('ducx')).models.every(model => model.billingMultiplier === undefined));
+    assert.equal(calls, 1, '凭据读不到时不沿用其他账号的倍数');
+    credentials = { baseURL: `http://127.0.0.1:${server.address().port}`, username: 'alice', token: 'fixture-two' };
+    assert.equal((await models('ducx')).models[0].billingMultiplier, 0.2);
+    assert.equal(calls, 2, '账号凭据改变后重新查询');
+
+    failing = true; credentials = { ...credentials, token: 'fixture-failure' };
+    const failed = await models('ducx');
+    assert.equal(failed.error, null);
+    assert.equal(failed.models.length, nativeModels.length);
+    assert.ok(failed.models.every(model => model.billingMultiplier === undefined));
+    failing = false;
+    assert.equal((await models('ducx')).models[0].billingMultiplier, 0.2);
+    assert.equal(calls, 4, '失败请求不缓存，下一次打开模型菜单可以恢复');
+    settings = { ...settings, catalogCacheSeconds: 0 };
+    credentials = { ...credentials, token: 'fixture-no-cache' };
+    await models('ducx'); await models('ducx');
+    assert.equal(calls, 6, '模型目录缓存有效期为零时，每次读取重新查询倍数');
+    assert.equal(nativeModels[0].label, 'GLM-5.3-Flash');
+  } finally {
+    await ctx.fiber.dispose();
+    server.closeAllConnections();
+    await new Promise(done => server.close(done));
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('构建后的模型菜单显示计费倍数，桌面与窄屏不截断倍率，选择时仍使用原始模型 ID', async () => {
+  const require = createRequire(resolve('node_modules/@deepseek-ai/dsh-client-ui-skill/package.json'));
+  const runtime = await build({ stdin: { contents: `
+import * as React from 'react';
+import * as ReactDOM from 'react-dom';
+import * as JSX from 'react/jsx-runtime';
+import { createRoot } from 'react-dom/client';
+const modules = { react: React, 'react-dom': ReactDOM, 'react/jsx-runtime': JSX };
+window.__ModuleLoader__ = { load({ factory }) { window.client = factory(name => modules[name] ?? {}); } };
+window.mountModel = catalog => {
+  let state = { harness: 'ducx', model: 'gpt-6.1-sol-满血版', thinking: null, configs: {}, recoveryRequired: false };
+  createRoot(document.querySelector('#root')).render(React.createElement(window.client.HarnessModel, {
+    sessionId: 'bound', locked: false, useSessions: pick => pick({ byId: { bound: { running: false } } }),
+    read: async () => state, models: async () => catalog, subscribe: () => () => {},
+    selectModel: async (_, model) => { window.selectedModel = model; return state = { ...state, model }; },
+    selectThinking: async () => state, selectConfig: async () => state,
+    t: (key, params) => ({ model: '选择 Harness 模型', menuModel: '模型', billingMultiplier: '计费 ' + params?.value }[key] ?? key),
+  }));
+};`, resolveDir: resolve('.'), loader: 'js' }, bundle: true, write: false, platform: 'browser', format: 'iife',
+    alias: { react: require.resolve('react'), 'react/jsx-runtime': require.resolve('react/jsx-runtime'),
+      'react-dom': require.resolve('react-dom'), 'react-dom/client': require.resolve('react-dom/client') } });
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage({ viewport: { width: 900, height: 640 }, reducedMotion: 'reduce' });
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    await page.setContent(`<style>
+:root{--dsw-alias-label-primary:#eee;--dsw-alias-label-secondary:#ccc;--dsw-alias-label-tertiary:#aaa;--dsw-alias-border-l2:#444;--dsw-specific-menu:#303135;--dsw-alias-interactive-bg-hover:#444;--dsw-alias-border-l1:#444}
+body{margin:24px;background:#202124;color:#eee;font:14px sans-serif}#root{position:fixed;right:24px;bottom:32px}
+</style><div id="root"></div>`);
+    await page.addScriptTag({ content: runtime.outputFiles[0].text });
+    await page.addScriptTag({ content: await readFile('dist/client.js', 'utf8') });
+    await page.evaluate(async () => {
+      await window.client.apply({ effect: execute => execute(), inject() {},
+        remote: { $mount: async () => () => {} }, locale: { register: () => () => {} } });
+      window.mountModel({
+        models: [
+          { id: 'GLM-5.3-Flash', label: 'GLM-5.3-Flash', resolved: 'GLM-5 系列原生多模态模型，支持复杂编码任务。', billingMultiplier: 0.2 },
+          { id: 'GLM-5.3', label: 'GLM-5.3', resolved: '适用于复杂编码任务', billingMultiplier: 1 },
+          { id: 'gpt-6.1-sol-满血版', label: '6.1 Sol 满血版', resolved: '高性能模型，专注复杂编程与 Agent 工作流。', billingMultiplier: 0.1 },
+          { id: 'long-model', label: '非常长的模型名称用来确认窄屏中不会挤掉计费倍数', resolved: null, billingMultiplier: 10.2 },
+          { id: 'unknown', label: '未知倍数模型', resolved: '接口未提供计费倍数' },
+        ],
+        defaultModel: { id: 'gpt-6.1-sol-满血版', label: '6.1 Sol 满血版' },
+        thinkingOptions: [], configOptions: [], error: null,
+      });
+    });
+    await mkdir('.cache', { recursive: true });
+    for (const width of [900, 414]) {
+      await page.setViewportSize({ width, height: 640 });
+      await page.locator('.hp-chip').click();
+      await page.locator('.hp-menu .hp-cell').first().click();
+      await expect(page.getByRole('menuitemradio', { name: /GLM-5.3-Flash.*计费 0.2×/ })).toBeVisible();
+      await expect(page.getByRole('menuitemradio', { name: /6.1 Sol 满血版.*计费 0.1×/ })).toBeVisible();
+      await expect(page.getByRole('menuitemradio', { name: /未知倍数模型/ }).locator('.hp-option-billing')).toHaveCount(0);
+      assert.equal(await page.locator('.hp-option-billing').evaluateAll(nodes => nodes.every(node => node.scrollWidth <= node.clientWidth)), true);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+      await page.screenshot({ path: resolve(`.cache/oneapi-model-billing-${width === 414 ? 'mobile' : 'desktop'}.png`) });
+      await page.keyboard.press('Escape');
+    }
+    await page.locator('.hp-chip').click();
+    await page.locator('.hp-menu .hp-cell').first().click();
+    await page.getByRole('menuitemradio', { name: /GLM-5.3-Flash.*计费 0.2×/ }).click();
+    assert.equal(await page.evaluate(() => window.selectedModel), 'GLM-5.3-Flash');
+    await expect(page.locator('.hp-chip-label')).toHaveText('GLM-5.3-Flash');
+    assert.deepEqual(errors, []);
+  } finally { await browser.close(); }
+});

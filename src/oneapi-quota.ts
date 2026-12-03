@@ -130,3 +130,39 @@ export function parseOneApiQuota(raw: unknown, source: string): Quota {
   // The gateway reports one figure; it does not split it into topped-up and granted, so the whole balance reads as topped up.
   return { kind: 'balance', source, currency: 'CNY', total: String(remaining), granted: '0', toppedUp: String(remaining) };
 }
+
+// POST /openapi/v2/available_models，Bearer 认证，JSON 请求体 {}。
+// 网关在每个模型的 capability.ratio 中返回 "0.2x"、"1.0x" 等计费倍数；price_type 只是分类。
+const availableModels = z.object({ success: z.boolean(), data: z.array(z.unknown()) });
+const pricedModel = z.object({ model: z.string().min(1), capability: z.object({ ratio: z.string() }) });
+
+/** Only the gateway's explicit numeric multiplier counts; an unknown or malformed row has no multiplier. */
+export function parseOneApiModelMultipliers(raw: unknown): Map<string, number> {
+  const rates = new Map<string, number>();
+  const body = availableModels.safeParse(raw);
+  if (!body.success || !body.data.success) return rates;
+  for (const rawModel of body.data.data) {
+    const model = pricedModel.safeParse(rawModel);
+    if (!model.success) continue;
+    const match = model.data.capability.ratio.trim().match(/^(\d+(?:\.\d+)?)x$/i);
+    if (!match) continue;
+    const rate = Number(match[1]);
+    if (Number.isFinite(rate)) rates.set(model.data.model, rate);
+  }
+  return rates;
+}
+
+/** The same gateway account supplies model prices for both ducc and ducx. */
+export async function fetchOneApiModelMultipliers(credentials: OneApiCredentials | null, fetchImpl: typeof fetch = fetch): Promise<Map<string, number>> {
+  if (!credentials) return new Map();
+  const response = await fetchImpl(`${credentials.baseURL}/openapi/v2/available_models`, {
+    method: 'POST',
+    headers: { Accept: 'application/json', 'Content-Type': 'application/json', Authorization: `Bearer ${credentials.token}` },
+    body: '{}', redirect: 'error', signal: AbortSignal.timeout(10_000),
+  });
+  if (!response.ok) throw new Error(`OneAPI 模型计费查询失败：HTTP ${response.status}`);
+  const raw: unknown = await response.json();
+  const body = availableModels.safeParse(raw);
+  if (!body.success || !body.data.success) throw new Error('OneAPI 模型计费查询失败：响应无有效模型目录');
+  return parseOneApiModelMultipliers(raw);
+}

@@ -78,6 +78,7 @@ const zh = {
   retry: '重试', locked: '委派、讨论或受控会话不支持切换 Harness', switchBusy: '请先等待当前请求或恢复完成后再切换 Harness',
   recovery: '上次请求结果未确认，已暂停发送以避免重复执行。', loading: '加载中',
   menuModel: '模型', menuEffort: '强度', effortDefault: '默认', emptyModels: '没有可用模型', emptyEfforts: '当前模型不支持调整强度',
+  billingMultiplier: '计费 {value}',
   fastMode: '快速模式', collaborationMode: '协作模式', enabled: '开启', disabled: '关闭',
   'effort.off': '关闭', 'effort.auto': '自动', 'effort.minimal': '极低', 'effort.low': '低', 'effort.medium': '中',
   'effort.high': '高', 'effort.xhigh': '极高', 'effort.max': '最大', 'effort.ultra': '极限', 'effort.default': '默认',
@@ -150,6 +151,7 @@ const en: Record<keyof typeof zh,string> = {
   retry:'Retry', locked:'Delegated, discussion, and managed sessions cannot switch Harness.', switchBusy:'Wait for the current request or recovery to finish before switching Harness.',
   recovery:'The previous request was not confirmed. Sending is paused to avoid duplicate execution.', loading:'Loading',
   menuModel:'Model', menuEffort:'Effort', effortDefault:'Default', emptyModels:'No models available', emptyEfforts:'This model has no effort levels',
+  billingMultiplier:'Billing {value}',
   fastMode:'Fast mode', collaborationMode:'Collaboration mode', enabled:'On', disabled:'Off',
   'effort.off':'Off', 'effort.auto':'Auto', 'effort.minimal':'Minimal', 'effort.low':'Low', 'effort.medium':'Medium',
   'effort.high':'High', 'effort.xhigh':'Extra High', 'effort.max':'Max', 'effort.ultra':'Ultra', 'effort.default':'Default',
@@ -459,10 +461,11 @@ function useRubberBand(deps: unknown[]) {
   }, deps);
   return ref;
 }
-function Option({ icon, label, hint, selected, disabled, multiple, onClick }: { icon?: ReactNode; label: string; hint?: string; selected: boolean; disabled?: boolean; multiple?: boolean; onClick: () => void }) {
+function Option({ icon, label, hint, billing, selected, disabled, multiple, onClick }: { icon?: ReactNode; label: string; hint?: string; billing?: string; selected: boolean; disabled?: boolean; multiple?: boolean; onClick: () => void }) {
   return <button type="button" role={multiple ? 'menuitemcheckbox' : 'menuitemradio'} aria-checked={selected} className="hp-option" disabled={disabled} onClick={onClick}>
     {icon && <span className="hp-option-icon">{icon}</span>}
-    <span className="hp-option-copy"><span className="hp-option-name">{label}</span>{hint && <span className="hp-option-hint">{hint}</span>}</span>
+    <span className="hp-option-copy"><span className="hp-option-heading"><span className="hp-option-name">{label}</span>
+      {billing && <span className="hp-option-billing">{billing}</span>}</span>{hint && <span className="hp-option-hint">{hint}</span>}</span>
     <span className="hp-check">{selected ? <Check /> : null}</span>
   </button>;
 }
@@ -748,6 +751,7 @@ function DelegatePick({ harness, pick, load, disabled, onChange, t }: { harness:
       {pane === 'model' && catalog && !catalog.error && <>
         <Option label={t('pickDefault')} hint={defaultModel} selected={!pick.model} onClick={() => choose({ ...pick, model: undefined })} />
         {catalog.models.map(entry => <Option key={entry.id} label={entry.label} hint={entry.resolved && entry.resolved !== entry.label ? entry.resolved : undefined} selected={entry.id === pick.model}
+          billing={entry.billingMultiplier != null ? t('billingMultiplier', { value: `${entry.billingMultiplier}×` }) : undefined}
           // A thinking level the newly picked model lacks is dropped rather than sent and rejected.
           onClick={() => choose({ model: entry.id, thinking: pick.thinking && (!entry.thinkingOptionIds || entry.thinkingOptionIds.includes(pick.thinking)) ? pick.thinking : undefined })} />)}
       </>}
@@ -1390,6 +1394,7 @@ export function HarnessModel({ sessionId, locked, useSessions, read, models, sel
           {catalog && !catalog.models.length && !catalog.error && <div className="hp-empty">{t('emptyModels')}</div>}
           {state.model && catalog && !modelEntry && <Option label={state.model} selected onClick={() => {}} />}
           {catalog?.models.map(model => <Option key={model.id} label={model.label} hint={model.resolved && model.resolved !== model.label ? model.resolved : undefined}
+            billing={model.billingMultiplier != null ? t('billingMultiplier', { value: `${model.billingMultiplier}×` }) : undefined}
             selected={model.id === (state.model ?? catalog.defaultModel?.id)}
             onClick={() => { if (model.id !== state.model) void choose(() => selectModel(sessionId, model.id)); else close(); }} />)}
         </>}
@@ -1790,7 +1795,9 @@ const styles = `
 .hp-option:hover:not(:disabled),.hp-option:focus-visible{outline:none;background:var(--dsw-alias-interactive-bg-hover)}
 .hp-option:disabled{color:var(--dsw-alias-label-dimmed);cursor:default}
 .hp-option-copy{display:flex;flex:1;flex-direction:column;min-width:0}
-.hp-option-name{overflow:hidden;font-size:14px;line-height:20px;font-weight:500;text-overflow:ellipsis;white-space:nowrap}
+.hp-option-heading{display:flex;align-items:center;gap:8px;min-width:0}
+.hp-option-name{flex:1;min-width:0;overflow:hidden;font-size:14px;line-height:20px;font-weight:500;text-overflow:ellipsis;white-space:nowrap}
+.hp-option-billing{flex:none;white-space:nowrap;font-size:12px;line-height:18px;font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-tertiary)}
 .hp-option-hint{font-size:12px;line-height:18px;color:var(--dsw-alias-label-tertiary);overflow-wrap:anywhere}
 .hp-check{display:grid;place-items:center;flex:0 0 18px;color:var(--dsw-alias-label-primary)}
 .hp-status,.hp-empty{padding:10px;color:var(--dsw-alias-label-tertiary);font-size:13px;line-height:20px}
