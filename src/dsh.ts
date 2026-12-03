@@ -36,7 +36,7 @@ import type { HarnessPlugin, HarnessSubagent } from './contracts.js';
 import { BUILTIN_EXTERNAL_HARNESSES, harnessModelRefSchema, harnessThinkingOptionIdSchema, harnessPermissionModeIdSchema, supportsModelConfig, type HarnessAccountSnapshot } from './contracts.js';
 import { z } from 'zod';
 import { Bindings, DISCUSSION_PERMISSION, rememberedDefaults, type Binding, type StashedHarness } from './bindings.js';
-import { AcpAdapter, SUBAGENT_ENTRY_LIMIT, SUBAGENT_LIMIT, SUBAGENT_OUTPUT_LIMIT } from './acp-adapter.js';
+import { AcpAdapter, SUBAGENT_ENTRY_LIMIT, SUBAGENT_LIMIT, SUBAGENT_OUTPUT_LIMIT, modelValue } from './acp-adapter.js';
 import { antigravityProfile, claudeProfile, codexProfile } from './acp-profiles.js';
 import { ClaudeDshModels, isDshModel, dshModelRoute } from './claude-dsh-models.js';
 import { DshRunner, linkedDirectories, linkedWorkspaces, unwrap } from './dsh-runner.js';
@@ -1492,7 +1492,8 @@ export class HarnessService extends TypertRemoteService {
     const multipliers = await this.billingMultipliers(binding.harness);
     return {
       models: catalog.models.map(model => {
-        const multiplier = isDshModel(model.ref) ? undefined : multipliers.get(model.ref.id);
+        // The gateway names models as ducx does; a ref the adapter encoded (b64.…, e.g. a Chinese name) is read back first.
+        const multiplier = isDshModel(model.ref) ? undefined : multipliers.get(modelValue(model.ref));
         return { id: model.ref.id, label: model.label, resolved: model.resolvedModelLabel ?? null, thinkingOptionIds: model.supportedThinkingOptionIds ?? null,
           ...(multiplier !== undefined ? { billingMultiplier: multiplier } : {}) };
       }),
