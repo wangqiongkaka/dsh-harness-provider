@@ -257,8 +257,21 @@ test('Kimi Code 读取订阅实际提供的窗口，保留零用量', async () =
  assert.equal(await probe({}), null);
 });
 
+test('macOS 进程环境：ps eww 一行里命令在前、环境在后，值内空格保留，命令参数里形似变量的项被真实环境覆盖', async () => {
+  const { parsePsEnvironment } = await import('../dist/oneapi-quota.js');
+  // 实测格式（macOS，2026-12-03）：`ps eww -o command= -p <pid>` 在命令后直接以空格接 NAME=value。
+  const line = '/u/.baidu-cc/claude-code/bin/claude.exe --model a=b DUCC_AUTH_TOKEN=fake -e x ANTHROPIC_BASE_URL=https://gw.example.com/ BAIDU_CC_USERNAME=alice NOTE=a b c DUCC_AUTH_TOKEN=tok';
+  const env = parsePsEnvironment(line);
+  assert.equal(env.ANTHROPIC_BASE_URL, 'https://gw.example.com/');
+  assert.equal(env.BAIDU_CC_USERNAME, 'alice');
+  assert.equal(env.NOTE, 'a b c');
+  assert.equal(env.DUCC_AUTH_TOKEN, 'tok');
+  // 读不到环境（平台二进制或别人的进程）时只有命令本身：没有任何变量。
+  assert.deepEqual(parsePsEnvironment('sleep 3'), {});
+});
+
 test('ducc OneAPI 额度：只从 ducc 启动的引擎进程读取凭据，按会话的网关地址读取人民币余额', async () => {
-  const { findDuccCredentials, fetchDuccQuota, parseOneApiQuota } = await import('../dist/oneapi-quota.js');
+  const { findDuccCredentials, fetchOneApiQuota, parseOneApiQuota } = await import('../dist/oneapi-quota.js');
   // ducc 把用户名和令牌交给它启动的 Claude Code 引擎进程；启动器外壳和其他程序里没有。
   const processes = [
     { pid: '11', command: '/Users/u/.baidu-cc/baidu-cc/bin/ducc --output-format stream-json' },
@@ -288,18 +301,18 @@ test('ducc OneAPI 额度：只从 ducc 启动的引擎进程读取凭据，按�
   };
   const credentials = { baseURL: 'http://oneapi.example:8602', username: 'alice', token: 't-alice' };
   // 请求：会话网关地址 + /openapi/v3/user/quota?username=…，Bearer 令牌，不跟随重定向。
-  assert.deepEqual(await fetchDuccQuota(credentials, 'ducc', respond({ code: 200, success: true, message: '', data: { is_unlimited: false, month_quota_limit: 1500, remaining_quota: 1470.5, used_quota: 29.5, request_count: 252, should_warning_level: 0, username: 'alice' } })),
+  assert.deepEqual(await fetchOneApiQuota(credentials, 'ducc', respond({ code: 200, success: true, message: '', data: { is_unlimited: false, month_quota_limit: 1500, remaining_quota: 1470.5, used_quota: 29.5, request_count: 252, should_warning_level: 0, username: 'alice' } })),
     { kind: 'balance', source: 'ducc', currency: 'CNY', total: '1470.5', granted: '0', toppedUp: '1470.5' });
   assert.deepEqual(calls, [['http://oneapi.example:8602/openapi/v3/user/quota?username=alice', 'Bearer t-alice', 'error']]);
   // 用户名需要转义；接口报告失败或无限额时不显示数值，不以零代替未知。
-  await fetchDuccQuota({ ...credentials, username: 'a b&c' }, 'ducc', respond({ code: 403, success: false, message: '用户不是合法的uuap用户', data: null }));
+  await fetchOneApiQuota({ ...credentials, username: 'a b&c' }, 'ducc', respond({ code: 403, success: false, message: '用户不是合法的uuap用户', data: null }));
   assert.equal(calls[1][0], 'http://oneapi.example:8602/openapi/v3/user/quota?username=a%20b%26c');
-  assert.equal(await fetchDuccQuota(credentials, 'ducc', respond({ code: 403, success: false, message: 'x', data: null })), null);
+  assert.equal(await fetchOneApiQuota(credentials, 'ducc', respond({ code: 403, success: false, message: 'x', data: null })), null);
   assert.equal(parseOneApiQuota({ code: 200, success: true, data: { is_unlimited: true, month_quota_limit: 0, remaining_quota: 0, used_quota: 0 } }, 'ducc'), null);
   assert.equal(parseOneApiQuota({ code: 200, success: true, data: { is_unlimited: false, month_quota_limit: 1500 } }, 'ducc'), null);
   assert.equal(parseOneApiQuota('not an object', 'ducc'), null);
   assert.equal(parseOneApiQuota({ code: 200, success: true, data: { is_unlimited: false, month_quota_limit: 1500, remaining_quota: 0, used_quota: 1500 } }, 'ducc').total, '0');
-  await assert.rejects(() => fetchDuccQuota(credentials, 'ducc', async () => ({ ok: false, status: 500, json: async () => ({}) })), /OneAPI 额度查询失败：HTTP 500/);
+  await assert.rejects(() => fetchOneApiQuota(credentials, 'ducc', async () => ({ ok: false, status: 500, json: async () => ({}) })), /OneAPI 额度查询失败：HTTP 500/);
 });
 
 test('ducx OneAPI 额度：从 codex 引擎进程读取用户名和令牌，网关取自其 Codex 主目录的 oneapi 提供方', async () => {
