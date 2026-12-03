@@ -191,6 +191,7 @@ Claude 原生连接丢失或报告会话已结束时，插件会关闭失效连�
 | 分组 | 配置项 | 默认值 | 生效时机 |
 | --- | --- | --- | --- |
 | 会话 | `defaultHarness` 新会话默认 Harness | `last`（沿用上次选择） | 新会话首次打开；可固定为 `dsh`、`codex`、`claude-code` 或 `antigravity`，已有会话和单次手动选择保持不变 |
+| 会话 | `builtinHarnesses` 内置 Harness | 全部显示、默认名称 | 保存后立即生效；按 `dsh`/`codex`/`claude-code`/`antigravity` 分别设置 `label`（显示名称，留空用默认名称，所有显示名称处生效）和 `hidden`（为 `true` 时不出现在切换、默认 Harness、委派和讨论的选择列表中，已在使用它的会话照常可用）。默认 Harness 或上次选择被隐藏时，新会话使用第一个可见项；全部隐藏时保留 DSH 原生。也可在 YAML 中写，如 `builtinHarnesses: { antigravity: { hidden: true }, claude-code: { label: Claude } }` |
 | 会话 | `idleCloseSeconds` 空闲回收（秒） | 60 | 下一次空闲扫描 |
 | 委派与讨论 | `delegateHarnesses` / `delegateReportBack` / `delegateWorktree` 委派默认目标、回传、独立 worktree | Codex / 关 / 关 | 下次进入委派模式 |
 | 委派与讨论 | `discussHarnesses` 讨论默认参与者 | Codex + Claude Code | 下次进入讨论模式 |

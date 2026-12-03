@@ -117,6 +117,8 @@ const zh = {
   'settingsGroup.sessions': '会话', 'settingsGroup.delegation': '委派与讨论', 'settingsGroup.feedback': '进展反馈', 'settingsGroup.advanced': '高级',
   lastHarness: '沿用上次选择',
   'setting.defaultHarness': '新会话默认 Harness', 'setting.defaultHarness.hint': '新会话首次打开时使用此 Harness；可随时手动切换，已有会话保持原选择。',
+  'setting.builtinHarnesses': '内置 Harness', 'setting.builtinHarnesses.hint': '修改内置 Harness 的显示名称（留空使用默认名称），或关闭开关在切换、默认 Harness、委派和讨论的选择列表中隐藏它；已在使用它的会话不受影响。默认 Harness 被隐藏时，新会话使用第一个可见项。',
+  builtinName: '{name} 显示名称', builtinShown: '在选择列表中显示 {name}',
   'setting.idleCloseSeconds': '空闲回收（秒）', 'setting.idleCloseSeconds.hint': '会话不在屏幕上且空闲超过该时长后关闭原生进程，下一轮按原生会话恢复；仍有后台任务时保留。',
   'setting.delegateHarnesses': '委派默认目标', 'setting.delegateHarnesses.hint': '进入委派模式时预选的 Harness。',
   'setting.delegateReportBack': '委派默认回传', 'setting.delegateReportBack.hint': '进入委派模式时预选“完成后回传到当前会话”。',
@@ -185,6 +187,8 @@ const en: Record<keyof typeof zh,string> = {
   'settingsGroup.sessions':'Sessions', 'settingsGroup.delegation':'Delegation and discussion', 'settingsGroup.feedback':'Progress feedback', 'settingsGroup.advanced':'Advanced',
   lastHarness: 'Use last selection',
   'setting.defaultHarness':'Default Harness for new sessions', 'setting.defaultHarness.hint':'Used when a new session first opens. You can switch manually; existing sessions keep their selection.',
+  'setting.builtinHarnesses':'Built-in Harnesses', 'setting.builtinHarnesses.hint':'Rename a built-in Harness (empty keeps the default name), or switch it off to hide it from the switcher, default Harness, delegation and discussion choices; sessions already using it are unaffected. A hidden default makes new sessions start on the first visible one.',
+  builtinName:'{name} display name', builtinShown:'Show {name} in choices',
   'setting.idleCloseSeconds':'Idle close (seconds)', 'setting.idleCloseSeconds.hint':'An off-screen session idle this long closes its native process and resumes on the next turn; background tasks keep it open.',
   'setting.delegateHarnesses':'Default delegation targets', 'setting.delegateHarnesses.hint':'Harnesses preselected when delegation mode opens.',
   'setting.delegateReportBack':'Report back by default', 'setting.delegateReportBack.hint':'Preselects "Report back to this session when complete".',
@@ -584,7 +588,11 @@ const subscribeHarnessCatalog = (listener: () => void) => { catalogListeners.add
 const currentHarnessCatalog = (): readonly HarnessMeta[] => knownHarnessCatalog;
 const useHarnessCatalog = () => useSyncExternalStore(subscribeHarnessCatalog, currentHarnessCatalog, currentHarnessCatalog);
 const harnessKind = (id: string): HarnessMeta['kind'] | undefined => knownHarnessMeta.get(id)?.kind ?? (id === 'dsh' ? 'dsh' : (BUILTIN_EXTERNAL_HARNESSES as readonly string[]).includes(id) ? id as HarnessMeta['kind'] : undefined);
-const harnessLabel = (id: string, t: T): string => id === 'dsh' ? t('native') : knownHarnessMeta.get(id)?.label ?? id;
+const harnessLabel = (id: string, t: T): string => {
+  const label = knownHarnessMeta.get(id)?.label;
+  // DSH native's default name follows the UI language; a user's rename shows as written.
+  return id === 'dsh' && (!label || label === BUILTIN_HARNESS_META[0]!.label) ? t('native') : label ?? id;
+};
 let knownAvailableHarnesses: readonly State['harness'][] | undefined;
 const availableListeners = new Set<() => void>();
 function setKnownAvailableHarnesses(next?: readonly State['harness'][]) {
@@ -1164,6 +1172,8 @@ export function SecretPanel({ sessionId, read, answer }: { sessionId: string; re
 // ---- left slot: Harness chip + quota chip ----
 export function HarnessSelect({ sessionId, useSessions, read, select, quota, viewing, modelProvider, changed, subscribe, secretStatus, answerSecret, recover, confirmRewind, t }: LeftProps) {
   useHarnessCatalog();
+  // Choices are global (installed, not hidden): the shared list follows a Settings edit before this session is read again.
+  const sharedAvailable = useAvailableHarnesses();
   const [state,setState] = useState<State>();
   const [revision, setRevision] = useState(0);
   useEffect(() => subscribe?.(() => setRevision(value => value + 1)), [subscribe]);
@@ -1213,7 +1223,7 @@ export function HarnessSelect({ sessionId, useSessions, read, select, quota, vie
     finally { if (generation.current === version) setBusy(false); }
   }
   const current = state?.harness ?? 'dsh';
-  const baseAvailable = state?.availableHarnesses ?? ALL_HARNESSES;
+  const baseAvailable = state ? sharedAvailable : ALL_HARNESSES;
   const menuHarnesses = baseAvailable.includes(current) ? baseAvailable : [...baseAvailable, current];
   // Ordinary sessions can switch anytime while idle; delegated, discussion, and managed sessions stay locked.
   const waitBusy = !!summary?.running || !!state?.recoveryRequired || !!state?.rewindRecoveryToken;
@@ -1436,11 +1446,11 @@ function SettingSelect({ value, options, label, disabled, onChange }: { value: s
     </div>}
   </div>;
 }
-function DraftInput({ value, label, numeric, multiline, disabled, onCommit }: { value: string; label: string; numeric?: boolean; multiline?: boolean; disabled: boolean; onCommit: (text: string) => void }) {
+function DraftInput({ value, label, numeric, multiline, disabled, placeholder, onCommit }: { value: string; label: string; numeric?: boolean; multiline?: boolean; disabled: boolean; placeholder?: string; onCommit: (text: string) => void }) {
   const [draft, setDraft] = useState(value);
   useEffect(() => { setDraft(value); }, [value]);
   const commit = () => { if (draft !== value) onCommit(draft); };
-  const common = { value: draft, disabled, 'aria-label': label, onBlur: commit };
+  const common = { value: draft, disabled, placeholder, 'aria-label': label, onBlur: commit };
   return multiline ? <textarea {...common} rows={12} onChange={event => setDraft(event.target.value)} />
     : <input {...common} className={numeric ? 'hp-set-number' : undefined} inputMode={numeric ? 'numeric' : undefined} onChange={event => setDraft(event.target.value)}
       onKeyDown={event => { if (event.key === 'Enter') commit(); else if (event.key === 'Escape') setDraft(value); }} />;
@@ -1448,17 +1458,41 @@ function DraftInput({ value, label, numeric, multiline, disabled, onCommit }: { 
 function Toggle({ checked, label, disabled, onChange }: { checked: boolean; label: string; disabled: boolean; onChange: (checked: boolean) => void }) {
   return <button type="button" role="switch" aria-checked={checked} aria-label={label} className="hp-switch" disabled={disabled} onClick={() => onChange(!checked)}><span className="hp-switch-thumb" /></button>;
 }
+type BuiltinHarnessSettings = NonNullable<Settings['builtinHarnesses']>;
+/** One line per built-in Harness: its display name (empty keeps the default) and whether pickers offer it. */
+function BuiltinHarnessEditor({ value, available, disabled, t, onChange }: { value: BuiltinHarnessSettings; available: readonly State['harness'][]; disabled: boolean; t: T; onChange: (next: BuiltinHarnessSettings) => void }) {
+  return <div className="hp-set-builtins">{ALL_HARNESSES.map(id => {
+    const key = id as keyof BuiltinHarnessSettings;
+    const entry = value[key] ?? {};
+    const name = id === 'dsh' ? t('native') : BUILTIN_HARNESS_META.find(item => item.id === id)!.label;
+    // Defaults are left out rather than written (the parsed value carries `{}` for each Harness), so a reset leaves no trace in the profile.
+    const update = (patch: { label?: string; hidden?: boolean }) => onChange(Object.fromEntries(Object.entries({ ...value, [key]: { ...entry, ...patch } }).flatMap(([id, item]) => {
+      const kept = Object.fromEntries(Object.entries(item ?? {}).filter(([, field]) => field !== undefined && field !== '' && field !== false));
+      return Object.keys(kept).length ? [[id, kept]] : [];
+    })));
+    // The last Harness a picker offers cannot be hidden too.
+    const lastShown = !entry.hidden && available.length === 1 && available[0] === id;
+    return <div key={id} className="hp-set-builtin">
+      <span className="hp-set-builtin-name">{name}</span>
+      <DraftInput value={entry.label ?? ''} placeholder={name} label={t('builtinName', { name })} disabled={disabled} onCommit={draft => update({ label: draft.trim() })} />
+      <Toggle checked={!entry.hidden} label={t('builtinShown', { name })} disabled={disabled || lastShown} onChange={shown => update({ hidden: !shown })} />
+    </div>;
+  })}</div>;
+}
 export function HarnessSettingsSection({ useHarnessSettings, form, loadAvailableHarnesses, loadHarnessCatalog, t }: SettingsSectionProps) {
   useHarnessCatalog();
   const snapshot = useHarnessSettings(value => value);
   const [failed, setFailed] = useState<SettingField>();
   const [available, setAvailable] = useState<readonly State['harness'][]>(ALL_HARNESSES);
-  useEffect(() => {
-    let live = true;
-    if (loadHarnessCatalog) void loadHarnessCatalog().then(next => { if (live && next.length) setKnownHarnessCatalog(next); }, () => {});
-    if (loadAvailableHarnesses) void loadAvailableHarnesses().then(next => { if (live && next.length) { setAvailable(next); setKnownAvailableHarnesses(next); } }, () => {});
-    return () => { live = false; };
+  const live = useRef(true);
+  // Names and choices come from the host; read again after a rename or hide so every picker follows at once.
+  const refreshHarnesses = useCallback(() => {
+    if (loadHarnessCatalog) void loadHarnessCatalog().then(next => { if (live.current && next.length) setKnownHarnessCatalog(next); }, () => {});
+    if (loadAvailableHarnesses) void loadAvailableHarnesses().then(next => { if (live.current && next.length) { setAvailable(next); setKnownAvailableHarnesses(next); } }, () => {});
   }, [loadAvailableHarnesses, loadHarnessCatalog]);
+  // Also on a reset or an edit made elsewhere (YAML, a remote page), not only on this page's own save.
+  const builtinHarnesses = JSON.stringify(snapshot.value?.builtinHarnesses ?? {});
+  useEffect(() => { live.current = true; refreshHarnesses(); return () => { live.current = false; }; }, [refreshHarnesses, builtinHarnesses]);
   const value = snapshot.value;
   if (snapshot.status !== 'ready' || !value) return <div className="hp-set">
     <h2 className="hp-set-page">{t('settingsNav')}</h2>
@@ -1496,6 +1530,8 @@ export function HarnessSettingsSection({ useHarnessSettings, form, loadAvailable
       {row('defaultHarness', <SettingSelect label={label('defaultHarness')} disabled={disabled} value={savedDefault}
         options={[{ value: 'last', label: t('lastHarness') }, ...defaultOptions.map(id => ({ value: id, label: harnessLabel(id, t) }))]}
         onChange={next => settle('defaultHarness', form.set('defaultHarness', next))} />)}
+      {row('builtinHarnesses', <BuiltinHarnessEditor value={value.builtinHarnesses ?? {}} available={available} disabled={disabled} t={t}
+        onChange={next => settle('builtinHarnesses', form.set('builtinHarnesses', next).then((ok: boolean) => { if (ok) refreshHarnesses(); return ok; }))} />, true)}
       {row('idleCloseSeconds', number('idleCloseSeconds'))}
     </>)}
     {group('settingsGroup.delegation', <>
@@ -1842,6 +1878,10 @@ ${nativeContextColors}
 .hp-set-control textarea{width:100%;resize:vertical;font-family:var(--dsw-font-mono,ui-monospace,monospace);font-size:12px;line-height:18px}
 .hp-set-control input:focus-visible,.hp-set-control textarea:focus-visible,.hp-set-select:focus-visible{outline:2px solid var(--dsw-alias-border-l3);outline-offset:1px}
 .hp-set-control :disabled{opacity:.5;cursor:not-allowed}
+.hp-set-builtins{display:flex;flex-direction:column;gap:6px;width:100%}
+.hp-set-builtin{display:flex;align-items:center;gap:12px}
+.hp-set-builtin-name{flex:0 0 112px;color:var(--dsw-alias-label-secondary);font-size:14px;line-height:20px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.hp-set-control .hp-set-builtin input{flex:0 1 260px;width:auto;min-width:0}
 .hp-switch{box-sizing:border-box;position:relative;flex:0 0 auto;width:36px;height:20px;padding:2px;border:0;border-radius:10px;background:var(--dsw-alias-border-l3);cursor:pointer}
 .hp-switch[aria-checked=true]{background:var(--dsw-alias-brand-primary)}.hp-switch:disabled{opacity:.5;cursor:default}
 .hp-switch:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:2px}
