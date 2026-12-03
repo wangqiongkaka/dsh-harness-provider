@@ -1927,7 +1927,8 @@ export class HarnessService extends TypertRemoteService {
   }
 
   private view(binding?: Binding, permanentLocked = false, events: readonly SessionEvent[] = []) {
-    const authStatus = binding ? this.accountStatuses.get(binding.harness) : undefined;
+    const authStatus = binding && !(this.usesDshModels(binding.harness) && isDshModel(binding.model))
+      ? this.accountStatuses.get(binding.harness) : undefined;
     return { ...(authStatus ? { authStatus } : {}), harness: binding?.harness ?? 'dsh' as const, availableHarnesses: ['dsh' as const, ...this.availableExternalHarnesses()], harnessCatalog: this.buildHarnessCatalog(),
       locked: Boolean(binding?.managedBy || binding?.delegation || permanentLocked),
       model: binding?.model?.id ?? null, thinking: binding?.thinking ?? null, permission: binding?.permission ?? null,

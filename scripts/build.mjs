@@ -34,6 +34,17 @@ const quietBypassNotice = {
       if (source.split(seam).length !== 2) throw new Error('claude-agent-acp local command replay seam changed');
       return { contents: source.replace(seam, seam + '    "/rename",\n') + '\nexport { parseSteerRequest };\n', loader: 'js' };
     });
+    // Console OAuth (API Usage Billing) reports loggedIn: true without subscriptionType or apiKeySource;
+    // upstream mapAuthFields falls through to notLoggedInAuthStatus().
+    pluginBuild.onLoad({ filter: /claude-agent-acp[\\/]dist[\\/]auth-status\.js$/ }, async ({ path }) => {
+      const source = await readFile(path, 'utf8');
+      const seam = '    return mapAuthFields({\n        apiProvider: status.apiProvider,\n        subscriptionType: status.subscriptionType,\n        apiKeySource: status.apiKeySource,\n        email: status.email,\n        organization: status.orgName,\n        apiKeyHelper,\n    });';
+      if (source.split(seam).length !== 2) throw new Error('claude-agent-acp auth status seam changed');
+      return {
+        contents: source.replace(seam, '    const mapped = mapAuthFields({\n        apiProvider: status.apiProvider,\n        subscriptionType: status.subscriptionType,\n        apiKeySource: status.apiKeySource,\n        email: status.email,\n        organization: status.orgName,\n        apiKeyHelper,\n    });\n    if (mapped.kind === "none" && status.loggedIn) {\n        const account = {};\n        if (status.email)\n            account.email = status.email;\n        if (status.orgName)\n            account.organization = status.orgName;\n        return {\n            kind: "account",\n            label: "Claude",\n            ...(status.authMethod ? { detail: status.authMethod } : {}),\n            ...(Object.keys(account).length ? { account } : {}),\n        };\n    }\n    return mapped;'),
+        loader: 'js',
+      };
+    });
     // Claude's v2 converter throws on its own AIR subagent/background events; carry them as v2 extensions, like Codex.
     pluginBuild.onLoad({ filter: /claude-agent-acp[\\/]dist[\\/]v2[\\/]session-update\.js$/ }, async ({ path }) => {
       const source = await readFile(path, 'utf8'), seam = '        case "current_mode_update":';

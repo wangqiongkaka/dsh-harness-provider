@@ -18,6 +18,7 @@ import Persistence from './session-persistence.mjs';
 import LocalAttachments from '@deepseek-ai/dsh-attachment-local';
 import { HarnessOutputChannel } from '../dist/contracts.js';
 import { HarnessService, inject } from '../dist/dsh.js';
+import { dshModelId } from '../dist/claude-dsh-models.js';
 import { delegationInstructions } from '../dist/delegation.js';
 import { defaultSettings } from '../dist/settings.js';
 
@@ -180,5 +181,11 @@ test('delegation and discussion start sessions on a validated model and thinking
   h.runner.authChanged('codex',{kind:'none',label:'未登录'});
   await h.models({sessionId:'source',harness:'codex'});
   assert.equal(inspects,probes+2);
+
+  // Switching to a DSH external model hides the external Harness's native login status; switching back restores it.
+  await h.bindings.write({...(await h.bindings.read('source')),model:{id:dshModelId('kimi','k3')}});
+  assert.equal((await h.state({sessionId:'source'})).authStatus,undefined);
+  await h.bindings.write({...(await h.bindings.read('source')),model:{id:'fast'}});
+  assert.deepEqual((await h.state({sessionId:'source'})).authStatus,{kind:'none',label:'未登录'});
  } finally { await ctx.fiber.dispose();await rm(root,{recursive:true,force:true}); }
 });

@@ -1198,7 +1198,7 @@ export function HarnessSelect({ sessionId, useSessions, read, select, quota, vie
   // Switching the session's model provider changes whose account the quota describes, so the provider joins the
   // dependencies: a switch re-reads at once, while the interval still covers a window moving on its own.
   const provider = useModelProvider(modelProvider, sessionId);
-  const authStatus = usePolled(() => state?.harness && state.harness !== 'dsh' ? read(sessionId).then(next => next.authStatus ?? null) : Promise.resolve(null), 15_000, [sessionId, state?.harness]);
+  const authStatus = usePolled(() => state?.harness && state.harness !== 'dsh' ? read(sessionId).then(next => next.authStatus ?? null) : Promise.resolve(null), 15_000, [sessionId, state?.harness, state?.model]);
   // The login itself, as the host compares it: a status still loading or absent is not another account.
   const account = authStatus ? `${authStatus.kind}\0${authStatus.account?.email ?? authStatus.detail ?? ''}` : '';
   const quotaView = usePolled(() => quota(sessionId), 60_000, [sessionId, state?.harness, state?.model, summary?.running, provider, account], [sessionId, state?.harness, state?.model, provider, account]);
