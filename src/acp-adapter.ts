@@ -56,7 +56,7 @@ export interface AcpProfile {
   sessionMeta?(kind: 'create' | 'resume', instructions?: string, discussion?: true, modelEnvironment?: NodeJS.ProcessEnv): Record<string, unknown> | undefined;
   /** DSH models offered beside the native ones; undefined while a live switch has them off. */
   modelCatalog?(): Promise<HarnessModelCatalog | undefined>;
-  modelEnvironment?(model?: HarnessModelRef, thinkingOptionId?: string): Promise<NodeJS.ProcessEnv>;
+  modelEnvironment?(model?: HarnessModelRef, thinkingOptionId?: string, cwd?: string): Promise<NodeJS.ProcessEnv>;
   authRequest?(environment: NodeJS.ProcessEnv): Record<string, unknown> | undefined;
   close?(): Promise<void>;
   /** Ids persisted by the previous, non-ACP adapters mapped onto the agent's ids. */
@@ -968,7 +968,7 @@ class AcpSession implements HarnessSession {
         throw new Error('Antigravity 自动批准工具调用，请先选择完全访问');
       }
     }
-    const modelEnvironment = await profile.modelEnvironment?.(input.model, input.thinkingOptionId);
+    const modelEnvironment = await profile.modelEnvironment?.(input.model, input.thinkingOptionId, input.cwd);
     options = { ...options, environment: { ...options.environment, ...modelEnvironment }, additionalCatalog: await profile.modelCatalog?.() };
     let session: AcpSession | undefined;
     const replay: acp.SessionNotification[] = [];
@@ -1979,7 +1979,7 @@ export class AcpAdapter implements HarnessAdapter {
     if (this.#closing) throw error('invalidState', 'Harness adapter is closing');
     const models = pendingModels(this.#options.profile);
     const commands: { value?: acp.AvailableCommand[] } = {};
-    const modelEnvironment = await this.#options.profile.modelEnvironment?.(model);
+    const modelEnvironment = await this.#options.profile.modelEnvironment?.(model, undefined, cwd);
     const process_ = await AcpProcess.connect(this.#options.profile, { ...this.#options.environment, ...modelEnvironment }, cwd, { ...IDLE_HANDLERS,
       update: notification => { models.observe(notification); if (notification.update.sessionUpdate === 'available_commands_update') commands.value = notification.update.availableCommands; } });
     try {

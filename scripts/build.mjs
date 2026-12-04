@@ -16,6 +16,15 @@ const quietBypassNotice = {
       // Codex posts the questions of request_user_input_async as a finished agent message (`delivery: "async"`) with no
       // deltas, and codex-acp forwards agent text only from deltas, so the questions would never show.
       let source = discussionSandbox(await readFile(path, 'utf8'));
+      const modelNameSeam = 'name: formatModelDisplayName(model.displayName),';
+      const currentModelSeam = 'if (currentBaseModelId !== null && !availableModels.some((model) => model.id === currentBaseModelId)) {';
+      if (source.split(modelNameSeam).length !== 2 || source.split(currentModelSeam).length !== 2) throw new Error('codex-acp Comate model options seam changed');
+      source = source.replace(modelNameSeam, 'name: process.env.DSH_COMATE_MODELS ? model.displayName : formatModelDisplayName(model.displayName),')
+        .replace(currentModelSeam, currentModelSeam.replace('if (', 'if (!process.env.DSH_COMATE_MODELS && '));
+      const modelsSeam = '    const listed = this.getGatewayListedModels();\n    return listed === null ? models : narrowToListedModels(models, listed);';
+      if (source.split(modelsSeam).length !== 2) throw new Error('codex-acp Comate model directory seam changed');
+      source = source.replace(/^(#![^\n]*\n)?/, match => match + `import { comateCodexModels } from ${JSON.stringify(resolve('src/comate-models.ts'))};\n`).replace(modelsSeam,
+        '    models.splice(0, models.length, ...comateCodexModels(models, process.env.DSH_COMATE_MODELS));\n' + modelsSeam);
       // Codex 0.160 omits the deprecated timer. DSH keeps untimed questions open even in Default mode;
       // isBlocking takes precedence, while an explicit legacy timer still expires.
       const inputWait = '    if (params.autoResolutionMs === null) {';
@@ -30,7 +39,12 @@ const quietBypassNotice = {
     });
     // Claude replays marker-only /rename as a user turn although the CLI handled it locally.
     pluginBuild.onLoad({ filter: /claude-agent-acp[\\/]dist[\\/]acp-agent\.js$/ }, async ({ path }) => {
-      const source = await readFile(path, 'utf8'), seam = 'const REPLAY_HIDDEN_COMMANDS = new Set([\n';
+      let source = await readFile(path, 'utf8');
+      const modelsSeam = '            const settingsAvailableModels = settingsManager.getSettings().availableModels;';
+      if (source.split(modelsSeam).length !== 2) throw new Error('claude-agent-acp Comate model directory seam changed');
+      source = `import { comateClaudeModels } from ${JSON.stringify(resolve('src/comate-models.ts'))};\n` + source.replace(modelsSeam,
+        '            initializationResult.models = comateClaudeModels(initializationResult.models, process.env.DSH_COMATE_MODELS);\n' + modelsSeam);
+      const seam = 'const REPLAY_HIDDEN_COMMANDS = new Set([\n';
       if (source.split(seam).length !== 2) throw new Error('claude-agent-acp local command replay seam changed');
       return { contents: source.replace(seam, seam + '    "/rename",\n') + '\nexport { parseSteerRequest };\n', loader: 'js' };
     });
@@ -80,7 +94,7 @@ const quietBypassNotice = {
   },
 };
 await build({
-  entryPoints: ['src/claude-dsh-models.ts', 'src/completion-projection.ts', 'src/agent-board.ts', 'src/checkpoints.ts', 'src/file-links.ts', 'src/media.ts', 'src/secret-questions.ts', 'src/dsh-output.ts', 'src/contracts.ts', 'src/codex-rpc.ts', 'src/acp-adapter.ts', 'src/acp-profiles.ts', 'src/dsh.ts', 'src/dsh-runner.ts', 'src/bindings.ts', 'src/native-quota.ts', 'src/oneapi-quota.ts', 'src/delegation.ts', 'src/worktree.ts', 'src/settings.ts', 'src/branch-context.ts', 'src/background-jobs.ts'],
+  entryPoints: ['src/claude-dsh-models.ts', 'src/completion-projection.ts', 'src/agent-board.ts', 'src/checkpoints.ts', 'src/file-links.ts', 'src/media.ts', 'src/secret-questions.ts', 'src/dsh-output.ts', 'src/contracts.ts', 'src/codex-rpc.ts', 'src/acp-adapter.ts', 'src/acp-profiles.ts', 'src/dsh.ts', 'src/dsh-runner.ts', 'src/bindings.ts', 'src/native-quota.ts', 'src/oneapi-quota.ts', 'src/comate-models.ts', 'src/delegation.ts', 'src/worktree.ts', 'src/settings.ts', 'src/branch-context.ts', 'src/background-jobs.ts'],
   external: ['@deepseek-ai/*'],
   outdir: 'dist',
   bundle: true,

@@ -193,6 +193,49 @@ test('百度提供商在原生会话和外部目录复用运行账号，凭据�
   assert.equal(await h.quota({ sessionId: 'native' }), null);
 });
 
+test('百度原生与 Harness 外部模型用完整目录补齐倍率，账号倍率优先且补全失败不影响已有倍率', async t => {
+  const h = Object.create(HarnessService.prototype);
+  h.baiduCredentials = async () => ({ baseURL: 'https://baidu.test', username: 'alice', token: 'login' });
+  h.nativeRoute = async () => ({ baseURL: 'https://baidu.test/v1', apiKey: 'model-key' });
+  h.agent = async () => ({ session: { header: { cwd: '/tmp' }, requestHeader: () => ({ config: { provider: 'baidu-oneapi' } }) } });
+  h.bindings = { read: async () => undefined, readDefaults: async () => ({}) };
+  h.ctx = { get: key => key === 'sessionProjections' ? { stateOf: () => ({ pending: { provider: 'baidu-oneapi', model: 'ERNIE-Light-DT-1.0' } }) } : undefined };
+  h.modelMultipliers = new Map(); h.quotas = new Map(); h.settings = defaultSettings;
+  h.adapters = { codex: {} }; h.registryMetadata = {};
+  h.inspection = async () => ({ catalog: { models: [
+    ['baidu-oneapi', 'ERNIE-Light-DT-1.0'], ['baidu-oneapi', 'Kimi-K2.7-Code'], ['baidu-oneapi', 'unknown'], ['other', 'ERNIE-Light-DT-1.0'],
+  ].map(([provider, id]) => ({ ref: { id: dshModelId(provider, id) }, label: id })), thinkingOptions: [] } });
+  let supplements = 0, accountRequests = 0;
+  h.comateModelMultipliers = async () => { supplements++; return new Map([
+    ['ERNIE-Light-DT-1.0', 0.5], ['Kimi-K2.7-Code', 1], ['GLM-5.3-Flash', 9],
+  ]); };
+  t.mock.method(globalThis, 'fetch', async url => {
+    if (String(url).endsWith('/available_models')) { accountRequests++; return new Response(JSON.stringify(available)); }
+    return new Response(JSON.stringify({ success: true, data: { remaining_quota: 12 } }));
+  });
+  const quota = await h.quota({ sessionId: 'native' });
+  assert.equal(quota.multipliers['ERNIE-Light-DT-1.0'], 0.5);
+  assert.equal(quota.multipliers['Kimi-K2.7-Code'], 1);
+  assert.equal(quota.multipliers['GLM-5.3-Flash'], 0.2, '不能用全量目录覆盖账号明确返回的倍率');
+  const catalog = await h.models({ sessionId: 'native', harness: 'codex' });
+  assert.deepEqual(catalog.models.map(model => model.billingMultiplier), [0.5, 1, undefined, undefined]);
+  assert.equal(supplements, 1); assert.equal(accountRequests, 1, '两个菜单共享倍率缓存');
+  h.modelMultipliers.clear();
+  h.comateModelMultipliers = async () => { throw new Error('目录暂不可用'); };
+  const fallback = await h.quota({ sessionId: 'native' });
+  assert.equal(fallback.multipliers['GLM-5.3-Flash'], 0.2);
+  assert.equal(fallback.multipliers['ERNIE-Light-DT-1.0'], undefined);
+});
+
+test('百度完整倍率补全不向其它网关发送 Comate 认证', async t => {
+  const h = Object.create(HarnessService.prototype);
+  h.baiduCredentials = async () => ({ baseURL: 'https://comate.test', username: 'alice', token: 'login' });
+  t.mock.method(globalThis, 'fetch', () => assert.fail('不同网关不应发起补全请求'));
+  assert.equal((await h.comateModelMultipliers({ baseURL: 'https://other.test', username: '', token: 'key' })).size, 0);
+  h.baiduCredentials = async () => null;
+  assert.equal((await h.comateModelMultipliers({ baseURL: 'https://comate.test', username: '', token: 'key' })).size, 0);
+});
+
 test('构建后的模型菜单显示计费倍数，桌面与窄屏不截断倍率，选择时仍使用原始模型 ID', async () => {
   const require = createRequire(resolve('node_modules/@deepseek-ai/dsh-client-ui-skill/package.json'));
   const runtime = await build({ stdin: { contents: `
@@ -206,11 +249,12 @@ window.mountNativeLabels = () => {
   createRoot(document.querySelector('#native-root')).render(React.createElement('div', { role: 'menu' },
     ...[
       { provider: { id: 'baidu-oneapi' }, model: { id: 'ERNIE-Light-DT-1.0', name: 'ERNIE-Light-DT-1.0' }, placement: 'option' },
+      { provider: { id: 'baidu-oneapi' }, model: { id: 'Kimi-K2.7-Code', name: 'Kimi-K2.7-Code' }, placement: 'option' },
       { provider: { id: 'baidu-oneapi' }, model: { id: 'unknown', name: '未知模型' }, placement: 'option' },
       { provider: { id: 'zai-coding-cn' }, model: { id: 'GLM-5.4', name: 'GLM-5.4' }, placement: 'option' },
     ].map(props => React.createElement('div', { role: 'menuitem', key: props.model.id },
       React.createElement(window.client.NativeModelLabel, { ...props, sessionId: 'bound',
-        readQuota: async () => ({ kind: 'balance', multipliers: { 'ERNIE-Light-DT-1.0': 0.1 } }),
+        readQuota: async () => ({ kind: 'balance', multipliers: { 'ERNIE-Light-DT-1.0': 0.5, 'Kimi-K2.7-Code': 1 } }),
         resolveText: text => text, t: (key, params) => '计费 ' + params?.value })))));
 };
 window.mountModel = catalog => {
@@ -236,11 +280,12 @@ body{margin:24px;background:#202124;color:#eee;font:14px sans-serif}#root{positi
 </style><div id="root"></div>`);
     await page.addScriptTag({ content: runtime.outputFiles[0].text });
     await page.addScriptTag({ content: await readFile('dist/client.js', 'utf8') });
-    await page.evaluate(async () => {
+    await page.evaluate(async supplemental => {
       await window.client.apply({ effect: execute => execute(), inject() {},
         remote: { $mount: async () => () => {} }, locale: { register: () => () => {} } });
       window.mountModel({
         models: [
+          ...supplemental,
           { id: 'GLM-5.3-Flash', label: 'GLM-5.3-Flash', resolved: 'GLM-5 系列原生多模态模型，支持复杂编码任务。', billingMultiplier: 0.2 },
           { id: 'GLM-5.3', label: 'GLM-5.3', resolved: '适用于复杂编码任务', billingMultiplier: 1 },
           { id: 'gpt-6.1-sol-满血版', label: '6.1 Sol 满血版', resolved: '高性能模型，专注复杂编程与 Agent 工作流。', billingMultiplier: 0.1 },
@@ -250,18 +295,23 @@ body{margin:24px;background:#202124;color:#eee;font:14px sans-serif}#root{positi
         defaultModel: { id: 'gpt-6.1-sol-满血版', label: '6.1 Sol 满血版' },
         thinkingOptions: [], configOptions: [], error: null,
       });
-    });
+    }, [
+      { id: dshModelId('baidu-oneapi', 'ERNIE-Light-DT-1.0'), label: 'ERNIE-Light-DT-1.0', resolved: 'baidu-oneapi (DSH) · ERNIE-Light-DT-1.0', billingMultiplier: 0.5 },
+      { id: dshModelId('baidu-oneapi', 'Kimi-K2.7-Code'), label: 'Kimi-K2.7-Code', resolved: 'baidu-oneapi (DSH) · Kimi-K2.7-Code', billingMultiplier: 1 },
+    ]);
     await mkdir('.cache', { recursive: true });
     for (const width of [900, 414]) {
       await page.setViewportSize({ width, height: 640 });
       await page.locator('.hp-chip').click();
       await page.locator('.hp-menu .hp-cell').first().click();
+      await expect(page.getByRole('menuitemradio', { name: /ERNIE-Light-DT-1.0.*计费 0.5×/ })).toBeVisible();
+      await expect(page.getByRole('menuitemradio', { name: /Kimi-K2.7-Code.*计费 1×/ })).toBeVisible();
       await expect(page.getByRole('menuitemradio', { name: /GLM-5.3-Flash.*计费 0.2×/ })).toBeVisible();
       await expect(page.getByRole('menuitemradio', { name: /6.1 Sol 满血版.*计费 0.1×/ })).toBeVisible();
       await expect(page.getByRole('menuitemradio', { name: /未知倍数模型/ }).locator('.hp-option-billing')).toHaveCount(0);
       assert.equal(await page.locator('.hp-option-billing').evaluateAll(nodes => nodes.every(node => node.scrollWidth <= node.clientWidth)), true);
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
-      await page.screenshot({ path: resolve(`.cache/oneapi-model-billing-${width === 414 ? 'mobile' : 'desktop'}.png`) });
+      await page.screenshot({ path: resolve(`.cache/comate-rates-harness-${width === 414 ? 'mobile' : 'desktop'}.png`) });
       await page.keyboard.press('Escape');
     }
     await page.locator('.hp-chip').click();
@@ -272,11 +322,12 @@ body{margin:24px;background:#202124;color:#eee;font:14px sans-serif}#root{positi
     await page.setViewportSize({ width: 414, height: 640 });
     await page.setContent('<style>body{background:#26272a;color:#eee;font:16px sans-serif} [role=menuitem]{padding:16px;width:300px}</style><div id="native-root"></div>');
     await page.evaluate(() => window.mountNativeLabels());
-    await expect(page.getByRole('menuitem', { name: /ERNIE-Light-DT-1.0.*计费 0.1×/ })).toBeVisible();
+    await expect(page.getByRole('menuitem', { name: /ERNIE-Light-DT-1.0.*计费 0.5×/ })).toBeVisible();
+    await expect(page.getByRole('menuitem', { name: /Kimi-K2.7-Code.*计费 1×/ })).toBeVisible();
     await expect(page.getByRole('menuitem', { name: '未知模型', exact: true })).toBeVisible();
     await expect(page.getByRole('menuitem', { name: 'GLM-5.4', exact: true })).toBeVisible();
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
-    await page.screenshot({ path: resolve('.cache/native-model-billing-mobile.png') });
+    await page.screenshot({ path: resolve('.cache/comate-native-rates-mobile.png') });
     assert.deepEqual(errors, []);
   } finally { await browser.close(); }
 });

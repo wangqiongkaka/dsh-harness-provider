@@ -252,7 +252,11 @@ Antigravity 可执行文件通过启动环境变量配置：`AGY_BIN`（默认 `
 
 `oneApiQuota: true` 时，输入栏的额度入口显示该账户在 OneAPI 网关上的人民币余额，展开可查看余额明细（网关只提供一个剩余金额，全部计入“充值余额”）；展开底部显示来源。读取方式：`GET {ANTHROPIC_BASE_URL}/openapi/v3/user/quota?username=…`，请求头 `Authorization: Bearer <令牌>`。ducc 不在磁盘保存这里所需的用户名和令牌，只在启动 Claude Code 时注入进程环境（`BAIDU_CC_USERNAME`、`DUCC_AUTH_TOKEN`、`ANTHROPIC_BASE_URL`），因此插件从**正在运行的会话进程**的环境读取凭据（ducc 读其 Claude Code 引擎进程的 `BAIDU_CC_USERNAME`、`DUCC_AUTH_TOKEN`、`ANTHROPIC_BASE_URL`；ducx 读其 Codex 引擎进程的 `DUCX_USERNAME`、`ONEAPI_AUTH_TOKEN`，网关地址取该进程 Codex 主目录下 `config.toml` 中 `[model_providers.oneapi]` 的 `base_url`）；没有任何该 Harness 的会话在运行时读不到凭据，额度入口不显示数值（上次读到的余额在下次回合结束刷新后隐藏），不会显示 0。接口返回无限额（`is_unlimited`）时同样不显示。余额在回合结束后刷新，读取沿用外部 Harness 的额度缓存。
 
-同一开关也会在 ducc／ducx 的模型选择列表和委派模型列表中展示计费倍数，例如“计费 0.2×”。插件复用上述凭据，以 `POST /openapi/v2/available_models`（JSON 请求体 `{}`）读取每个模型的 `capability.ratio`，按原始模型 ID 匹配，保留模型名称与说明；`price_type` 分类不参与倍数推算。倍数查询按网关账号共享缓存，使用 `catalogCacheSeconds` 的有效期。没有凭据、接口失败或模型未提供有效倍数时省略标记，模型仍可正常选择；DSH 外部模型不显示 OneAPI 倍数。
+ID 为 `ducc`（Claude Code 底座）和 `ducx`（Codex 底座）的自定义 Harness，模型及委派选择列表同步 Comate 对应设置页，并显示目录提供的计费倍率；此目录同步独立于 `oneApiQuota` 开关。Ducc 合并账号可用目录与内部 Stack，Ducx 从全量目录按 `support_codex` 和当前工作目录的外部模型权限过滤。目录查询携带仓库和嵌套仓库信息，按账号、目录及 Harness 缓存，使用 `catalogCacheSeconds`。新增模型使用原始 ID 交给相应适配器，终端的精简模型菜单不会限制 Harness 列表；已开启的 DSH 外部模型继续额外提供。
+
+上述同步需要本机已安装 Comate，并存在可确定的 Ducc／Ducx 登录账号。插件运行时读取本机 Comate 安装包的目录认证信息，不内置或保存密钥；安装包格式不兼容、未登录或目录请求失败时提示原因，已有会话继续使用原模型。
+
+其它启用 `oneApiQuota` 的自定义 Harness 仍复用上述网关凭据，以 `POST /openapi/v2/available_models`（JSON 请求体 `{}`）读取每个模型的 `capability.ratio`，按原始模型 ID 匹配；`price_type` 分类不参与倍数推算。查询按网关账号共享缓存，使用 `catalogCacheSeconds`。没有凭据、接口失败或模型未提供有效倍数时省略标记；DSH 外部模型不使用这份倍率。
 
 从图形界面启动 DSH 时，插件会读取登录 shell 的环境；PATH 保留 DSH 自身的条目，并追加 shell 中的其他目录（如 nvm、pnpm），因此 `codexCommand` 可以指向 nvm 安装的 `#!/usr/bin/env node` 脚本。
 
@@ -353,4 +357,4 @@ DSH `0.2.2-rc.2` 的 macOS 桌面发行包已验证类型检查、构建和全�
 
 本项目采用 [MIT License](LICENSE)。第三方依赖许可见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 
-DSH 原生的 `baidu-oneapi` 模型使用模型配置中的 API Key 查询计费倍率，并复用 Ducc 登录查询余额。启用 `oneApiQuota` 的 Ducc／Ducx 也优先复用此模型配置 Key 查询倍率，共享查询缓存；缺少该配置时沿用原有凭据读取方式。优先使用运行中的 Ducc／Ducx 凭据；没有运行进程时，读取 Ducc 的 `~/.comate/login-user/<用户名>` 登录令牌和 `~/.baidu-cc/baidu-cc/settings.json` 网关地址。仅存在一个本地登录账号时采用该账号；登录信息缺失、过期或账号不唯一时不显示余额。
+DSH 原生的 `baidu-oneapi` 模型使用模型配置中的 API Key 查询计费倍率，并复用 Ducc 登录查询余额。百度原生模型和 Harness 中的百度 DSH 外部模型，优先使用账号目录明确返回的倍率；确认与本机 Comate 登录使用同一网关时，从完整目录按精确模型 ID 补齐缺失项，不通过“内部”等后缀推算倍率。补全失败仍保留账号目录已有的倍率。Ducc／Ducx Harness 自身的目录和倍率同步 Comate。账号凭据优先取自运行中的 Ducc／Ducx；没有运行进程时，读取 Ducc 的 `~/.comate/login-user/<用户名>` 登录令牌和 `~/.baidu-cc/baidu-cc/settings.json` 网关地址。仅存在一个本地登录账号时采用该账号；登录信息缺失、过期或账号不唯一时不显示余额。

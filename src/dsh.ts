@@ -39,6 +39,7 @@ import { Bindings, DISCUSSION_PERMISSION, rememberedDefaults, type Binding, type
 import { AcpAdapter, SUBAGENT_ENTRY_LIMIT, SUBAGENT_LIMIT, SUBAGENT_OUTPUT_LIMIT, modelValue } from './acp-adapter.js';
 import { antigravityProfile, claudeProfile, codexProfile } from './acp-profiles.js';
 import { ClaudeDshModels, isDshModel, dshModelRoute } from './claude-dsh-models.js';
+import { ComateModels, fetchComateModelMultipliers } from './comate-models.js';
 import { DshRunner, linkedDirectories, linkedWorkspaces, unwrap } from './dsh-runner.js';
 import { QueuedTurns } from './queued-turns.js';
 import { fetchNativeQuota, nativeQuotaRoute, parseAccountBalance, type NativeRoute, type Quota, type QuotaWindow } from './native-quota.js';
@@ -94,10 +95,16 @@ export async function apply(ctx: Context, config: ReturnType<typeof Config> = Co
       const credentials = entry.kind === 'codex' ? async () => await findDucxCredentials() ?? findDuccLoginCredentials()
         : async () => await findDuccCredentials() ?? findDuccLoginCredentials();
       const oneApiQuota = () => (override()?.oneApiQuota ?? entry.oneApiQuota) ? { credentials } : undefined;
-      const options = { harnessId: entry.id, command: entry.command, configDir: entry.configDir, args: entry.args, env: entry.env, isolated: true, environment, settings,
+      const comateModels = (entry.id === 'ducx' && entry.kind === 'codex') || (entry.id === 'ducc' && entry.kind === 'claude-code')
+        ? new ComateModels(credentials, () => settings().catalogCacheSeconds) : undefined;
+      const options = { comateModels, harnessId: entry.id, command: entry.command, configDir: entry.configDir, args: entry.args, env: entry.env, isolated: true, environment, settings,
         dshModels, dshModelsEnabled: () => override()?.dshModels ?? entry.dshModels, get oneApiQuota() { return oneApiQuota(); } };
       adapters[entry.id] = new AcpAdapter({ profile: entry.kind === 'codex' ? codexProfile(options) : claudeProfile(options), environment });
       metadata[entry.id] = { label: entry.label, kind: entry.kind, ...(entry.color ? { color: entry.color } : {}), dshModels: entry.dshModels, oneApiQuotaYaml: entry.oneApiQuota,
+        ...(comateModels ? { modelMultipliers: async (cwd: string) => new Map((await comateModels.models(entry.kind, cwd)).flatMap(model => {
+          const ratio = model.capability?.ratio?.match(/^(\d+(?:\.\d+)?)x$/i);
+          return ratio && Number.isFinite(Number(ratio[1])) ? [[model.model, Number(ratio[1])] as const] : [];
+        })) } : {}),
         get oneApiQuota() { return oneApiQuota(); } };
     }
     new HarnessService(scope, resolve(config.root ?? resolve(process.env.DSH_HOME ?? resolve(homedir(), '.dsh'), 'harness-plugin')), adapters, settings, metadata);
@@ -163,6 +170,7 @@ export interface ExternalHarnessMetadata {
   oneApiQuota?: { credentials(): Promise<OneApiCredentials | null> };
   /** A custom Harness's YAML `oneApiQuota`, shown on the settings page beside its override. */
   oneApiQuotaYaml?: boolean;
+  modelMultipliers?(cwd: string): Promise<Map<string, number>>;
 }
 const BUILTIN_HARNESS_METADATA: Record<BuiltinExternalHarness, ExternalHarnessMetadata> = {
   codex: { label: 'Codex', kind: 'codex', dshModels: true },
@@ -1531,9 +1539,9 @@ export class HarnessService extends TypertRemoteService {
     }
     const oneApiQuota = this.metaOf(binding.harness)?.oneApiQuota;
     const [multipliers, baiduRates] = await Promise.all([
-      this.billingMultipliers(() => oneApiQuota && (binding.harness === 'ducc' || binding.harness === 'ducx')
+      this.metaOf(binding.harness)?.modelMultipliers?.(binding.cwd).catch(() => new Map<string, number>()) ?? this.billingMultipliers(() => oneApiQuota && (binding.harness === 'ducc' || binding.harness === 'ducx')
         ? this.baiduModelCredentials() : oneApiQuota?.credentials()),
-      baiduModels.size ? this.billingMultipliers(() => this.baiduModelCredentials()) : new Map<string, number>(),
+      baiduModels.size ? this.billingMultipliers(() => this.baiduModelCredentials(), true) : new Map<string, number>(),
     ]);
     return {
       models: catalog.models.map(model => {
@@ -1569,14 +1577,25 @@ export class HarnessService extends TypertRemoteService {
   }
 
   /** Price metadata is optional: a missing login or failed price request must not hide the Harness's models. */
-  private async billingMultipliers(read: () => Promise<OneApiCredentials | null> | undefined): Promise<Map<string, number>> {
+  private async comateModelMultipliers(credentials: OneApiCredentials): Promise<Map<string, number>> {
+    const account = await this.baiduCredentials();
+    // The installed Comate credentials must never be sent to another provider's endpoint.
+    if (!account || new URL(account.baseURL).origin !== new URL(credentials.baseURL).origin) return new Map();
+    return fetchComateModelMultipliers(credentials.baseURL);
+  }
+
+  private async billingMultipliers(read: () => Promise<OneApiCredentials | null> | undefined, complete = false): Promise<Map<string, number>> {
     try {
       const credentials = await read();
       if (!credentials) return new Map();
-      const key = createHash('sha256').update(JSON.stringify([credentials.baseURL, credentials.username, credentials.token])).digest('hex');
+      const key = createHash('sha256').update(JSON.stringify([credentials.baseURL, credentials.username, credentials.token, complete])).digest('hex');
       const cached = this.modelMultipliers.get(key);
       if (cached && cached.until > Date.now()) return await cached.work;
-      const entry = { until: Infinity, work: fetchOneApiModelMultipliers(credentials).then(rates => {
+      const entry = { until: Infinity, work: fetchOneApiModelMultipliers(credentials).then(async rates => {
+        if (complete) {
+          const full = await this.comateModelMultipliers(credentials).catch(() => new Map<string, number>());
+          rates = new Map([...full, ...rates]);
+        }
         entry.until = Date.now() + this.settings().catalogCacheSeconds * 1000;
         return rates;
       }, error => {
@@ -1987,7 +2006,7 @@ export class HarnessService extends TypertRemoteService {
       const key = createHash('sha256').update(JSON.stringify(credentials)).digest('hex');
       const [balance, rates] = await Promise.all([
         credentials ? this.cachedQuota(`baidu-oneapi\0${key}`, () => fetchOneApiQuota(credentials, 'baidu-oneapi')).catch(() => null) : null,
-        this.billingMultipliers(() => this.baiduModelCredentials()),
+        this.billingMultipliers(() => this.baiduModelCredentials(), true),
       ]);
       if (!rates.size) return balance;
       const multipliers = Object.fromEntries(rates);

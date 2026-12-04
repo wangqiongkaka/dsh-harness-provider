@@ -19,6 +19,7 @@ import { CodexRpc } from './codex-rpc.js';
 import { ClaudeInspector, ClaudeNotInstalledError, isCommandInstalled, resolveClaudeExecutable, resolveConfigDir, withClaudeConfigDir, withNodeOnPath, withReclaudeEnvironment, withUserShellEnvironment } from './claude-sdk.js';
 import type { AcpLimits, AcpProfile } from './acp-adapter.js';
 import { fetchOneApiQuota, type OneApiCredentials } from './oneapi-quota.js';
+import type { ComateModels } from './comate-models.js';
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 const bundled = (name: string) => fileURLToPath(new URL(`./${name}`, import.meta.url));
@@ -183,13 +184,14 @@ const limitsOf = (settings: SettingsSource) => (): Partial<AcpLimits> => {
  * Both agents would otherwise spend a model request on naming every new session; DSH keeps its own titles, so the
  * native thread is named after the first prompt line instead. `command` pins the executable over the live setting.
  */
-export function codexProfile(options: { harnessId?: string; command?: string; configDir?: string; args?: readonly string[]; env?: Readonly<Record<string, string>>; isolated?: boolean; environment: NodeJS.ProcessEnv; settings?: SettingsSource; dshModels?: ClaudeDshModels; dshModelsEnabled?: () => boolean; oneApiQuota?: OneApiQuotaProbe }): AcpProfile {
+export function codexProfile(options: { harnessId?: string; command?: string; configDir?: string; args?: readonly string[]; env?: Readonly<Record<string, string>>; isolated?: boolean; environment: NodeJS.ProcessEnv; settings?: SettingsSource; dshModels?: ClaudeDshModels; dshModelsEnabled?: () => boolean; oneApiQuota?: OneApiQuotaProbe; comateModels?: Pick<ComateModels, 'models'> }): AcpProfile {
   const settings = options.settings ?? defaultSettings;
   const command = () => options.command ?? (options.isolated ? '' : settings().codexCommand);
   const configDir = () => options.configDir ?? (options.isolated ? undefined : settings().codexConfigDir?.trim() || undefined);
   const configuredEnvironment = (raw: NodeJS.ProcessEnv) => {
     const env = applyCustomEnv(raw, options.env);
     delete env.DSH_CODEX_EXTRA_ARGS;
+    if (!options.comateModels) delete env.DSH_COMATE_MODELS;
     delete env.DSH_CODEX_GATEWAY_URL;
     delete env.DSH_CODEX_GATEWAY_TOKEN;
     delete env.DSH_CODEX_MODEL;
@@ -204,14 +206,15 @@ export function codexProfile(options: { harnessId?: string; command?: string; co
     showThoughts: false,
     nativeSubagents: true,
     isInstalled: () => isCommandInstalled(command(), configuredEnvironment(options.environment)),
-    ...(options.dshModels ? {
-      modelCatalog: async () => options.dshModelsEnabled?.() === false ? undefined : options.dshModels!.catalog(),
-      modelEnvironment: (model, thinking) => isDshModel(model) ? options.dshModels!.codexEnvironment(model!.id, thinking) : Promise.resolve({}),
+    ...(options.dshModels || options.comateModels ? {
+      modelCatalog: async () => options.dshModelsEnabled?.() === false ? undefined : options.dshModels?.catalog(),
+      modelEnvironment: async (model, thinking, cwd) => isDshModel(model) ? options.dshModels!.codexEnvironment(model!.id, thinking)
+        : options.comateModels ? { DSH_COMATE_MODELS: JSON.stringify(await options.comateModels.models('codex', cwd ?? process.cwd())) } : {},
       authRequest: env => env.DSH_CODEX_GATEWAY_URL && env.DSH_CODEX_GATEWAY_TOKEN ? {
         methodId: 'gateway',
         _meta: { gateway: { baseUrl: env.DSH_CODEX_GATEWAY_URL, headers: { Authorization: `Bearer ${env.DSH_CODEX_GATEWAY_TOKEN}` }, providerName: 'DSH' } },
       } : undefined,
-      close: () => options.dshModels!.close(),
+      close: async () => { await options.dshModels?.close(); },
     } : {}),
     // codex-acp reads no instructions from session/new, but merges CODEX_CONFIG into every thread/start and thread/resume; as
     // developer instructions the interaction, feedback and Host instructions stay out of the user's messages and survive compaction.
@@ -340,7 +343,7 @@ export function claudeRateLimitSnapshot(rateLimit: unknown): HarnessAccountSnaps
       : window])) });
 }
 
-export function claudeProfile(options: { harnessId?: string; environment: NodeJS.ProcessEnv; command?: string; configDir?: string; args?: readonly string[]; env?: Readonly<Record<string, string>>; isolated?: boolean; settings?: SettingsSource; dshModels?: ClaudeDshModels; dshModelsEnabled?: () => boolean; oneApiQuota?: OneApiQuotaProbe }): AcpProfile {
+export function claudeProfile(options: { harnessId?: string; environment: NodeJS.ProcessEnv; command?: string; configDir?: string; args?: readonly string[]; env?: Readonly<Record<string, string>>; isolated?: boolean; settings?: SettingsSource; dshModels?: ClaudeDshModels; dshModelsEnabled?: () => boolean; oneApiQuota?: OneApiQuotaProbe; comateModels?: Pick<ComateModels, 'models'> }): AcpProfile {
   const settings = options.settings ?? defaultSettings;
   // An empty setting means unset: the environment variable and the usual install locations still apply.
   const command = () => options.command ?? (options.isolated ? undefined : (settings().claudeCommand || undefined));
@@ -348,6 +351,7 @@ export function claudeProfile(options: { harnessId?: string; environment: NodeJS
   const configuredEnvironment = (raw: NodeJS.ProcessEnv) => {
     const env = withClaudeConfigDir(applyCustomEnv(raw, options.env), configDir());
     delete env.DSH_CLAUDE_EXTRA_ARGS;
+    if (!options.comateModels) delete env.DSH_COMATE_MODELS;
     return env;
   };
   const executable = (env: NodeJS.ProcessEnv) => {
@@ -361,10 +365,11 @@ export function claudeProfile(options: { harnessId?: string; environment: NodeJS
       if (options.isolated && !command()) return false;
       try { resolveClaudeExecutable(configuredEnvironment(options.environment), command()); return true; } catch { return false; }
     },
-    ...(options.dshModels ? {
-      modelCatalog: async () => options.dshModelsEnabled?.() === false ? undefined : options.dshModels!.catalog(),
-      modelEnvironment: (model, thinking) => isDshModel(model) ? options.dshModels!.environment(model!.id, thinking) : Promise.resolve({}),
-      close: () => options.dshModels!.close(),
+    ...(options.dshModels || options.comateModels ? {
+      modelCatalog: async () => options.dshModelsEnabled?.() === false ? undefined : options.dshModels?.catalog(),
+      modelEnvironment: async (model, thinking, cwd) => isDshModel(model) ? options.dshModels!.environment(model!.id, thinking)
+        : options.comateModels ? { DSH_COMATE_MODELS: JSON.stringify(await options.comateModels.models('claude-code', cwd ?? process.cwd())) } : {},
+      close: async () => { await options.dshModels?.close(); },
     } : {}),
     protocolVersion: 2,
     spawn: raw => {
