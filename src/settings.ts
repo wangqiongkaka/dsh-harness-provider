@@ -4,7 +4,7 @@
  * snapshot on every use, so an edit applies to the next request, cache fill or session without a restart.
  */
 import Schema from '@deepseek-ai/schemastery';
-import { CUSTOM_HARNESS_ID_PATTERN, EXTERNAL_HARNESS_ID_PATTERN, HARNESS_SELECTION_PATTERN, HEX_COLOR_PATTERN } from './contracts.js';
+import { CUSTOM_HARNESS_ID_PATTERN, EXTERNAL_HARNESS_ID_PATTERN, HARNESS_SELECTION_PATTERN } from './contracts.js';
 import { feedbackInstructions } from './feedback.js';
 
 // No `.max(Infinity)` for an unbounded field: DSH Settings sends the schema as JSON, where Infinity becomes null and the
@@ -21,17 +21,14 @@ const customHarnessSchema = Schema.object({
   dshModels: Schema.boolean().default(false),
   /** The Harness sits in front of a OneAPI gateway (ducc): its account quota is the gateway's yuan balance. */
   oneApiQuota: Schema.boolean().default(false),
-  color: Schema.string().pattern(HEX_COLOR_PATTERN),
 });
 /** A built-in Harness's display name (empty keeps the default) and whether its pickers hide it; bound sessions keep working. */
 const builtinHarnessSchema = Schema.object({ label: Schema.string(), hidden: Schema.boolean() });
 /**
- * Page-editable display options of a custom Harness, keyed by its `id`; unset fields keep the YAML entry's value. Launch
- * fields (command, args, env, configDir) stay YAML-only: a page-editable field is writable by every remote connection.
+ * Page-editable display name and visibility of a custom Harness, keyed by its `id`; an unset name keeps the YAML entry's. Everything
+ * else (launch fields, DSH models, OneAPI quota) stays YAML-only: a page-editable field is writable by every remote connection.
  */
-const customHarnessOverrideSchema = Schema.object({
-  label: Schema.string(), color: Schema.string().pattern(HEX_COLOR_PATTERN), hidden: Schema.boolean(), dshModels: Schema.boolean(), oneApiQuota: Schema.boolean(),
-});
+const customHarnessOverrideSchema = Schema.object({ label: Schema.string(), hidden: Schema.boolean() });
 export const Config = Schema.object({
   /** Plugin state directory; not live, since sidecars would have to move with it. */
   root: Schema.string(),
@@ -82,7 +79,6 @@ export interface NormalizedCustomHarness {
   env?: Record<string, string>;
   dshModels: boolean;
   oneApiQuota: boolean;
-  color?: string;
 }
 /** Deduplicates custom harnesses by `id` (keeping the first) and normalizes optional fields. */
 export function normalizeCustomHarnesses(entries: readonly CustomHarnessEntry[] | undefined): NormalizedCustomHarness[] {
@@ -108,7 +104,6 @@ export function normalizeCustomHarnesses(entries: readonly CustomHarnessEntry[] 
       ...(env ? { env } : {}),
       dshModels: entry.dshModels === true,
       oneApiQuota: entry.oneApiQuota === true,
-      ...(entry.color ? { color: entry.color } : {}),
     });
   }
   return normalized;

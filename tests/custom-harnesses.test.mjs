@@ -33,7 +33,7 @@ function executeTool(tools, args) {
 test('customHarnesses 配置校验、JSON 往返与归一化去重正确生效', () => {
   assert.deepEqual(defaultSettings().customHarnesses, []);
   const sample = [
-    { id: 'ducx', label: '百度 Codex', kind: 'codex', command: 'ducx', configDir: '~/ducx-home', args: ['--profile', 'work'], env: { DUCX_TOKEN: 'secret' }, color: '#2932E1' },
+    { id: 'ducx', label: '百度 Codex', kind: 'codex', command: 'ducx', configDir: '~/ducx-home', args: ['--profile', 'work'], env: { DUCX_TOKEN: 'secret' } },
     { id: 'ducc', kind: 'claude-code', command: 'ducc', dshModels: true },
   ];
   const parsed = Config['~standard'].validate({ customHarnesses: sample, defaultHarness: 'ducx', delegateHarnesses: ['dsh', 'ducx'], discussHarnesses: ['ducx', 'ducc'] });
@@ -49,8 +49,6 @@ test('customHarnesses 配置校验、JSON 往返与归一化去重正确生效',
   for (const invalid of [
     { customHarnesses: [{ id: 'ducx', kind: 'antigravity', command: 'agy' }] },
     { customHarnesses: [{ id: 'ducx', kind: 'codex', command: '   ' }] },
-    { customHarnesses: [{ id: 'ducx', kind: 'codex', command: 'ducx', color: 'red' }] },
-    { customHarnesses: [{ id: 'ducx', kind: 'codex', command: 'ducx', color: '#12345' }] },
     { discussHarnesses: ['dsh'] },
     { discussHarnesses: ['last'] },
     { discussHarnesses: ['harness'] },
@@ -59,12 +57,12 @@ test('customHarnesses 配置校验、JSON 往返与归一化去重正确生效',
   }
 
   const normalized = normalizeCustomHarnesses([
-    { id: 'ducx', label: '  ', kind: 'codex', command: ' /opt/ducx ', configDir: '  ', args: [], env: {}, dshModels: true, color: '#2932E1' },
+    { id: 'ducx', label: '  ', kind: 'codex', command: ' /opt/ducx ', configDir: '  ', args: [], env: {}, dshModels: true },
     { id: 'ducx', label: 'Duplicate', kind: 'claude-code', command: 'other', dshModels: true },
     { id: 'ducc', label: '百度 Claude', kind: 'claude-code', command: 'ducc' },
   ]);
   assert.deepEqual(normalized, [
-    { id: 'ducx', label: 'ducx', kind: 'codex', command: '/opt/ducx', dshModels: true, oneApiQuota: false, color: '#2932E1' },
+    { id: 'ducx', label: 'ducx', kind: 'codex', command: '/opt/ducx', dshModels: true, oneApiQuota: false },
     { id: 'ducc', label: '百度 Claude', kind: 'claude-code', command: 'ducc', dshModels: false, oneApiQuota: false },
   ]);
 });
@@ -332,7 +330,7 @@ test('HarnessService 全链路支持自定义 Harness 并处理配置隔离、�
   const rawSettings = {
     ...defaultSettings(),
     customHarnesses: [
-      { id: 'ducx', label: '百度 Codex', kind: 'codex', command: 'ducx', env: { TOP_SECRET: 'token-123' }, color: '#2932E1' },
+      { id: 'ducx', label: '百度 Codex', kind: 'codex', command: 'ducx', env: { TOP_SECRET: 'token-123' } },
       { id: 'ducc', label: '百度 Claude', kind: 'claude-code', command: 'ducc', dshModels: true },
       { id: 'missing-custom', label: '已下线', kind: 'codex', command: 'missing-custom' },
     ],
@@ -369,7 +367,7 @@ test('HarnessService 全链路支持自定义 Harness 并处理配置隔离、�
         }, () => rawSettings, {
           codex: { label: 'Codex', kind: 'codex' },
           'claude-code': { label: 'Claude Code', kind: 'claude-code' },
-          ducx: { label: '百度 Codex', kind: 'codex', color: '#2932E1' },
+          ducx: { label: '百度 Codex', kind: 'codex' },
           ducc: { label: '百度 Claude', kind: 'claude-code', dshModels: true },
           'missing-custom': { label: '已下线', kind: 'codex' },
         });
@@ -383,9 +381,9 @@ test('HarnessService 全链路支持自定义 Harness 并处理配置隔离、�
       { id: 'dsh', label: 'DSH 原生', kind: 'dsh' },
       { id: 'codex', label: 'Codex', kind: 'codex' },
       { id: 'claude-code', label: 'Claude Code', kind: 'claude-code' },
-      { id: 'ducx', label: '百度 Codex', kind: 'codex', color: '#2932E1', custom: { label: '百度 Codex', color: '#2932E1', dshModels: false, oneApiQuota: false } },
-      { id: 'ducc', label: '百度 Claude', kind: 'claude-code', custom: { label: '百度 Claude', dshModels: true, oneApiQuota: false } },
-      { id: 'missing-custom', label: '已下线', kind: 'codex', custom: { label: '已下线', dshModels: false, oneApiQuota: false } },
+      { id: 'ducx', label: '百度 Codex', kind: 'codex', custom: { label: '百度 Codex' } },
+      { id: 'ducc', label: '百度 Claude', kind: 'claude-code', custom: { label: '百度 Claude' } },
+      { id: 'missing-custom', label: '已下线', kind: 'codex', custom: { label: '已下线' } },
     ]);
     assert.deepEqual(await h.managedHarnesses({}), [
       { id: 'dsh', label: 'DSH 原生' },
@@ -482,7 +480,7 @@ document.head.append(Object.assign(document.createElement('style'), { textConten
 const catalog = [
   { id: 'dsh', label: 'DSH 原生', kind: 'dsh' },
   { id: 'codex', label: 'Codex', kind: 'codex' },
-  { id: 'ducx', label: '百度 Codex', kind: 'codex', color: '#2932E1' },
+  { id: 'ducx', label: '百度 Codex', kind: 'codex' },
   { id: 'ducc', label: '百度 Claude', kind: 'claude-code' },
 ];
 const useSessions = pick => pick({ byId: {
@@ -552,10 +550,10 @@ createRoot(document.querySelector('#root')).render(<App />);`,
     const delegateRow = page.locator('#settings-host .hp-set-row').filter({ hasText: '委派默认目标' });
     assert.deepEqual(await delegateRow.getByRole('checkbox').allTextContents(), ['DSH 原生', 'Codex', '百度 Codex']);
 
-    // 动态侧边栏样式包含自定义图标与十六进制高亮色
+    // 动态侧边栏样式：自定义 Harness 的图标与高亮色沿用同底座内置 Harness
     const css = await page.evaluate(() => window.dynamicStyle());
-    assert.match(css, /\[data-hp-harness="ducx"\][\s\S]*?#2932E1/);
-    assert.match(css, /\[data-hp-harness="ducc"\][\s\S]*?#D97757/);
+    assert.match(css, /\[data-hp-harness="ducx"\][^{]*\{[^}]*background:#10A37F/);
+    assert.match(css, /\[data-hp-harness="ducc"\][^{]*\{[^}]*background:#D97757/);
   } finally {
     await browser.close();
   }
@@ -583,12 +581,12 @@ test('apply 注入自定义 Harness 并保持默认插件入口行为', async ()
       apply: scope => applyHost(scope, PluginConfig({
         root,
         customHarnesses: [{ id: 'ducx', label: '百度 Codex', kind: 'codex', command: 'ducx-entry', color: '#2932E1' }],
-        customHarnessOverrides: { ducx: { label: 'Codex 内网', color: '#112233', hidden: true } },
+        customHarnessOverrides: { ducx: { label: 'Codex 内网', color: '#112233', hidden: true, dshModels: true, oneApiQuota: true } },
       })),
     });
     const catalog = await ctx.harness.harnessCatalog({});
-    assert.deepEqual(catalog.find(entry => entry.id === 'ducx'), { id: 'ducx', label: 'Codex 内网', kind: 'codex', color: '#112233',
-      custom: { label: '百度 Codex', color: '#2932E1', dshModels: false, oneApiQuota: false } }, '页面覆盖值生效，同时附带 YAML 原值供设置页对照');
+    assert.deepEqual(catalog.find(entry => entry.id === 'ducx'), { id: 'ducx', label: 'Codex 内网', kind: 'codex', custom: { label: '百度 Codex' } },
+      '页面名称覆盖生效并附带 YAML 名称；旧配置残留的颜色与开关被忽略');
     assert.ok(!(await ctx.harness.availableHarnesses({})).includes('ducx'), '页面隐藏的自定义 Harness 不进选择列表');
   } finally {
     process.env.PATH = previousPath;

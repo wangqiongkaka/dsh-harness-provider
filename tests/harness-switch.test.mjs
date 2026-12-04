@@ -39,7 +39,6 @@ async function createServiceFixture({
   defaultHarness = 'last',
   providers = [{ id: 'deepseek-official', name: 'DeepSeek' }],
   defaultModelSelection = { provider: 'deepseek-official', model: 'deepseek-chat' },
-  customHarnessOverrides = {},
 } = {}) {
   const root = await mkdtemp(join(tmpdir(), 'harness-switch-'));
   const ctx = new Context();
@@ -129,7 +128,7 @@ async function createServiceFixture({
     ducx: { isInstalled: () => true, inspect: async () => inspectReady('codex'), async open() { return { ok: true, value: { async close() {} } }; }, async close() {} },
   };
   const mergedMeta = { ducx: { label: '百度 Codex', kind: 'codex' }, ...metadata };
-  const settings = () => ({ defaultHarness, idleCloseSeconds: 60, catalogCacheSeconds: 60, recoveryCheckSeconds: 30, branchContextChars: 60_000, quotaCacheSeconds: 60, pluginCacheSeconds: 30, discussionTimeoutMinutes: 30, peerReviewChars: 12_000, discussionResultChars: 16_000, toolOutputChars: 64_000, requestTimeoutSeconds: 60, sessionLoadTimeoutSeconds: 120, progressFeedback: true, progressFeedbackText: '', acpStderr: false, codexCommand: 'codex', customHarnesses: [], customHarnessOverrides, delegateHarnesses: ['codex'], delegateReportBack: false, delegateWorktree: false, discussHarnesses: ['codex', 'claude-code'] });
+  const settings = () => ({ defaultHarness, idleCloseSeconds: 60, catalogCacheSeconds: 60, recoveryCheckSeconds: 30, branchContextChars: 60_000, quotaCacheSeconds: 60, pluginCacheSeconds: 30, discussionTimeoutMinutes: 30, peerReviewChars: 12_000, discussionResultChars: 16_000, toolOutputChars: 64_000, requestTimeoutSeconds: 60, sessionLoadTimeoutSeconds: 120, progressFeedback: true, progressFeedbackText: '', acpStderr: false, codexCommand: 'codex', customHarnesses: [], delegateHarnesses: ['codex'], delegateReportBack: false, delegateWorktree: false, discussHarnesses: ['codex', 'claude-code'] });
 
   let service;
   await ctx.plugin({
@@ -852,30 +851,5 @@ test('切换时需要审批的权限保持审批：原生只读、人工审批�
     f.ctx.provide('shell', { sandboxMode: 'read-only' });
     f.makeAgent('native-read-only');
     assert.equal((await f.h.select({ sessionId: 'native-read-only', harness: 'claude-code' })).permission, 'plan', '原生只读切到 Claude 不得变成 auto');
-  } finally { await f.close(); }
-});
-
-test('设置页热切换自定义 Harness 的 DSH 模型与 OneAPI 额度后立即生效', async () => {
-  const overrides = { ducc: { dshModels: false, oneApiQuota: false } };
-  const ducc = {
-    isInstalled: () => true, async open() { return { ok: true, value: { async close() {} } }; }, async close() {},
-    inspect: async () => inspectReady('claude-code', { catalog: { models: [{ ref: { id: 'own' }, label: 'Own' }, ...(overrides.ducc.dshModels ? [{ ref: { id: 'extra' }, label: 'Extra' }] : [])],
-      thinkingOptions: [], defaultModel: { id: 'own' } } }),
-    inspectAccount: async () => overrides.ducc.oneApiQuota ? { kind: 'balance', source: 'ducc', currency: 'CNY', total: '8.00', granted: '0', toppedUp: '8.00' }
-      : { kind: 'windows', source: 'ducc', windows: [{ id: 'five_hour', usedPercent: 15 }] },
-  };
-  const f = await createServiceFixture({
-    adapters: { ducc }, customHarnessOverrides: overrides,
-    // As apply() wires it: the page's override is read each time the quota source is asked for.
-    metadata: { ducc: { label: 'Ducc', kind: 'claude-code', get oneApiQuota() { return overrides.ducc.oneApiQuota ? { credentials: async () => null } : undefined; } } },
-  });
-  try {
-    f.makeAgent('hot');
-    await f.h.select({ sessionId: 'hot', harness: 'ducc' });
-    assert.deepEqual((await f.h.models({ sessionId: 'hot' })).models.map(model => model.id), ['own']);
-    assert.equal((await f.h.quota({ sessionId: 'hot' })).kind, 'windows');
-    overrides.ducc = { dshModels: true, oneApiQuota: true };
-    assert.deepEqual((await f.h.models({ sessionId: 'hot' })).models.map(model => model.id), ['own', 'extra']);
-    assert.equal((await f.h.quota({ sessionId: 'hot' })).kind, 'balance');
   } finally { await f.close(); }
 });

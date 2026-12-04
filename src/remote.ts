@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import type { InvocationDescriptor } from '@deepseek-ai/dsh-typert-protocol';
-import { EXTERNAL_HARNESS_ID_PATTERN, HARNESS_SELECTION_PATTERN, HEX_COLOR_PATTERN } from './contracts.js';
+import { EXTERNAL_HARNESS_ID_PATTERN, HARNESS_SELECTION_PATTERN } from './contracts.js';
 
 /** The profile entry id `cordis.patch.yml` installs this plugin under; DSH Settings addresses its form by it. */
 export const SETTINGS_ENTRY = 'harness-plugin';
@@ -10,8 +10,7 @@ export const harnessMetaSchema = z.object({
   id: selection,
   label: z.string().min(1),
   kind: z.enum(['dsh', 'codex', 'claude-code', 'antigravity']),
-  color: z.string().regex(HEX_COLOR_PATTERN).optional(),
-  custom: z.object({ label: z.string().min(1), color: z.string().regex(HEX_COLOR_PATTERN).optional(), dshModels: z.boolean(), oneApiQuota: z.boolean() }).strict().optional(),
+  custom: z.object({ label: z.string().min(1) }).strict().optional(),
 }).strict();
 export const quotaRequest = z.object({ sessionId: z.string().min(1), provider: z.string().min(1).optional() }).strict();
 export const address = z.object({ sessionId: z.string().min(1) }).strict();

@@ -89,23 +89,20 @@ export async function apply(ctx: Context, config: ReturnType<typeof Config> = Co
     };
     const metadata: Record<string, ExternalHarnessMetadata> = { ...BUILTIN_HARNESS_METADATA };
     for (const entry of normalizeCustomHarnesses(config.customHarnesses)) {
-      // The page can switch DSH models and the OneAPI quota live; both are read when used (quota, billing multipliers), so no adapter is rebuilt.
-      const override = () => settings().customHarnessOverrides?.[entry.id];
       // One OneAPI account per device: an idle engine falls back to Ducc's saved login.
       const credentials = entry.kind === 'codex' ? async () => await findDucxCredentials() ?? findDuccLoginCredentials()
         : async () => await findDuccCredentials() ?? findDuccLoginCredentials();
-      const oneApiQuota = () => (override()?.oneApiQuota ?? entry.oneApiQuota) ? { credentials } : undefined;
+      const oneApiQuota = entry.oneApiQuota ? { credentials } : undefined;
       const comateModels = (entry.id === 'ducx' && entry.kind === 'codex') || (entry.id === 'ducc' && entry.kind === 'claude-code')
         ? new ComateModels(credentials, () => settings().catalogCacheSeconds) : undefined;
       const options = { comateModels, harnessId: entry.id, command: entry.command, configDir: entry.configDir, args: entry.args, env: entry.env, isolated: true, environment, settings,
-        dshModels, dshModelsEnabled: () => override()?.dshModels ?? entry.dshModels, get oneApiQuota() { return oneApiQuota(); } };
+        dshModels, dshModelsEnabled: () => entry.dshModels, oneApiQuota };
       adapters[entry.id] = new AcpAdapter({ profile: entry.kind === 'codex' ? codexProfile(options) : claudeProfile(options), environment });
-      metadata[entry.id] = { label: entry.label, kind: entry.kind, ...(entry.color ? { color: entry.color } : {}), dshModels: entry.dshModels, oneApiQuotaYaml: entry.oneApiQuota,
+      metadata[entry.id] = { label: entry.label, kind: entry.kind, dshModels: entry.dshModels, oneApiQuota,
         ...(comateModels ? { modelMultipliers: async (cwd: string) => new Map((await comateModels.models(entry.kind, cwd)).flatMap(model => {
           const ratio = model.capability?.ratio?.match(/^(\d+(?:\.\d+)?)x$/i);
           return ratio && Number.isFinite(Number(ratio[1])) ? [[model.model, Number(ratio[1])] as const] : [];
-        })) } : {}),
-        get oneApiQuota() { return oneApiQuota(); } };
+        })) } : {}) };
     }
     new HarnessService(scope, resolve(config.root ?? resolve(process.env.DSH_HOME ?? resolve(homedir(), '.dsh'), 'harness-plugin')), adapters, settings, metadata);
     // The plugin ships its own Settings page, so DSH need not build one from the schema; without Settings it runs unchanged.
@@ -165,11 +162,8 @@ const MANUAL_PERMISSION: Record<BuiltinExternalHarness, string> = { antigravity:
 export interface ExternalHarnessMetadata {
   label: string;
   kind: BuiltinExternalHarness;
-  color?: string;
   dshModels?: boolean;
   oneApiQuota?: { credentials(): Promise<OneApiCredentials | null> };
-  /** A custom Harness's YAML `oneApiQuota`, shown on the settings page beside its override. */
-  oneApiQuotaYaml?: boolean;
   modelMultipliers?(cwd: string): Promise<Map<string, number>>;
 }
 const BUILTIN_HARNESS_METADATA: Record<BuiltinExternalHarness, ExternalHarnessMetadata> = {
@@ -336,7 +330,6 @@ export class HarnessService extends TypertRemoteService {
   // and stops once a running session pushes the windows itself.
   private readonly harnessQuotas = new Map<Binding['harness'], HarnessQuotaCache>();
   /** Whether each cached quota above was read from OneAPI. */
-  private readonly harnessQuotaSources = new Map<Binding['harness'], boolean>();
   // One user-authorized discussion per source turn; retries share the same work instead of spawning more sessions.
   private readonly discussions = new Map<string, { requestId: string; content: ContentBlock[]; harnesses?: Binding['harness'][]; inputHash?: string; work?: Promise<DiscussionResult> }>();
   // ponytail: in memory; a restart while the source runs the skill drops the hand-off, and the user delegates again.
@@ -696,13 +689,11 @@ export class HarnessService extends TypertRemoteService {
   private missingAdapterMessage(harness: string): string {
     return `Harness "${harness}" 未配置或已移除，请在 cordis.patch.yml 中恢复后再继续`;
   }
-  /** The registered metadata, with a custom Harness's page overrides applied over its YAML values. */
+  /** The registered metadata, with a custom Harness's page-edited name applied over its YAML one. */
   private metaOf(harness: string): ExternalHarnessMetadata | undefined {
     const base = this.registryMetadata[harness];
-    const override = base && !(BUILTIN_EXTERNAL_HARNESSES as readonly string[]).includes(harness) ? this.settings().customHarnessOverrides?.[harness] : undefined;
-    if (!override) return base;
-    const label = override.label?.trim();
-    return { ...base, ...(label ? { label } : {}), ...(override.color ? { color: override.color } : {}) };
+    const label = base && !(BUILTIN_EXTERNAL_HARNESSES as readonly string[]).includes(harness) ? this.settings().customHarnessOverrides?.[harness]?.label?.trim() : undefined;
+    return label ? { ...base!, label } : base;
   }
   private isHidden(harness: string): boolean {
     return (this.builtinSetting(harness) ?? (this.registryMetadata[harness] ? this.settings().customHarnessOverrides?.[harness] : undefined))?.hidden === true;
@@ -738,9 +729,8 @@ export class HarnessService extends TypertRemoteService {
       { id: 'dsh', label: this.labelOf('dsh'), kind: 'dsh' },
       ...this.registeredExternalHarnesses().map(id => {
         const meta = this.metaOf(id)!, yaml = this.registryMetadata[id]!;
-        const custom = (BUILTIN_EXTERNAL_HARNESSES as readonly string[]).includes(id) ? {}
-          : { custom: { label: yaml.label, ...(yaml.color ? { color: yaml.color } : {}), dshModels: yaml.dshModels ?? false, oneApiQuota: yaml.oneApiQuotaYaml ?? false } };
-        return { id, label: this.labelOf(id), kind: meta.kind, ...(meta.color ? { color: meta.color } : {}), ...custom };
+        const custom = (BUILTIN_EXTERNAL_HARNESSES as readonly string[]).includes(id) ? {} : { custom: { label: yaml.label } };
+        return { id, label: this.labelOf(id), kind: meta.kind, ...custom };
       }),
     ];
   }
@@ -1617,8 +1607,7 @@ export class HarnessService extends TypertRemoteService {
     if (pushed) return Promise.resolve(pushed);
     const adapter = this.requireAdapter(binding.harness);
     if (typeof adapter.inspect !== 'function') return Promise.resolve({ error: 'Harness 未提供能力目录' });
-    // A custom Harness's DSH models switch live on the settings page, so its catalog is cached per switch state.
-    const key = `${binding.harness}\0${binding.cwd}\0${this.settings().customHarnessOverrides?.[binding.harness]?.dshModels ?? ''}`;
+    const key = `${binding.harness}\0${binding.cwd}`;
     const cached = this.catalogs.get(key);
     if (cached && cached.until > Date.now()) return cached.work;
     const entry = { until: Infinity, work: adapter.inspect({ cwd: binding.cwd }).then(result => {
@@ -2030,10 +2019,6 @@ export class HarnessService extends TypertRemoteService {
     const adapter = this.adapters[harness];
     if (!adapter?.inspectAccount) return undefined;
     let cache = this.harnessQuotas.get(harness);
-    // The settings page switches a custom Harness's OneAPI quota live: the other source's snapshot no longer applies.
-    const oneApi = !!this.registryMetadata[harness]?.oneApiQuota;
-    if (cache && this.harnessQuotaSources.get(harness) !== oneApi) cache.reset();
-    this.harnessQuotaSources.set(harness, oneApi);
     if (!cache) this.harnessQuotas.set(harness, cache = new HarnessQuotaCache(() => adapter.inspectAccount!().then(account => isHarnessAccountSnapshot(account) ? accountQuota(account, harness) : account)));
     return cache;
   }

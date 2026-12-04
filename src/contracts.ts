@@ -29,14 +29,12 @@ export type CustomHarnessKind = 'codex' | 'claude-code';
 export const CUSTOM_HARNESS_ID_PATTERN = /^(?!dsh$|last$|harness$|codex$|claude-code$|antigravity$)[a-z0-9][a-z0-9_-]{0,63}$/;
 export const EXTERNAL_HARNESS_ID_PATTERN = /^(?!dsh$|last$|harness$)[a-z0-9][a-z0-9_-]{0,63}$/;
 export const HARNESS_SELECTION_PATTERN = /^(?!last$|harness$)[a-z0-9][a-z0-9_-]{0,63}$/;
-export const HEX_COLOR_PATTERN = /^#[0-9a-fA-F]{6}$/;
 export interface HarnessMeta {
   id: string;
   label: string;
   kind: 'dsh' | BuiltinExternalHarness;
-  color?: string;
-  /** A custom Harness's YAML values, under the page overrides the other fields already apply. */
-  custom?: { label: string; color?: string; dshModels: boolean; oneApiQuota: boolean };
+  /** A custom Harness's YAML name, under the page-edited `label`. */
+  custom?: { label: string };
 }
 
 export const supportsModelConfig = (harness: string, model: string | undefined, configId: string, kind?: string): boolean => {
