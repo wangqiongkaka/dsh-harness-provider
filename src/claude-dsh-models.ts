@@ -143,6 +143,20 @@ export class ClaudeDshModels {
       ...info.context?.contextWindow ? { DSH_CODEX_CONTEXT_WINDOW: String(info.context.contextWindow) } : {},
     };
   }
+  /** Pi reaches the gateway's Anthropic Messages route through the bundled `pi-dsh-provider` extension, which reads these. */
+  async piEnvironment(id: string, thinking?: string): Promise<NodeJS.ProcessEnv> {
+    if (this.#closed) throw new Error('DSH 模型转接已关闭');
+    const info = await this.#model(id);
+    this.#effort(info, thinking);
+    if (this.#closed) throw new Error('DSH 模型转接已关闭');
+    return {
+      DSH_PI_GATEWAY_URL: await this.#listen() + (thinking ? `/thinking/${thinking}` : ''), DSH_PI_GATEWAY_TOKEN: this.#token,
+      DSH_PI_MODEL: id, DSH_PI_MODEL_NAME: info.name,
+      ...info.context?.contextWindow ? { DSH_PI_CONTEXT_WINDOW: String(info.context.contextWindow) } : {},
+      ...info.defaultMaxTokens ? { DSH_PI_MAX_TOKENS: String(info.defaultMaxTokens) } : {},
+      ...info.inputModalities && !info.inputModalities.includes('image') ? { DSH_PI_TEXT_ONLY: '1' } : {},
+    };
+  }
   close() {
     this.#closed = true;
     for (const controller of this.#requests) controller.abort();

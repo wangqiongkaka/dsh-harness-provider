@@ -1985,8 +1985,19 @@ export class AcpAdapter implements HarnessAdapter {
   async open(input: OpenSessionInput): Promise<HarnessResult<HarnessSession>> {
     if (this.#closing) return failed('invalidState', 'Harness adapter is closing');
     if (input.kind === 'resume' && (!nativeSessionRefSchema.safeParse(input.nativeRef).success || input.nativeRef.harnessId !== this.harnessId)) return failed('invalidRequest', 'Native session belongs to another Harness');
+    const openWith = (input: OpenSessionInput) => this.#track(() => AcpSession.open({ profile: this.#options.profile, environment: { ...this.#options.environment, ...input.environment }, input, onClosed: () => this.#sessions.delete(session) }));
+    let session: AcpSession;
     try {
-      const session = await this.#track(() => AcpSession.open({ profile: this.#options.profile, environment: { ...this.#options.environment, ...input.environment }, input, onClosed: () => this.#sessions.delete(session) }));
+      try { session = await openWith(input); }
+      catch (cause) {
+        // Like the probe: a CLI with no login of its own still runs on the first DSH model its catalog offers, which the
+        // menu already shows as the default; the Host then records that model on the binding.
+        if (toError(cause, '').code !== 'authenticationRequired' || input.model) throw cause;
+        const fallback = (await this.#options.profile.modelCatalog?.())?.models[0];
+        if (!fallback) throw cause;
+        const { thinkingOptionId, ...rest } = input;
+        session = await openWith({ ...rest, model: fallback.ref, ...(thinkingOptionId && fallback.supportedThinkingOptionIds?.includes(thinkingOptionId) ? { thinkingOptionId } : {}) });
+      }
       if (this.#closing) { await session.close(); return failed('invalidState', 'Harness adapter is closing'); }
       this.#sessions.add(session);
       return { ok: true, value: session };

@@ -295,7 +295,7 @@ const PI_READ_ONLY_TOOLS = 'read,grep,find,ls';
  * Pi has no ACP of its own: the bundled pi-acp runs `pi --mode rpc`, patched at build time to append DSH_PI_EXTRA_ARGS.
  * Pi asks before nothing, so a session runs only with full access and a discussion gets read-only tools.
  */
-export function piProfile(settings: SettingsSource = defaultSettings, environment = process.env): AcpProfile {
+export function piProfile(settings: SettingsSource = defaultSettings, environment = process.env, dshModels?: ClaudeDshModels): AcpProfile {
   const command = (env: NodeJS.ProcessEnv) => env.PI_ACP_PI_COMMAND?.trim() || 'pi';
   return {
     harnessId: 'pi',
@@ -304,11 +304,20 @@ export function piProfile(settings: SettingsSource = defaultSettings, environmen
       const env = withUserShellEnvironment({ ...environment });
       return isCommandInstalled(command(env), env);
     },
+    ...(dshModels ? {
+      modelCatalog: () => dshModels.catalog(),
+      modelEnvironment: async (model, thinking) => isDshModel(model) ? dshModels.piEnvironment(model!.id, thinking) : {},
+      close: async () => { await dshModels.close(); },
+    } : {}),
     spawn: (raw, instructions) => {
-      const { DSH_PI_EXTRA_ARGS: _inherited, ...env } = withNodeOnPath(withUserShellEnvironment({ ...raw }));
+      const shell = withNodeOnPath(withUserShellEnvironment({ ...raw }));
+      // A proxy the user's shell sets must not swallow the loopback DSH gateway.
+      const { DSH_PI_EXTRA_ARGS: _inherited, ...env } = shell.DSH_PI_GATEWAY_URL ? withLoopbackNoProxy(shell) : shell;
       // The system prompt keeps progress feedback and Host instructions out of user turns, so replayed turn ids match.
       const args = ['--append-system-prompt', interactionInstructions + '\n\n' + feedbackOf(settings()) + (instructions ?? ''),
-        ...(env.DSH_DISCUSSION_READ_ONLY === '1' ? ['--tools', PI_READ_ONLY_TOOLS] : [])];
+        ...(env.DSH_DISCUSSION_READ_ONLY === '1' ? ['--tools', PI_READ_ONLY_TOOLS] : []),
+        // A DSH model runs through the bundled extension, started on that model so pi never stores it as its default.
+        ...(env.DSH_PI_GATEWAY_URL && env.DSH_PI_MODEL ? ['--extension', bundled('pi-dsh-provider.mjs'), '--provider', 'dsh', '--model', env.DSH_PI_MODEL] : [])];
       return { command: process.execPath, args: [bundled('pi-acp.mjs')], env: { ...env, PI_ACP_PI_COMMAND: command(env), DSH_PI_EXTRA_ARGS: JSON.stringify(args) } };
     },
     // pi-acp's ACP modes are thinking levels (also offered as `thought_level`); Pi's only permission is full access.
