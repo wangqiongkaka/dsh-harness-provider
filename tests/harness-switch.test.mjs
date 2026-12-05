@@ -28,7 +28,7 @@ const inspectReady = (harness, extra = {}) => ({
   permissionModes: harness === 'codex'
     ? { modes: [{ id: 'read-only', label: 'Ask' }, { id: 'agent', label: 'Auto' }, { id: 'agent-full-access', label: 'Full', dangerous: true }], defaultModeId: 'agent' }
     : harness === 'antigravity'
-      ? { modes: [{ id: 'blocked', label: 'Blocked' }, { id: 'plan', label: 'Plan' }, { id: 'default', label: 'Full', dangerous: true }], defaultModeId: 'blocked' }
+      ? { modes: [{ id: 'default', label: 'Default' }, { id: 'accept-edits', label: 'Accept edits' }, { id: 'auto', label: 'Auto' }, { id: 'plan', label: 'Plan' }, { id: 'bypassPermissions', label: 'Full', dangerous: true }], defaultModeId: 'default' }
       : { modes: [{ id: 'plan', label: 'Plan' }, { id: 'default', label: 'Manual' }, { id: 'acceptEdits', label: 'Accept edits' }, { id: 'auto', label: 'Auto' }, { id: 'bypassPermissions', label: 'Full', dangerous: true }], defaultModeId: 'auto' },
   ...extra,
 });
@@ -228,10 +228,10 @@ test('普通已开始会话支持全方向切换 Harness（含 Antigravity 与�
     assert.equal(claudeBinding.carry?.throughSeq, 4);
     assert.equal(events.at(-1).data.source.summary, 'Harness 已切换');
 
-    // 2. Claude Code (auto) -> Antigravity：绝不能把非完全权限静默提升为 default
+    // 2. Claude Code (auto) -> Antigravity：自动审批应等价映射为 auto，绝不静默提权为完全访问
     const toAgyFromAuto = await f.h.select({ sessionId: 's1', harness: 'antigravity' });
     assert.equal(toAgyFromAuto.harness, 'antigravity');
-    assert.equal(toAgyFromAuto.permission, 'blocked', '非完全权限切向 Antigravity 不得静默提权为 default');
+    assert.equal(toAgyFromAuto.permission, 'auto', '自动审批应映射到 Antigravity auto');
 
     // 3. Claude Code (plan) -> 自定义 Codex ducx (read-only)：不会命中最初 codex 的 stashed
     await f.h.select({ sessionId: 's1', harness: 'claude-code' });
@@ -240,10 +240,10 @@ test('普通已开始会话支持全方向切换 Harness（含 Antigravity 与�
     assert.equal(toDucxAsk.harness, 'ducx');
     assert.equal(toDucxAsk.permission, 'read-only', 'plan 应映射到 Codex read-only');
 
-    // 4. ducx (agent-full-access) -> Antigravity (default) -> claude-code (bypassPermissions)
+    // 4. ducx (agent-full-access) -> Antigravity (bypassPermissions) -> claude-code (bypassPermissions)
     await f.h.selectPermission({ sessionId: 's1', permission: 'agent-full-access' });
     const toAgyFull = await f.h.select({ sessionId: 's1', harness: 'antigravity' });
-    assert.equal(toAgyFull.permission, 'default', '完全权限应等价映射为 Antigravity default');
+    assert.equal(toAgyFull.permission, 'bypassPermissions', '完全权限应等价映射为 Antigravity bypassPermissions');
     const toClaudeFull = await f.h.select({ sessionId: 's1', harness: 'claude-code' });
     assert.equal(toClaudeFull.permission, 'bypassPermissions');
   } finally {
@@ -760,7 +760,7 @@ test('外部权限缺失时切换保守映射，不继承宿主完全访问权�
   const f = await createServiceFixture();
   try {
     f.ctx.provide('shell', { sandboxMode: 'danger-full-access' });
-    for (const [target, permission] of [['antigravity', 'blocked'], ['claude-code', 'auto'], ['ducx', 'agent']]) {
+    for (const [target, permission] of [['antigravity', 'auto'], ['claude-code', 'auto'], ['ducx', 'agent']]) {
       f.makeAgent(target);
       await f.h.bindings.write({ version: 1, sessionId: target, harness: 'codex', cwd: f.root, locked: true });
       assert.equal((await f.h.select({ sessionId: target, harness: target })).permission, permission);
@@ -829,11 +829,14 @@ test('切换时需要审批的权限保持审批：原生只读、人工审批�
   try {
     const cases = [
       ['claude-code', 'default', 'ducx', 'read-only'],
-      ['claude-code', 'default', 'antigravity', 'blocked'],
+      ['claude-code', 'default', 'antigravity', 'default'],
       ['claude-code', 'acceptEdits', 'ducc', 'acceptEdits'],
+      ['antigravity', 'default', 'claude-code', 'default'],
+      ['antigravity', 'default', 'codex', 'read-only'],
       ['antigravity', 'blocked', 'claude-code', 'default'],
       ['antigravity', 'blocked', 'codex', 'read-only'],
       ['codex', 'agent', 'claude-code', 'auto'],
+      ['codex', 'agent', 'antigravity', 'auto'],
     ];
     for (const [from, permission, to, expected] of cases) {
       const id = `${from}-${permission}-${to}`;
@@ -851,5 +854,25 @@ test('切换时需要审批的权限保持审批：原生只读、人工审批�
     f.ctx.provide('shell', { sandboxMode: 'read-only' });
     f.makeAgent('native-read-only');
     assert.equal((await f.h.select({ sessionId: 'native-read-only', harness: 'claude-code' })).permission, 'plan', '原生只读切到 Claude 不得变成 auto');
+
+    // 重启型权限切换关闭 live 进程后，紧接着再次切权限或切模型不应报 ACP session closed
+    f.makeAgent('agy-rapid');
+    await f.h.select({ sessionId: 'agy-rapid', harness: 'antigravity' });
+    let closedSession = false;
+    f.h.runner.live.set('agy-rapid', {
+      session: {
+        harnessId: 'antigravity',
+        async execute(cmd) {
+          if (closedSession) return { ok: false, error: { code: 'invalidState', message: 'ACP session closed', retryable: false } };
+          if (cmd.type === 'permissionMode.select' && cmd.permissionModeId === 'bypassPermissions') closedSession = true;
+          return { ok: true, value: { completed: true } };
+        },
+        async close() { closedSession = true; },
+      },
+      cwd: f.root, revision: 0, usage: null, queue: [], ended: false, wake: () => {}, activeAt: Date.now(),
+    });
+    assert.equal((await f.h.selectPermission({ sessionId: 'agy-rapid', permission: 'bypassPermissions' })).permission, 'bypassPermissions');
+    assert.equal((await f.h.selectPermission({ sessionId: 'agy-rapid', permission: 'accept-edits' })).permission, 'accept-edits');
+    assert.equal(f.h.runner.live.has('agy-rapid'), false);
   } finally { await f.close(); }
 });

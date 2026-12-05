@@ -32,7 +32,7 @@ import type {} from '@deepseek-ai/dsh-commands';
 import type { CommandDescriptor, CommandExecution, CommandSubmitAttachment } from '@deepseek-ai/dsh-commands/types';
 import type {} from '@deepseek-ai/dsh-session-reference';
 import type { SessionEvent } from '@deepseek-ai/dsh-session';
-import type { HarnessPlugin, HarnessSubagent } from './contracts.js';
+import type { HarnessPlugin, HarnessSession, HarnessSubagent, HostCommand } from './contracts.js';
 import { BUILTIN_EXTERNAL_HARNESSES, isFullAccessOnly, harnessModelRefSchema, harnessThinkingOptionIdSchema, harnessPermissionModeIdSchema, supportsModelConfig, type HarnessAccountSnapshot } from './contracts.js';
 import { z } from 'zod';
 import { Bindings, DISCUSSION_PERMISSION, rememberedDefaults, type Binding, type StashedHarness } from './bindings.js';
@@ -148,16 +148,16 @@ function override<T extends object, K extends keyof T>(scope: Context, target: T
 // DSH native sandbox mode -> the Harness permission mode it most closely matches, so switching Harness keeps the
 // permission the user already picked. Claude Code has no sandbox tiers; read-only plans, workspace-write falls to its default.
 const NATIVE_PERMISSION_MODES: Record<BuiltinExternalHarness, Record<string, string>> = {
-  antigravity: { 'danger-full-access': 'default' },
+  antigravity: { 'read-only': 'plan', 'danger-full-access': 'bypassPermissions' },
   pi: { 'danger-full-access': 'default' },
   codex: { 'read-only': 'read-only', 'workspace-write': 'agent', 'danger-full-access': 'agent-full-access' },
   'claude-code': { 'read-only': 'plan', 'danger-full-access': 'bypassPermissions' },
 };
 /** Full access on either side maps to full access on the other. */
-const FULL_ACCESS: Record<BuiltinExternalHarness, string> = { antigravity: 'default', pi: 'default', codex: 'agent-full-access', 'claude-code': 'bypassPermissions' };
-const AUTOMATIC_PERMISSION: Record<BuiltinExternalHarness, string> = { antigravity: 'blocked', pi: 'auto-read', codex: 'agent', 'claude-code': 'auto' };
-/** Each Harness's mode that asks before acting; Antigravity has no self-approving tier below full access. */
-const MANUAL_PERMISSION: Record<BuiltinExternalHarness, string> = { antigravity: 'blocked', pi: 'ask', codex: 'read-only', 'claude-code': 'default' };
+const FULL_ACCESS: Record<BuiltinExternalHarness, string> = { antigravity: 'bypassPermissions', pi: 'default', codex: 'agent-full-access', 'claude-code': 'bypassPermissions' };
+const AUTOMATIC_PERMISSION: Record<BuiltinExternalHarness, string> = { antigravity: 'auto', pi: 'auto-read', codex: 'agent', 'claude-code': 'auto' };
+/** Each Harness's mode that asks before acting. */
+const MANUAL_PERMISSION: Record<BuiltinExternalHarness, string> = { antigravity: 'default', pi: 'ask', codex: 'read-only', 'claude-code': 'default' };
 export interface ExternalHarnessMetadata {
   label: string;
   kind: BuiltinExternalHarness;
@@ -1283,7 +1283,7 @@ export class HarnessService extends TypertRemoteService {
   private mapPermission(fromHarness: string, fromPermission: string | undefined, toKind: BuiltinExternalHarness): string {
     const fromKind = this.kindOf(fromHarness);
     // One base offers the same modes, so the exact pick carries over.
-    if (fromKind === toKind && fromPermission) return fromPermission;
+    if (fromKind === toKind && fromPermission && fromPermission !== 'blocked') return fromPermission;
     if (fromKind && fromPermission && fromPermission === FULL_ACCESS[fromKind]) return FULL_ACCESS[toKind];
     if (fromPermission === 'read-only' || fromPermission === 'plan') return isFullAccessOnly(toKind) ? 'blocked' : DISCUSSION_PERMISSION[toKind];
     // Only a mode that already approves on its own becomes the target's automatic one; one that asks first keeps asking.
@@ -1480,7 +1480,7 @@ export class HarnessService extends TypertRemoteService {
     if (isFullAccessOnly(kind)) binding.permission = harnessPermissionModeIdSchema.parse(seeded === 'default' ? 'default' : 'blocked');
     // Pi keeps full access as its default; the asking modes are a choice made in the permission menu.
     if (kind === 'pi' && !seeded) binding.permission = harnessPermissionModeIdSchema.parse(FULL_ACCESS.pi);
-    if (kind === 'claude-code') binding.permission = harnessPermissionModeIdSchema.parse(AUTOMATIC_PERMISSION[kind]);
+    if (kind === 'claude-code' || kind === 'antigravity') binding.permission = harnessPermissionModeIdSchema.parse(AUTOMATIC_PERMISSION[kind]);
     if (seeded || remembered) {
       const inspection = await this.inspection(binding);
       // Without a catalog to check, the mapped permission still beats the automatic default it would otherwise fall to.
@@ -1685,11 +1685,11 @@ export class HarnessService extends TypertRemoteService {
       if (binding.nativeRef && this.kindOf(binding.harness) === 'codex' && this.usesDshModels(binding.harness) && isDshModel(binding.model) !== isDshModel(model)) {
         throw new Error('Codex 会话开始后不能在原生模型与 DSH 外部模型之间切换，请新建会话后再选择');
       }
-      const live = this.runner.live.get(request.sessionId);
+      const live = this.liveOf(request.sessionId);
       if (live && this.usesDshModels(binding.harness) && (isDshModel(binding.model) || isDshModel(model))) {
         if (live.session.hasBackgroundTasks?.()) throw new Error('请等待后台任务结束后再切换模型服务商');
         await live.session.close(); this.runner.live.delete(request.sessionId);
-      } else if (live) unwrap(await live.session.execute({ type: 'model.select', model }));
+      } else if (live) await this.applyLive(request.sessionId, { type: 'model.select', model });
       binding.model = model;
       // A thinking level the new model does not support falls back to the Harness default.
       if (binding.thinking && entry.supportedThinkingOptionIds && !entry.supportedThinkingOptionIds.includes(binding.thinking)) delete binding.thinking;
@@ -1716,16 +1716,35 @@ export class HarnessService extends TypertRemoteService {
         throw new Error('当前模型不支持这个推理强度');
       }
       const thinkingOptionId = harnessThinkingOptionIdSchema.parse(request.thinking);
-      const live = this.runner.live.get(request.sessionId);
+      const live = this.liveOf(request.sessionId);
       if (live && this.usesDshModels(binding.harness) && isDshModel(binding.model)) {
         if (live.session.hasBackgroundTasks?.()) throw new Error('请等待后台任务结束后再切换推理强度');
         await live.session.close(); this.runner.live.delete(request.sessionId);
-      } else if (live) unwrap(await live.session.execute({ type: 'thinking.select', thinkingOptionId }));
+      } else if (live) await this.applyLive(request.sessionId, { type: 'thinking.select', thinkingOptionId });
       binding.thinking = thinkingOptionId;
       await this.bindings.write(binding);
       await this.remember(binding);
       return this.view(binding);
     });
+  }
+
+  private liveOf(sessionId: string) {
+    const live = this.runner.live.get(sessionId);
+    if (!live) return undefined;
+    if (live.ended) { this.runner.live.delete(sessionId); return undefined; }
+    return live;
+  }
+
+  private async applyLive(sessionId: string, command: HostCommand): Promise<void> {
+    const live = this.liveOf(sessionId);
+    if (!live) return;
+    const result = await live.session.execute(command as never);
+    // A permission change that restarts the process closes it; a rapid follow-up change simply persists on the binding.
+    if (!result.ok && result.error.code === 'invalidState' && result.error.message === 'ACP session closed') {
+      this.runner.live.delete(sessionId);
+      return;
+    }
+    unwrap(result);
   }
 
   /** Persist the session's model / thinking as the Harness default for future sessions. */
@@ -1747,8 +1766,7 @@ export class HarnessService extends TypertRemoteService {
       if ('error' in inspection) throw new Error(inspection.error);
       if (!inspection.permissionModes?.modes.some(mode => mode.id === request.permission)) throw new Error('这个 Harness 不支持切换权限模式');
       const permissionModeId = harnessPermissionModeIdSchema.parse(request.permission);
-      const live = this.runner.live.get(request.sessionId);
-      if (live) unwrap(await live.session.execute({ type: 'permissionMode.select', permissionModeId }));
+      await this.applyLive(request.sessionId, { type: 'permissionMode.select', permissionModeId });
       binding.permission = permissionModeId;
       await this.bindings.write(binding);
       return this.view(binding);
@@ -1824,8 +1842,7 @@ export class HarnessService extends TypertRemoteService {
       const option = catalog.configOptions?.find(entry => entry.id === request.configId);
       if (!option || typeof option.currentValue !== typeof request.value
         || (option.choices && !option.choices.some(choice => choice.value === request.value))) throw new Error('Harness 未提供这个配置值');
-      const live = this.runner.live.get(request.sessionId);
-      if (live) unwrap(await live.session.execute({ type: 'config.select', configId: option.id, value: request.value }));
+      await this.applyLive(request.sessionId, { type: 'config.select', configId: option.id, value: request.value });
       binding.configs = { ...binding.configs, [option.id]: request.value };
       await this.bindings.write(binding);
       return this.view(binding);

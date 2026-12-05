@@ -65,7 +65,7 @@ test('委派与讨论完整支持 Antigravity：模型选择、worktree、只读
   const modes = {
     codex: [{ id: 'read-only', label: 'Read only' }, { id: 'agent', label: 'Agent' }, { id: 'agent-full-access', label: 'Full access', dangerous: true }],
     'claude-code': [{ id: 'plan', label: 'Plan' }, { id: 'auto', label: 'Auto' }, { id: 'bypassPermissions', label: 'Full access', dangerous: true }],
-    antigravity: [{ id: 'default', label: 'Standard' }, { id: 'plan', label: 'Plan Mode' }],
+    antigravity: [{ id: 'default', label: 'Default' }, { id: 'accept-edits', label: 'Accept edits' }, { id: 'auto', label: 'Auto' }, { id: 'plan', label: 'Plan Mode' }, { id: 'bypassPermissions', label: 'Full access', dangerous: true }],
   };
   const adapter = harness => ({
     async inspect() {
@@ -121,7 +121,7 @@ test('委派与讨论完整支持 Antigravity：模型选择、worktree、只读
     await ctx.agents.get(delegated.sessionId).whenIdle();
     assert.equal(delegated.harness, 'antigravity');
     assert.equal(opens.at(-1).harness, 'antigravity');
-    assert.equal(opens.at(-1).input.permissionModeId, 'default');
+    assert.equal(opens.at(-1).input.permissionModeId, 'auto');
     assert.equal(opens.at(-1).input.model.id, 'gemini-3.8-flash-low');
     assert.deepEqual(renamed.at(-1), { sessionId: delegated.sessionId, title: 'Antigravity · Refactor module' });
 
@@ -239,8 +239,8 @@ agent({ name: 'agy-fixture' })
     profile: { harnessId: 'antigravity', spawn: env => { launches++; return { command: process.execPath, args: [script], env }; } },
   });
   try {
-    // 非讨论会话必须显式选择完全访问；讨论会话必须显式选择 plan 模式，均不能启动进程
-    for (const hints of [{}, { permissionModeId: 'plan' }, { discussion: true }, { discussion: true, permissionModeId: 'default' }]) {
+    // 未授权或讨论权限不匹配时不能启动进程
+    for (const hints of [{ permissionModeId: 'blocked' }, { discussion: true }, { discussion: true, permissionModeId: 'default' }]) {
       const denied = await adapter.open({ kind: 'create', cwd: root, ...hints });
       assert.equal(denied.ok, false, JSON.stringify(hints));
     }
@@ -668,5 +668,196 @@ const conn = agent({ name: 'Antigravity ACP Server' })
   } finally {
     await adapter.close();
     await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('Antigravity 支持五档权限选择、原生模式实时切换、工具审批与完全权限重启切换', async () => {
+  const { antigravityProfile } = await import('../dist/acp-profiles.js');
+  // 1. spawn 参数：仅 bypassPermissions 传 --dangerously-skip-permissions，讨论传 --sandbox，其余无额外标志
+  const base = antigravityProfile(defaultSettings, {});
+  assert.deepEqual(base.spawn({ AGY_BIN: 'agy' }).args, ['acp', '--stdio']);
+  assert.deepEqual(base.spawn({ AGY_BIN: 'agy', DSH_PERMISSION_MODE: 'auto' }).args, ['acp', '--stdio']);
+  assert.deepEqual(base.spawn({ AGY_BIN: 'agy', DSH_PERMISSION_MODE: 'bypassPermissions' }).args, ['acp', '--stdio', '--dangerously-skip-permissions']);
+  assert.deepEqual(base.spawn({ AGY_BIN: 'agy', DSH_DISCUSSION_READ_ONLY: '1', DSH_PERMISSION_MODE: 'bypassPermissions' }).args, ['acp', '--stdio', '--sandbox']);
+
+  const root = await mkdtemp(join(tmpdir(), 'dsh-agy-perm-'));
+  const script = join(root, 'agy-perm-peer.mjs');
+  const log = join(root, 'log.jsonl');
+  await writeFile(script, `
+import { agent, ndJsonStream } from '${import.meta.resolve('@agentclientprotocol/sdk/unstable')}';
+import { appendFileSync } from 'node:fs';
+import { Readable, Writable } from 'node:stream';
+const note = value => appendFileSync(${JSON.stringify(log)}, JSON.stringify(value) + '\\n');
+note({ spawn: { modeEnv: process.env.DSH_PERMISSION_MODE ?? null, discussion: process.env.DSH_DISCUSSION_READ_ONLY ?? null } });
+let mode = 'default', model = 'gemini-4-neon';
+const configOptions = () => [
+  { id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: model, options: [
+    { value: 'gemini-4-neon', name: 'Gemini 4 Neon' }, { value: 'gemini-4-carbon', name: 'Gemini 4 Carbon' },
+  ] },
+  { id: 'mode', name: 'Mode', category: 'mode', type: 'select', currentValue: mode, options: [
+    { value: 'default', name: 'Default' },
+    { value: 'accept-edits', name: 'Accept edits' },
+    { value: 'auto', name: 'Auto' },
+    { value: 'plan', name: 'Plan' },
+  ] },
+];
+const conn = agent({ name: 'Antigravity Perm Fixture' })
+  .onRequest('initialize', () => ({ protocolVersion: 1, agentCapabilities: { loadSession: true, sessionCapabilities: { load: {}, close: {} } }, authMethods: [] }))
+  .onRequest('session/new', () => ({ sessionId: 'agy-perm-1', configOptions: configOptions() }))
+  .onRequest('session/load', ({ params }) => ({ sessionId: params.sessionId, configOptions: configOptions() }))
+  .onRequest('session/set_config_option', async ({ params }) => {
+    note({ set: params });
+    if (params.configId === 'mode') mode = params.value;
+    if (params.configId === 'model') model = params.value;
+    await conn.client.notify('session/update', { sessionId: params.sessionId, update: { sessionUpdate: 'current_mode_update', currentModeId: mode } });
+    return { configOptions: configOptions() };
+  })
+  .onRequest('session/prompt', async ({ params }) => {
+    const decision = await conn.client.request('session/request_permission', {
+      sessionId: params.sessionId,
+      toolCall: { toolCallId: 'cmd-1', name: 'run_command', kind: 'execute', status: 'pending', title: 'echo ok', rawInput: { CommandLine: 'echo ok' } },
+      options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }, { optionId: 'deny', name: 'Deny', kind: 'reject_once' }],
+    });
+    note({ decision });
+    await conn.client.notify('session/update', { sessionId: params.sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'done:' + decision.outcome.optionId } } });
+    return { stopReason: 'end_turn' };
+  })
+  .onRequest('session/close', () => ({}))
+  .connect(ndJsonStream(Writable.toWeb(process.stdout), Readable.toWeb(process.stdin)));
+`);
+  await chmod(script, 0o755);
+  const adapter = new AcpAdapter({
+    environment: {},
+    profile: { ...base, spawn: env => ({ command: process.execPath, args: [script], env }) },
+  });
+  try {
+    // 2. inspect 暴露原生 4 档 + bypassPermissions（dangerous: true）
+    const inspected = await adapter.inspect({ cwd: root });
+    assert.equal(inspected.status, 'ready');
+    assert.deepEqual(inspected.permissionModes.modes.map(m => [m.id, !!m.dangerous]), [
+      ['default', false], ['accept-edits', false], ['auto', false], ['plan', false], ['bypassPermissions', true],
+    ]);
+
+    // 3. 拒绝 blocked 与未知权限模式
+    assert.equal((await adapter.open({ kind: 'create', cwd: root, permissionModeId: 'blocked' })).ok, false);
+    assert.equal((await adapter.open({ kind: 'create', cwd: root, permissionModeId: 'unknown-mode' })).ok, false);
+
+    // 4. 以 auto 打开、实时切换 accept-edits -> default（不重启），并在 default 下走通工具审批
+    const opened = await adapter.open({ kind: 'create', cwd: root, permissionModeId: 'auto' });
+    assert.equal(opened.ok, true, opened.ok ? '' : opened.error.message);
+    const session = opened.value;
+    assert.equal(session.initialState.effectivePermissionModeId, 'auto');
+    assert.equal((await session.execute({ type: 'permissionMode.select', permissionModeId: 'accept-edits' })).ok, true);
+    assert.equal((await session.execute({ type: 'permissionMode.select', permissionModeId: 'default' })).ok, true);
+
+    const output = session.outputs[Symbol.asyncIterator]();
+    assert.equal((await session.execute({ type: 'turn.start', turnId: 'dsh:perm:1', input: [{ type: 'text', text: 'run' }] })).ok, true);
+    let interaction;
+    while (!interaction) {
+      const next = await output.next();
+      assert.equal(next.done, false);
+      if (next.value.kind === 'interaction') interaction = next.value.interaction;
+    }
+    assert.equal(interaction.type, 'approval');
+    assert.equal(interaction.title, 'echo ok');
+    assert.equal((await session.execute({ type: 'interaction.respond', interactionId: interaction.interactionId, response: { type: 'approval', actionId: 'allow' } })).ok, true);
+    for (;;) {
+      const next = await output.next();
+      if (next.done || (next.value.kind === 'event' && next.value.event.type === 'turn.completed')) break;
+    }
+
+    // 5. 切换到 bypassPermissions 会关闭当前进程以便下次带 --dangerously-skip-permissions 启动
+    assert.equal((await session.execute({ type: 'permissionMode.select', permissionModeId: 'bypassPermissions' })).ok, true);
+    let ended = false;
+    for (;;) { const next = await output.next(); if (next.done) { ended = true; break; } }
+    assert.equal(ended, true, '切入完全权限必须关闭旧进程');
+
+    // 6. 以 bypassPermissions 恢复会话后，切换模型不会把有效权限覆盖回 default；切回 auto 再次关闭进程
+    const resumed = await adapter.open({ kind: 'resume', cwd: root, nativeRef: session.initialState.nativeRef, permissionModeId: 'bypassPermissions' });
+    assert.equal(resumed.ok, true, resumed.ok ? '' : resumed.error.message);
+    assert.equal(resumed.value.initialState.effectivePermissionModeId, 'bypassPermissions');
+    assert.equal((await resumed.value.execute({ type: 'model.select', model: modelRef('gemini-4-carbon') })).ok, true);
+    assert.equal(resumed.value.inspect().permissionModes.defaultModeId, 'bypassPermissions');
+    const out2 = resumed.value.outputs[Symbol.asyncIterator]();
+    assert.equal((await resumed.value.execute({ type: 'permissionMode.select', permissionModeId: 'auto' })).ok, true);
+    let ended2 = false;
+    for (;;) { const next = await out2.next(); if (next.done) { ended2 = true; break; } }
+    assert.equal(ended2, true, '切出完全权限必须关闭旧进程');
+
+    const entries = (await readFile(log, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+    const spawns = entries.filter(e => e.spawn).map(e => e.spawn);
+    assert.equal(spawns.at(-1).modeEnv, 'bypassPermissions');
+    assert.equal(spawns.at(-2).modeEnv, null);
+    assert.equal(entries.find(e => e.decision)?.decision.outcome.optionId, 'allow');
+  } finally {
+    await adapter.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('Antigravity 前端权限菜单展示五档中文与英文选项，并支持连续切换权限与模型', async () => {
+  const require = createRequire(resolve('node_modules/@deepseek-ai/dsh-client-ui-skill/package.json'));
+  const nodePaths = [dirname(dirname(require.resolve('react/package.json'))), dirname(dirname(require.resolve('react-dom/package.json')))];
+  const bundle = await build({
+    stdin: {
+      contents: `import React, { useState } from 'react';
+import { createRoot } from 'react-dom/client';
+${await readFile('src/client.tsx', 'utf8')}
+window.__AgyPermTest = { React, useState, createRoot, HarnessPermission, zh, en, styles };`,
+      resolveDir: resolve('src'), loader: 'tsx',
+    },
+    bundle: true, write: false, platform: 'browser', format: 'iife', jsx: 'automatic', nodePaths, logLevel: 'warning',
+    external: ['@deepseek-ai/dsh-client-ui-primitives'],
+  });
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage({ viewport: { width: 900, height: 600 } });
+    await page.setContent('<style>body{margin:0;padding:300px 40px 40px;display:flex;gap:48px}</style><div id="root"></div>');
+    await page.addScriptTag({ content: 'window.require = () => ({});\n' + bundle.outputFiles[0].text });
+    await page.evaluate(() => {
+      const { React, createRoot, HarnessPermission, zh, en, styles } = window.__AgyPermTest;
+      document.head.append(Object.assign(document.createElement('style'), { textContent: styles }));
+      const modes = [
+        { id: 'default', label: 'Default', dangerous: false },
+        { id: 'accept-edits', label: 'Accept edits', dangerous: false },
+        { id: 'auto', label: 'Auto', dangerous: false },
+        { id: 'plan', label: 'Plan', dangerous: false },
+        { id: 'bypassPermissions', label: '完全访问', dangerous: true },
+      ];
+      let permission = 'auto';
+      const listeners = new Set();
+      window.__picked = [];
+      const props = (dict) => ({
+        sessionId: 's-agy', locked: false,
+        useSessions: sel => sel({ byId: { 's-agy': { running: false } } }),
+        read: async () => ({ harness: 'antigravity', locked: false, model: null, thinking: null, permission, configs: {}, linked: [], linkedPaths: [], editableTurns: [], rewindableTurns: [], recoveryRequired: false, fileRewindPending: false }),
+        models: async () => ({ models: [], defaultModel: null, thinkingOptions: [], defaultThinkingOptionId: null, permissionModes: modes, defaultPermissionModeId: 'default', configOptions: [], error: null }),
+        selectPermission: async (_id, next) => { permission = next; window.__picked.push(next); listeners.forEach(fn => fn()); return { harness: 'antigravity', locked: false, model: null, thinking: null, permission, configs: {}, linked: [], linkedPaths: [], editableTurns: [], rewindableTurns: [], recoveryRequired: false, fileRewindPending: false }; },
+        subscribe: fn => { listeners.add(fn); return () => listeners.delete(fn); },
+        t: key => dict[key] ?? key,
+      });
+      createRoot(document.querySelector('#root')).render(
+        React.createElement('div', null,
+          React.createElement('div', { id: 'zh-seat' }, React.createElement(HarnessPermission, props(zh))),
+          React.createElement('div', { id: 'en-seat' }, React.createElement(HarnessPermission, props(en))),
+        )
+      );
+    });
+    const zhChip = page.locator('#zh-seat button.hp-chip');
+    await expect(zhChip).toContainText('自动');
+    await zhChip.click();
+    assert.deepEqual(await page.locator('#zh-seat [role="menuitemradio"]').allTextContents(), ['默认', '接受编辑', '自动', '计划模式', '完全权限']);
+    await page.locator('#zh-seat [role="menuitemradio"]', { hasText: '接受编辑' }).click();
+    await expect(zhChip).toContainText('接受编辑');
+
+    const enChip = page.locator('#en-seat button.hp-chip');
+    await expect(enChip).toContainText('Accept edits');
+    await enChip.click();
+    assert.deepEqual(await page.locator('#en-seat [role="menuitemradio"]').allTextContents(), ['Default', 'Accept edits', 'Auto mode', 'Plan mode', 'Full access']);
+    await page.locator('#en-seat [role="menuitemradio"]', { hasText: 'Default' }).click();
+    await expect(zhChip).toContainText('默认');
+    assert.deepEqual(await page.evaluate(() => window.__picked), ['accept-edits', 'default']);
+  } finally {
+    await browser.close();
   }
 });

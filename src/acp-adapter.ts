@@ -513,6 +513,19 @@ async function waitFor<T>(work: () => T | undefined, timeoutMs: number): Promise
 const withPermissionModes = <T extends Opened>(profile: AcpProfile, opened: T, discussion?: true): T =>
   profile.permissionModes ? { ...opened, modes: profile.permissionModes(discussion) } : opened;
 
+/** Appends `--dangerously-skip-permissions` as Antigravity's full-access mode and preserves it across config updates. */
+function withAntigravityPermission(catalogs: Catalogs, bypassPermissions = false): Catalogs {
+  if (!catalogs.permissionModes) return catalogs;
+  const modes = catalogs.permissionModes.modes.some(mode => mode.id === 'bypassPermissions')
+    ? catalogs.permissionModes.modes
+    : [...catalogs.permissionModes.modes, { id: harnessPermissionModeIdSchema.parse('bypassPermissions'), label: '完全访问', description: '跳过所有工具权限确认', dangerous: true }];
+  return {
+    ...catalogs,
+    permissionModes: { modes, defaultModeId: bypassPermissions ? harnessPermissionModeIdSchema.parse('bypassPermissions') : catalogs.permissionModes.defaultModeId },
+    ...(bypassPermissions ? { currentMode: 'bypassPermissions' } : {}),
+  };
+}
+
 /** agy-acp discovers models after startup and publishes the catalog to its active session. */
 function pendingModels(profile: AcpProfile) {
   let pushed: acp.SessionNotification | undefined;
@@ -946,6 +959,7 @@ class AcpSession implements HarnessSession {
   readonly #roots: string[];
   readonly #profile: AcpProfile;
   readonly #environment: NodeJS.ProcessEnv;
+  readonly #bypassPermissions: boolean;
   #catalogs: Catalogs;
   readonly #additionalCatalog: HarnessModelCatalog;
   readonly #requestedThinking?: string;
@@ -968,8 +982,8 @@ class AcpSession implements HarnessSession {
   #fault: HarnessError | null = null;
   #closing: Promise<void> | null = null;
 
-  private constructor(options: SessionOptions, process_: AcpProcess, sessionId: string, opened: Opened, catalogs: Catalogs, commands: HarnessSkill[]) {
-    this.#profile = options.profile; this.#environment = options.environment; this.#process = process_; this.#sessionId = sessionId; this.#cwd = options.input.cwd; this.#roots = options.input.additionalDirectories ?? []; this.#onClosed = options.onClosed;
+  private constructor(options: SessionOptions, process_: AcpProcess, sessionId: string, opened: Opened, catalogs: Catalogs, commands: HarnessSkill[], bypassPermissions = false) {
+    this.#profile = options.profile; this.#environment = options.environment; this.#bypassPermissions = bypassPermissions; this.#process = process_; this.#sessionId = sessionId; this.#cwd = options.input.cwd; this.#roots = options.input.additionalDirectories ?? []; this.#onClosed = options.onClosed;
     this.#transcript = new Transcript(() => limitsOf(options.profile).toolOutputChars);
     this.harnessId = harnessIdSchema.parse(options.profile.harnessId);
     this.#catalogs = catalogs; this.#additionalCatalog = options.additionalCatalog ?? { models: [], thinkingOptions: [] }; this.#modes = opened.modes; this.#models = record(opened as unknown).models;
@@ -992,18 +1006,21 @@ class AcpSession implements HarnessSession {
   static async open(options: SessionOptions): Promise<AcpSession> {
     const { profile, input } = options;
     const kind = profile.kind ?? profile.harnessId;
+    if (kind === 'antigravity' && input.discussion && input.permissionModeId !== 'plan') throw new Error('Antigravity 讨论会话需要计划模式');
     if (isFullAccessOnly(kind)) {
       if (input.discussion) {
-        if (input.permissionModeId !== 'plan') throw new Error('Antigravity 讨论会话需要计划模式');
+        if (input.permissionModeId !== 'plan') throw new Error('讨论会话需要计划模式');
       } else if (input.permissionModeId !== 'default') {
-        throw new Error('Antigravity 自动批准工具调用，请先选择完全访问');
+        throw new Error('请先选择完全访问');
       }
     }
     // Fixed modes (pi-acp) are DSH's own: a session opens only on one the profile lists; `plan` belongs to discussions.
     const fixedModes = !input.discussion ? profile.permissionModes?.().availableModes.filter(mode => mode.id !== 'plan').map(mode => mode.id) : undefined;
-    if (fixedModes && !fixedModes.includes(input.permissionModeId)) throw new Error(`这个 Harness 不支持权限模式 ${input.permissionModeId}`);
+    if (fixedModes && (!input.permissionModeId || !fixedModes.includes(input.permissionModeId))) throw new Error(`这个 Harness 不支持权限模式 ${input.permissionModeId}`);
+    if (!input.discussion && input.permissionModeId === 'blocked') throw new Error('这个 Harness 不支持权限模式 blocked，请先选择权限模式');
     const gate = fixedModes ? input.permissionModeId !== 'default' : false;
     if (gate && !profile.permissionRestarts) throw new Error('这个 Harness 不支持切换权限模式');
+    const bypass = kind === 'antigravity' && !input.discussion && input.permissionModeId === 'bypassPermissions';
     const modelEnvironment = await profile.modelEnvironment?.(input.model, input.thinkingOptionId, input.cwd);
     options = { ...options, environment: { ...options.environment, ...modelEnvironment }, additionalCatalog: await profile.modelCatalog?.() };
     let session: AcpSession | undefined;
@@ -1012,9 +1029,9 @@ class AcpSession implements HarnessSession {
     const models = pendingModels(profile);
     let authStatus: unknown;
     let sessionId = input.kind === 'resume' ? input.nativeRef.nativeSessionId : undefined;
-    // The policy reaches the gate extension through the environment; a profile without one runs as before.
+    // The policy reaches the gate extension (Pi) or launch flags (Antigravity) through the environment.
     const gateEnvironment = gate ? { DSH_PERMISSION_GATE: input.permissionModeId } : {};
-    const process_ = await AcpProcess.connect(profile, { ...options.environment, ...gateEnvironment, DSH_DISCUSSION_READ_ONLY: input.discussion ? '1' : undefined }, input.cwd, {
+    const process_ = await AcpProcess.connect(profile, { ...options.environment, ...gateEnvironment, DSH_PERMISSION_MODE: bypass ? 'bypassPermissions' : undefined, DSH_DISCUSSION_READ_ONLY: input.discussion ? '1' : undefined }, input.cwd, {
       update: notification => {
         if (session) { session.#notify(notification); return; }
         models.observe(notification);
@@ -1043,10 +1060,11 @@ class AcpSession implements HarnessSession {
       }
       opened = withPermissionModes(profile, opened, input.discussion);
       await models.apply(opened, sessionId);
-      const catalogs = catalogsOf(opened, options.additionalCatalog, input.thinkingOptionId, kind === 'antigravity');
+      const rawCatalogs = catalogsOf(opened, options.additionalCatalog, input.thinkingOptionId, kind === 'antigravity');
+      const catalogs = kind === 'antigravity' ? withAntigravityPermission(rawCatalogs, bypass) : rawCatalogs;
       const responseCommands = record(opened).availableCommands;
       const skills = (Array.isArray(responseCommands) ? responseCommands as acp.AvailableCommand[] : await waitFor(() => commands, 3_000)) ?? [];
-      session = new AcpSession(options, process_, sessionId, opened, catalogs, skillsOf(profile, skills));
+      session = new AcpSession(options, process_, sessionId, opened, catalogs, skillsOf(profile, skills), bypass);
       session.#rawCommands = skills;
       session.#authChanged(authStatus);
       for (const notification of replay) for (const { sessionId: owner, update } of session.#terminalEvents(notification)) if (!session.#trackTask(owner, update) && !session.#routeSubagent(owner, update)) session.#transcript.replay(update);
@@ -1081,7 +1099,11 @@ class AcpSession implements HarnessSession {
     const mode = input.permissionModeId ? profile.legacyPermissionModes?.[input.permissionModeId] ?? input.permissionModeId : undefined;
     // agy-acp persists a new session binding on set_config_option, even before its first prompt.
     if ((profile.kind ?? profile.harnessId) === 'antigravity') {
-      await this.#setConfig('mode', input.discussion ? 'plan' : 'default');
+      if (!input.discussion && mode && !this.#catalogs.permissionModes?.modes.some(entry => entry.id === mode)) {
+        throw new Error(`这个 Harness 不支持权限模式 ${mode}`);
+      }
+      const target = input.discussion ? 'plan' : mode === 'bypassPermissions' ? 'default' : mode ?? this.#catalogs.currentMode ?? 'default';
+      await this.#setConfig('mode', target);
       if (input.discussion && this.#catalogs.configOptions.get('sandbox')?.currentValue === false) {
         await this.#setConfig('sandbox', true);
       }
@@ -1206,8 +1228,12 @@ class AcpSession implements HarnessSession {
         }
         case 'permissionMode.select': {
           if (!this.#catalogs.permissionModes?.modes.some(mode => mode.id === command.permissionModeId)) return failed('invalidRequest', 'Unknown permission mode');
+          const currentMode = this.#catalogs.currentMode ?? this.#modes?.currentModeId ?? '';
+          const restarts = this.#profile.permissionRestarts?.(currentMode, command.permissionModeId)
+            ?? ((this.#profile.kind ?? this.#profile.harnessId) === 'antigravity' && (currentMode === 'bypassPermissions') !== (command.permissionModeId === 'bypassPermissions'));
           // A mode fixed at launch ends the process; the binding keeps the new mode and the next turn resumes on it.
-          if (this.#profile.permissionRestarts?.(this.#modes?.currentModeId ?? '', command.permissionModeId)) { this.#modeChanged(command.permissionModeId); await this.close(); return { ok: true, value: { completed: true } }; }
+          if (restarts) { this.#modeChanged(command.permissionModeId); await this.close(); return { ok: true, value: { completed: true } }; }
+          if (this.#bypassPermissions && command.permissionModeId === 'bypassPermissions') return { ok: true, value: { completed: true } };
           await this.#setMode(command.permissionModeId);
           return { ok: true, value: { completed: true } };
         }
@@ -1241,7 +1267,6 @@ class AcpSession implements HarnessSession {
       return;
     }
     if ((this.#profile.kind ?? this.#profile.harnessId) === 'antigravity') {
-      if (modeId !== 'default') throw new Error('Antigravity 仅支持完全访问');
       await this.#setConfig('mode', modeId);
       return;
     }
@@ -1273,7 +1298,9 @@ class AcpSession implements HarnessSession {
     return compound.defaultVariant.get(base);
   }
   #configChanged(options: acp.SessionConfigOption[]): void {
-    const catalogs = this.#catalogs = catalogsOf({ configOptions: options, ...(this.#modes ? { modes: this.#modes } : {}), ...(this.#models ? { models: this.#models } : {}) } as Opened, this.#additionalCatalog, this.#requestedThinking ?? this.#state.effectiveThinkingOptionId, (this.#profile.kind ?? this.#profile.harnessId) === 'antigravity');
+    const isAntigravity = (this.#profile.kind ?? this.#profile.harnessId) === 'antigravity';
+    const rawCatalogs = catalogsOf({ configOptions: options, ...(this.#modes ? { modes: this.#modes } : {}), ...(this.#models ? { models: this.#models } : {}) } as Opened, this.#additionalCatalog, this.#requestedThinking ?? this.#state.effectiveThinkingOptionId, isAntigravity);
+    const catalogs = this.#catalogs = isAntigravity ? withAntigravityPermission(rawCatalogs, this.#bypassPermissions) : rawCatalogs;
     this.capabilities = capabilitiesOf(this.#process.initialized.agentCapabilities, catalogs);
     const { effectiveModel: _model, resolvedModelLabel: _label, effectiveThinkingOptionId: _thinking, availableThinkingOptions: _options,
       effectivePermissionModeId: _mode, configValues: _configs, ...base } = this.#state;
@@ -1607,7 +1634,7 @@ class AcpSession implements HarnessSession {
   #update(update: acp.SessionUpdate): void {
     if (update.sessionUpdate === 'available_commands_update') { this.#rawCommands = update.availableCommands; this.#commands = skillsOf(this.#profile, update.availableCommands); return; }
     if (update.sessionUpdate === 'config_option_update') { this.#configChanged(update.configOptions); return; }
-    if (update.sessionUpdate === 'current_mode_update') { if (!this.#profile.permissionModes) this.#modeChanged(update.currentModeId); return; }
+    if (update.sessionUpdate === 'current_mode_update') { if (!this.#profile.permissionModes && !this.#bypassPermissions) this.#modeChanged(update.currentModeId); return; }
     if (update.sessionUpdate === 'usage_update') {
       if (update.size > 0) this.#publishUsage({ contextUsedTokens: update.used, contextWindowTokens: update.size }, this.#active?.hostId);
       const account = this.#profile.accountUpdate?.(record(update._meta));
@@ -1970,7 +1997,9 @@ export class AcpAdapter implements HarnessAdapter {
       const startedAt = Date.now();
       try {
         return await this.#probe(input.cwd ?? process.cwd(), async (process_, opened): Promise<HarnessInspection> => {
-          const catalogs = catalogsOf(opened, await this.#options.profile.modelCatalog?.(), undefined, (this.#options.profile.kind ?? this.#options.profile.harnessId) === 'antigravity');
+          const isAntigravity = (this.#options.profile.kind ?? this.#options.profile.harnessId) === 'antigravity';
+          const rawCatalogs = catalogsOf(opened, await this.#options.profile.modelCatalog?.(), undefined, isAntigravity);
+          const catalogs = isAntigravity ? withAntigravityPermission(rawCatalogs) : rawCatalogs;
           return { status: 'ready', catalog: catalogs.catalog, ...(catalogs.permissionModes ? { permissionModes: catalogs.permissionModes } : {}),
             capabilities: capabilitiesOf(process_.initialized.agentCapabilities, catalogs) };
         });
@@ -2044,7 +2073,7 @@ export class AcpAdapter implements HarnessAdapter {
     const models = pendingModels(this.#options.profile);
     const commands: { value?: acp.AvailableCommand[] } = {};
     const modelEnvironment = await this.#options.profile.modelEnvironment?.(model, undefined, cwd);
-    const process_ = await AcpProcess.connect(this.#options.profile, { ...this.#options.environment, ...modelEnvironment }, cwd, { ...IDLE_HANDLERS,
+    const process_ = await AcpProcess.connect(this.#options.profile, { ...this.#options.environment, ...modelEnvironment, DSH_PERMISSION_MODE: undefined }, cwd, { ...IDLE_HANDLERS,
       update: notification => { models.observe(notification); if (notification.update.sessionUpdate === 'available_commands_update') commands.value = notification.update.availableCommands; } });
     try {
       const meta = this.#options.profile.sessionMeta?.('create', undefined, undefined, modelEnvironment);

@@ -314,13 +314,17 @@ export function antigravityProfile(settings: SettingsSource = defaultSettings, e
     spawn: raw => {
       const env = withUserShellEnvironment({ ...raw });
       if (env.ANTIGRAVITY_ACP_PATH) return { command: env.ANTIGRAVITY_ACP_PATH, args: [], env };
-      const flag = env.DSH_DISCUSSION_READ_ONLY === '1' ? '--sandbox' : '--dangerously-skip-permissions';
-      return { command: env.AGY_BIN || 'agy', args: ['acp', '--stdio', flag], env };
+      const flags = env.DSH_DISCUSSION_READ_ONLY === '1' ? ['--sandbox']
+        : env.DSH_PERMISSION_MODE === 'bypassPermissions' ? ['--dangerously-skip-permissions']
+        : [];
+      return { command: env.AGY_BIN || 'agy', args: ['acp', '--stdio', ...flags], env };
     },
     // Native `agy acp` advertises `_meta.antigravity.systemPrompt.append`; keep progress feedback and host instructions out of user turns.
     sessionMeta: (_kind, instructions) => ({
       antigravity: { systemPrompt: { append: interactionInstructions + '\n\n' + feedbackOf(settings()) + (instructions ?? '') } },
     }),
+    // `--dangerously-skip-permissions` is a launch flag, so entering or leaving full access restarts the process; native modes switch live.
+    permissionRestarts: (from, to) => (from === 'bypassPermissions') !== (to === 'bypassPermissions'),
     limits: limitsOf(settings),
   };
 }

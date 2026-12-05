@@ -38,7 +38,7 @@ const makeCatalog = (harness, models, extra = {}) => ({
   permissionModes: harness === 'codex'
     ? { modes: [{ id: 'read-only', label: 'Ask' }, { id: 'agent', label: 'Auto' }, { id: 'agent-full-access', label: 'Full', dangerous: true }], defaultModeId: 'agent' }
     : harness === 'antigravity'
-      ? { modes: [{ id: 'blocked', label: 'Blocked' }, { id: 'plan', label: 'Plan' }, { id: 'default', label: 'Full', dangerous: true }], defaultModeId: 'blocked' }
+      ? { modes: [{ id: 'default', label: 'Default' }, { id: 'accept-edits', label: 'Accept edits' }, { id: 'auto', label: 'Auto' }, { id: 'plan', label: 'Plan' }, { id: 'bypassPermissions', label: 'Full', dangerous: true }], defaultModeId: 'default' }
       : { modes: [{ id: 'plan', label: 'Plan' }, { id: 'default', label: 'Manual' }, { id: 'auto', label: 'Auto' }, { id: 'bypassPermissions', label: 'Full', dangerous: true }], defaultModeId: 'auto' },
   ...extra,
 });
@@ -528,7 +528,8 @@ test('维度2：Codex / Claude Code / Antigravity / 自定义 ducc&ducx 跨 Prov
     const qAgy = await f.h.quota({ sessionId: 's-agy' });
     assert.equal(qAgy?.kind, 'windows');
     assert.equal(qAgy.windows[0].usedPercent, 20);
-    await assert.rejects(f.h.selectPermission({ sessionId: 's-agy', permission: 'plan' }), /仅支持完全访问/);
+    await f.h.selectPermission({ sessionId: 's-agy', permission: 'plan' });
+    assert.equal((await f.h.state({ sessionId: 's-agy' })).permission, 'plan');
 
     // ── 自定义 ducc & ducx（OneAPI 余额 + [1m]/base64 倍率 + dsh~ 互切）──
     f.makeAgent('s-ducc');
@@ -612,7 +613,7 @@ test('维度3：同会话五方多跳切换、误切无损恢复、跨 Harness �
 
     const toAgy = await f.h.select({ sessionId: 's-hop', harness: 'antigravity' });
     assert.equal(toAgy.harness, 'antigravity');
-    assert.equal(toAgy.permission, 'default'); // Antigravity 完全访问
+    assert.equal(toAgy.permission, 'bypassPermissions'); // Antigravity 完全访问
 
     const toDucc = await f.h.select({ sessionId: 's-hop', harness: 'ducc' });
     assert.equal(toDucc.harness, 'ducc');
@@ -626,12 +627,12 @@ test('维度3：同会话五方多跳切换、误切无损恢复、跨 Harness �
     assert.equal((await f.h.usage({ sessionId: 's-hop' }))?.contextUsedTokens, 12_000);
     assert.equal((await f.h.bindings.read('s-hop'))?.nativeRef?.nativeSessionId, 'codex-orig');
 
-    // 2. 只读权限跨 Harness 映射（codex read-only → claude-code plan → antigravity blocked）
+    // 2. 只读权限跨 Harness 映射（codex read-only → claude-code plan → antigravity plan）
     await f.h.selectPermission({ sessionId: 's-hop', permission: 'read-only' });
     const roClaude = await f.h.select({ sessionId: 's-hop', harness: 'claude-code' });
     assert.equal(roClaude.permission, 'plan');
     const roAgy = await f.h.select({ sessionId: 's-hop', harness: 'antigravity' });
-    assert.equal(roAgy.permission, 'blocked');
+    assert.equal(roAgy.permission, 'plan');
 
     // 3. 切回 DSH 原生：自动修复非法外部模型路由，且保留 stashed 以便误切恢复
     const toDsh = await f.h.select({ sessionId: 's-hop', harness: 'dsh' });

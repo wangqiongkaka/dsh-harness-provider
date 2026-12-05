@@ -69,7 +69,7 @@ test('工单绑定不修改个人默认值，主会话固定原生，停止接�
     }
     // Antigravity runs managed with full access, which the plugin's operator chose by picking it, never left unauthorized.
     await h.manageSession('agy', { owner: 'superagent', harness: 'antigravity', context });
-    assert.deepEqual([(await h.bindings.read('agy')).permission, (await h.bindings.read('agy')).managedBy], ['default', 'superagent']);
+    assert.deepEqual([(await h.bindings.read('agy')).permission, (await h.bindings.read('agy')).managedBy], ['bypassPermissions', 'superagent']);
     configOptions.length = 0;
     await assert.rejects(h.manageSession('no-fast', { owner: 'superagent', harness: 'codex', context, selection: { fast: true } }), /不支持快速模式/);
     assert.equal(await h.bindings.read('no-fast'), undefined);

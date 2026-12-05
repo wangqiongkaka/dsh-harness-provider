@@ -55,7 +55,10 @@ test('both profiles retain the interaction contract while reading live settings'
   // Antigravity defaults to native `agy acp` with live feedback/interaction instructions via sessionMeta.
   current = { ...current, progressFeedback: true, progressFeedbackText: '[AGY-FEEDBACK]' };
   const agy = antigravityProfile(settings, {});
-  const full = agy.spawn({ AGY_BIN: '/opt/agy' });
+  const normal = agy.spawn({ AGY_BIN: '/opt/agy' });
+  assert.equal(normal.command, '/opt/agy');
+  assert.deepEqual(normal.args, ['acp', '--stdio']);
+  const full = agy.spawn({ AGY_BIN: '/opt/agy', DSH_PERMISSION_MODE: 'bypassPermissions' });
   assert.equal(full.command, '/opt/agy');
   assert.deepEqual(full.args, ['acp', '--stdio', '--dangerously-skip-permissions']);
   const discuss = agy.spawn({ AGY_BIN: '/opt/agy', DSH_DISCUSSION_READ_ONLY: '1' });

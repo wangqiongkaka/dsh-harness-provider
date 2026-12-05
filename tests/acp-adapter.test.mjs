@@ -1464,7 +1464,7 @@ test('Antigravity 在未授权或讨论权限不匹配时拒绝启动进程', as
     harnessId: 'antigravity', spawn() { launches++; throw new Error('unexpected spawn'); },
   } });
   try {
-    for (const [hints, pattern] of [[{}, /完全访问/], [{permissionModeId: 'plan'}, /完全访问/], [{discussion: true}, /计划模式/], [{permissionModeId: 'default', discussion: true}, /计划模式/]]) {
+    for (const [hints, pattern] of [[{permissionModeId: 'blocked'}, /不支持|选择权限模式/], [{discussion: true}, /计划模式/], [{permissionModeId: 'default', discussion: true}, /计划模式/]]) {
       const result = await adapter.open({kind: 'create', cwd: process.cwd(), ...hints});
       assert.equal(result.ok, false);
       assert.match(result.error.message, pattern);
@@ -1478,7 +1478,7 @@ test('Antigravity 冷启动等待异步模型目录并应用首轮选型', async
   const adapter = new AcpAdapter({profile: {...f.profile, harnessId: 'antigravity'}, environment: {DELAY_MODELS: '1'}});
   try {
     assert.ok((await adapter.inspect({cwd: f.root})).catalog.models.some(model => model.ref.id === 'gpt-5.5-mini'));
-    const session = value(await adapter.open({kind: 'create', cwd: f.root, permissionModeId: 'default', model: modelRef('gpt-5.5-mini')}));
+    const session = value(await adapter.open({kind: 'create', cwd: f.root, permissionModeId: 'agent', model: modelRef('gpt-5.5-mini')}));
     assert.equal(session.initialState.effectiveModel.id, 'gpt-5.5-mini');
   } finally { await adapter.close(); await f.close(); }
 });
