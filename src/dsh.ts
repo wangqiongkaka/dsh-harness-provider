@@ -352,7 +352,7 @@ export class HarnessService extends TypertRemoteService {
       if (previous ? sameLogin(previous, status) : status.kind !== 'none') return;
       for (const key of this.catalogs.keys()) if (key.startsWith(`${harness}\0`)) this.catalogs.delete(key);
       this.harnessQuotas.get(harness)?.reset();
-    }, (harness, account) => this.harnessQuota(harness)?.supply(accountQuota(account, harness)),
+    }, (harness, account) => this.harnessQuota(harness)?.supply(accountQuota(account, harness), this.kindOf(harness) === 'pi'),
     harness => this.kindOf(harness),
     () => this.availableExternalHarnesses().map(id => ({ id, label: this.labelOf(id) })));
     const queuedTurns = new QueuedTurns(ctx, this.bindings, () => this.stopped);
@@ -2260,15 +2260,22 @@ export class HarnessQuotaCache {
   }
 
   /**
-   * Windows a running session pushed replace their probed counterparts. Without probed windows there is nothing to
-   * merge into, and the push alone lacks the plan and the model-scoped windows, so the probe still has to come first.
-   * A pushed window the probe never reported means the two disagree on the account's shape: turns keep probing.
+   * Pi pushes a complete snapshot without an initial probe; it replaces the cache and supersedes any in-flight probe.
+   * Partial pushes (Claude) only merge into probed windows to preserve the plan and model-scoped windows.
+   * A partial push with an unknown window keeps turn-end probes active.
    */
   // ponytail: the plan and windows a push never carries stay as first probed until the login changes; re-probe on an
   // interval in invalidate() if they must follow along.
-  supply(quota: Quota): void {
+  supply(quota: Quota, complete = false): void {
+    if (quota?.kind !== 'windows') return;
+    if (complete) {
+      this.reset();
+      this.#entry = { value: quota };
+      this.#supplied = true;
+      return;
+    }
     const cached = this.#entry?.value;
-    if (quota?.kind !== 'windows' || cached?.kind !== 'windows') return;
+    if (cached?.kind !== 'windows') return;
     const pushed = new Map(quota.windows.map(window => [window.id, window]));
     this.#entry = { value: { ...cached, windows: cached.windows.map(window => pushed.get(window.id) ?? window) } };
     this.#supplied ||= quota.windows.every(window => cached.windows.some(known => known.id === window.id));

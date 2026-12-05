@@ -6,6 +6,7 @@ import { discussionSandbox } from './discussion-sandbox.mjs';
 await mkdir('dist', { recursive: true });
 await copyFile('src/delegate-cli.mjs', 'dist/delegate-cli.mjs');
 await copyFile('src/pi-dsh-provider.mjs', 'dist/pi-dsh-provider.mjs');
+await copyFile('src/pi-account-usage.mjs', 'dist/pi-account-usage.mjs');
 
 // The Claude adapter pairs canUseTool (questions, plan approval) with every permission mode, so the SDK's
 // bypassPermissions shadowing notice would land on DSH's stderr as a process warning on each native query.
@@ -66,6 +67,11 @@ const quietBypassNotice = {
         if (source.split(seam).length !== 2) throw new Error('pi-acp model id seam changed');
         source = source.replace(seam, patched);
       }
+      // The bundled account extension reports the subscription windows through `ui.setStatus`, the one fire-and-forget
+      // record pi emits in rpc mode; carry it as `usage_update._meta.dshAccount` the way Claude's rate limits ride on `_meta`.
+      const statusSeam = '    if (method === "notify") {';
+      if (source.split(statusSeam).length !== 2) throw new Error('pi-acp setStatus seam changed');
+      source = source.replace(statusSeam, '    if (method === "setStatus" && stringProp(ev, "statusKey") === "dsh-account") {\n      const statusText = stringProp(ev, "statusText");\n      let dshAccount;\n      try { dshAccount = statusText ? JSON.parse(statusText) : void 0; } catch {\n      }\n      if (dshAccount && typeof dshAccount === "object") this.emit({ sessionUpdate: "usage_update", used: 0, size: 0, _meta: { dshAccount } });\n      return;\n    }\n' + statusSeam);
       // pi-acp drops a failed reply's error (401, DSH quota, ...), leaving an empty turn; the last one standing at settle is shown.
       const settledSeam = '      case "agent_settled": {\n        void this.settleTurn();';
       if (source.split(settledSeam).length !== 2) throw new Error('pi-acp settled seam changed');

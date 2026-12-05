@@ -54,6 +54,44 @@ export function codexAccountSnapshot(raw: unknown): HarnessAccountSnapshot | nul
     },
   };
 }
+
+// ── Pi ────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+const piWindow = z.object({ usedPercent: z.number().min(0).max(100), windowMinutes: z.number().int().positive(), resetsAt: z.number().int().positive().optional() }).passthrough();
+const piAccount = z.object({ plan: z.string().optional(), primary: piWindow, secondary: piWindow.optional() }).passthrough();
+/**
+ * The windows the bundled `pi-account-usage` extension read from the Codex response headers, in the shape the Codex
+ * Harness shows: the same `periodType` / `resetsAt` mapping, the secondary window as product usage.
+ */
+export function piAccountSnapshot(raw: unknown): HarnessAccountSnapshot | null {
+  const parsed = piAccount.safeParse(raw);
+  if (!parsed.success) return null;
+  const { plan, primary, secondary } = parsed.data;
+  return {
+    ...(plan ? { plan } : {}),
+    credits: {
+      usedPercent: primary.usedPercent, periodType: periodOf(primary.windowMinutes), ...resetIso(primary.resetsAt ?? null),
+      ...(secondary ? { productUsage: [{ product: windowLabel(secondary.windowMinutes), usagePercent: secondary.usedPercent, ...resetIso(secondary.resetsAt ?? null) }] } : {}),
+    },
+  };
+}
+const headerNumber = (headers: Headers, name: string, pattern: RegExp) => { const text = headers.get(name)?.trim() ?? ''; return pattern.test(text) ? Number(text) : Number.NaN; };
+/** `x-codex-*` response headers of one model request, or null when the response carried no window (another provider, an error). */
+export function piAccountHeaders(headers: Headers): { plan?: string; primary: z.infer<typeof piWindow>; secondary?: z.infer<typeof piWindow> } | null {
+  const window = (kind: 'primary' | 'secondary') => {
+    const usedPercent = headerNumber(headers, `x-codex-${kind}-used-percent`, /^\d+(?:\.\d+)?$/u);
+    const windowMinutes = headerNumber(headers, `x-codex-${kind}-window-minutes`, /^\d+$/u);
+    // A window the plan lacks comes back as blank or zero fields: no window, not an empty one.
+    if (!Number.isFinite(usedPercent) || !Number.isFinite(windowMinutes) || windowMinutes <= 0) return undefined;
+    const resetsAt = headerNumber(headers, `x-codex-${kind}-reset-at`, /^\d+$/u);
+    return { usedPercent, windowMinutes, ...(Number.isFinite(resetsAt) && resetsAt > 0 ? { resetsAt } : {}) };
+  };
+  const primary = window('primary');
+  if (!primary) return null;
+  const secondary = window('secondary');
+  const plan = headers.get('x-codex-plan-type')?.trim() ?? '';
+  return { ...(plan ? { plan } : {}), primary, ...(secondary ? { secondary } : {}) };
+}
 /** One request sequence against a short-lived, initialized Codex app-server. */
 async function withCodexServer<T>(command: string, environment: NodeJS.ProcessEnv, work: (rpc: CodexRpc) => Promise<T>, extraArgs?: readonly string[]): Promise<T> {
   const rpc = new CodexRpc({ command, args: [...(extraArgs ?? []), 'app-server'], cwd: process.cwd(), environment, requestTimeoutMs: 30_000, shutdownTimeoutMs: 2_000, maxFrameBytes: 16 * 1024 * 1024, onMessage: () => {}, onFault: () => {} });
@@ -315,6 +353,8 @@ export function piProfile(settings: SettingsSource = defaultSettings, environmen
       const { DSH_PI_EXTRA_ARGS: _inherited, ...env } = shell.DSH_PI_GATEWAY_URL ? withLoopbackNoProxy(shell) : shell;
       // The system prompt keeps progress feedback and Host instructions out of user turns, so replayed turn ids match.
       const args = ['--append-system-prompt', interactionInstructions + '\n\n' + feedbackOf(settings()) + (instructions ?? ''),
+        // Every session reports the ChatGPT subscription windows; the extension stays silent for other providers.
+        '--extension', bundled('pi-account-usage.mjs'),
         ...(env.DSH_DISCUSSION_READ_ONLY === '1' ? ['--tools', PI_READ_ONLY_TOOLS] : []),
         // A DSH model runs through the bundled extension, started on that model so pi never stores it as its default.
         ...(env.DSH_PI_GATEWAY_URL && env.DSH_PI_MODEL ? ['--extension', bundled('pi-dsh-provider.mjs'), '--provider', 'dsh', '--model', env.DSH_PI_MODEL] : [])];
@@ -325,6 +365,8 @@ export function piProfile(settings: SettingsSource = defaultSettings, environmen
       currentModeId: discussion ? 'plan' : 'default',
       availableModes: [{ id: 'default', name: '完全访问', _meta: { kind: 'full_access' } }, { id: 'plan', name: '只读讨论' }],
     }),
+    // The windows arrive on `usage_update` after each reply; `inspectAccount` has nothing to read before the first one.
+    accountUpdate: meta => piAccountSnapshot(meta.dshAccount),
     limits: limitsOf(settings),
     deletesProbes: true,
   };

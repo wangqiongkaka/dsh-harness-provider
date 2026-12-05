@@ -85,7 +85,9 @@ test('Pi 选 DSH 模型时带扩展启动在该模型上：目录不重复，不
     assert.ok(session, 'session opens on a DSH model');
     const launch = (await entries()).filter(entry => entry.argv?.includes('--mode')).at(-1);
     const after = flag => launch.argv[launch.argv.indexOf(flag) + 1];
-    assert.equal(resolve(after('--extension')), resolve('dist/pi-dsh-provider.mjs'));
+    // Every session carries the account extension; the DSH model adds the gateway provider in the same launch.
+    const extensions = argv => argv.flatMap((arg, index) => arg === '--extension' ? [resolve(argv[index + 1])] : []);
+    assert.ok(extensions(launch.argv).includes(resolve('dist/pi-dsh-provider.mjs')), JSON.stringify(launch.argv));
     assert.deepEqual([after('--provider'), after('--model')], ['dsh', m1]);
     // The selected effort rides on the gateway URL.
     assert.match(launch.gateway, new RegExp(`/thinking/${high}$`));
@@ -96,7 +98,8 @@ test('Pi 选 DSH 模型时带扩展启动在该模型上：目录不重复，不
 
     const native = (await adapter.open({ kind: 'create', cwd: root, permissionModeId: 'default' })).value;
     const plain = (await entries()).filter(entry => entry.argv?.includes('--mode')).at(-1);
-    assert.deepEqual([plain.argv.includes('--extension'), plain.gateway], [false, null]);
+    // A native model loads no gateway provider; the account extension stays, it reads headers for every provider.
+    assert.deepEqual([extensions(plain.argv).some(path => path.endsWith('pi-dsh-provider.mjs')), plain.gateway], [false, null]);
     await native.close();
 
     // Not logged in to pi and no model picked yet: the session runs on the first DSH model, the menu's default.
@@ -155,7 +158,7 @@ test('登录 shell 环境快照不收进某次启动的会话变量：DSH 网关
     const { env, args } = profile.spawn({ ...base });
     assert.equal(env.FROM_PROFILE, '1');
     assert.deepEqual([env.DSH_PI_GATEWAY_URL, env.DSH_PI_GATEWAY_TOKEN, env.DSH_PI_MODEL], [undefined, undefined, undefined]);
-    assert.equal(JSON.parse(env.DSH_PI_EXTRA_ARGS).includes('--extension'), false);
+    assert.equal(JSON.parse(env.DSH_PI_EXTRA_ARGS).some(arg => arg.endsWith('pi-dsh-provider.mjs')), false);
     assert.deepEqual(args.length, 1);
   } finally { await rm(home, { recursive: true, force: true }); }
 });
