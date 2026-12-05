@@ -164,7 +164,8 @@ const inside = (row: Element, list: Element): boolean => {
 }
 
 /**
- * Show an opened Session in the host's Workspace browser. Opening a Session unfolds its project only while the
+ * Show an opened Session in the host's Workspace browser, or toggle its project on a repeated card pick.
+ * Opening a Session unfolds its project only while the
  * user never toggled it, and the browser's own reveal (search results) is private, so this drives the rows it
  * renders: a project header `[role="treeitem"][data-row-key="workspace:<id>"]` toggles on click and carries
  * `aria-expanded`; a Session row is `[data-row-key="session:<id>"]` inside the list scroller `[data-sidebar-list-area]`. Headers are clicked only while folded, once
@@ -173,7 +174,7 @@ const inside = (row: Element, list: Element): boolean => {
  * checkout) unfolds the project it is tucked under first. Without the browser (flat list, rail, another host build) it only scrolls
  * whatever is found, or does nothing.
  */
-export function revealInSidebar(sessionId: string, items: readonly { workspaceId: string; path: string; sessionIds: readonly string[] }[]): void {
+export function revealInSidebar(sessionId: string, items: readonly { workspaceId: string; path: string; sessionIds: readonly string[] }[], toggle = false): void {
   const owner = items.find(item => item.sessionIds.includes(sessionId))
   const folder = (path: string): string => path.replace(/\/+$/, '')
   // Nearest first, like the host's owningParentFolder: registered projects whose directory contains the owner's.
@@ -184,6 +185,11 @@ export function revealInSidebar(sessionId: string, items: readonly { workspaceId
     document.querySelector(`[role="treeitem"][data-row-key="workspace:${CSS.escape(key)}"]`)
   const clicked = new Set<string>()
   const token = ++reveals
+  const own = header(owner?.workspaceId ?? '')
+  if (toggle && own?.getAttribute('aria-expanded') === 'true' && own.getClientRects().length > 0) {
+    own.click()
+    return
+  }
   let settled: number | undefined
   let calm = 0
   const step = (left: number): void => {
@@ -557,9 +563,11 @@ export function AgentBoard(props: AgentBoardProps): React.JSX.Element | null {
   const mainSession = sessions.ids
     .find(id => sessions.byId[id]?.blank === false && (sessions.byId[id].retainedBy?.mainView ?? 0) > 0)
   const revealed = useRef(mainSession)
+  const picked = useRef<SessionId | undefined>(undefined)
   useEffect(() => {
     if (mainSession === undefined || mainSession === revealed.current) return
     revealed.current = mainSession
+    picked.current = undefined
     revealInSidebar(mainSession, workspaces.items)
   }, [mainSession])
   const statuses = useSessionStatus(value => value)
@@ -612,8 +620,10 @@ export function AgentBoard(props: AgentBoardProps): React.JSX.Element | null {
   }
   const failed = (): void => { say('agents.toast.failed') }
   const open = (id: SessionId): void => {
+    revealed.current = id
     openSession(id)
-    revealInSidebar(id, workspaces.items)
+    revealInSidebar(id, workspaces.items, picked.current === id)
+    picked.current = id
   }
   const act = (action: RowAction, row: AgentRow<SessionId>): void => {
     switch (action) {

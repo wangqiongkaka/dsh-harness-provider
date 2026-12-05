@@ -414,6 +414,56 @@ test('opening a Session from the card leaves an unfolded project open and only s
   expect(scrolled).toEqual(['run']);
 }, { arg: { sidebar: `(${SIDEBAR})`, ITEMS } }));
 
+for (const initiallyExpanded of [false, true]) {
+  test(`repeated card clicks reveal, fold and reveal the Session project (initially expanded: ${initiallyExpanded})`, () => inPage(async ({ sidebar, ITEMS, initiallyExpanded }) => {
+    const { clicks, scrolled, session, project, frames } = eval(sidebar)();
+    column();
+    project('own', initiallyExpanded, () => { session('run'); });
+    if (initiallyExpanded) session('run');
+    const snapshot = { ...workspaces, items: ITEMS };
+    render(list, {}, statuses, snapshot);
+    const pick = () => click(host()?.querySelector('[data-hp-agents-pick]'));
+    const expanded = () => document.querySelector('[data-row-key="workspace:own"]').getAttribute('aria-expanded');
+    pick();
+    await frames(5);
+    expect(expanded()).toBe('true');
+    expect(scrolled).toEqual(['run']);
+    // The host publishes its newly current Session after the card opens it.
+    render({ ...list, byId: { ...list.byId, run: { ...list.byId.run, retainedBy: { mainView: 1 } } } }, {}, statuses, snapshot);
+    pick();
+    await frames(40);
+    expect(expanded()).toBe('false');
+    expect(clicks).toEqual(initiallyExpanded ? ['own'] : ['own', 'own']);
+    expect(scrolled).toEqual(['run']);
+    pick();
+    await frames(5);
+    expect(expanded()).toBe('true');
+    expect(scrolled).toEqual(['run', 'run']);
+    pick();
+    await frames(5);
+    expect(expanded()).toBe('false');
+    expect(opened).toEqual(['run', 'run', 'run', 'run']);
+  }, { arg: { sidebar: `(${SIDEBAR})`, ITEMS, initiallyExpanded } }));
+}
+
+test('picking a different Session in the same project reveals it instead of folding the project', () => inPage(async ({ sidebar, ITEMS }) => {
+  const { clicks, scrolled, session, project, frames } = eval(sidebar)();
+  column();
+  project('own', true);
+  session('run');
+  session('run2');
+  const sessions = { ...list, ids: [...list.ids, 'run2'], byId: { ...list.byId, run2: { ...list.byId.run, displayTitle: '运行 2' } } };
+  render(sessions, {}, statuses, { ...workspaces, items: ITEMS.map(item => item.workspaceId === 'own' ? { ...item, sessionIds: ['run', 'run2'] } : item) });
+  const rows = () => [...host().querySelectorAll('[data-hp-agents-pick]')];
+  click(rows()[0]);
+  await frames(5);
+  click(rows()[1]);
+  await frames(5);
+  expect(clicks).toEqual([]);
+  expect(scrolled).toEqual(opened);
+  expect(opened).toHaveLength(2);
+}, { arg: { sidebar: `(${SIDEBAR})`, ITEMS } }));
+
 test('in the tree view the card unfolds the folded ancestor project hiding the Session, then its own', () => inPage(async ({ sidebar, ITEMS }) => {
   const { clicks, scrolled, session, project, frames } = eval(sidebar)();
   column();
