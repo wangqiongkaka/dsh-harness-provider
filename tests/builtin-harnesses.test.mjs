@@ -142,7 +142,7 @@ createRoot(document.querySelector('#root')).render(<App />);
     await page.addScriptTag({ content: bundle.outputFiles[0].text });
     const row = page.locator('.hp-set-row').filter({ hasText: '内置 Harness' });
     await expect(row).toHaveCount(1).catch(error => { throw new Error(`${error.message}\npage errors: ${errors.join('\n')}`); });
-    await expect(row.locator('.hp-set-builtin-name')).toHaveText(['DSH 原生', 'Codex', 'Claude Code', 'Antigravity']);
+    await expect(row.locator('.hp-set-builtin-name')).toHaveText(['DSH 原生', 'Codex', 'Claude Code', 'Antigravity', 'Pi']);
     const name = label => row.getByRole('textbox', { name: `${label} 显示名称`, exact: true });
     const shown = label => row.getByRole('switch', { name: `在选择列表中显示 ${label}`, exact: true });
     const last = () => page.evaluate(() => window.writes.at(-1));
@@ -209,7 +209,7 @@ createRoot(document.querySelector('#root')).render(<App />);
   } finally { await browser.close(); }
 });
 
-test('设置面板只维护自定义 Harness 的名称和显示，圆点沿用底座颜色，只保存与 YAML 不同的值，名称框收窄', async () => {
+test('设置面板只维护自定义 Harness 的名称和显示，圆点沿用底座颜色，只保存与 YAML 不同的值，名称框随宽度伸展并与开关同行', async () => {
   const require = createRequire(resolve('node_modules/@deepseek-ai/dsh-client-ui-skill/package.json'));
   const bundle = await build({ stdin: { contents: await readFile('src/client.tsx', 'utf8') + `
 import {createRoot} from 'react-dom/client';
@@ -253,7 +253,9 @@ createRoot(document.querySelector('#root')).render(<App />);
     await expect(row.locator('.hp-set-builtins').getByRole('button')).toHaveCount(0);
     await expect(row.locator('input[type=color], .hp-set-swatch')).toHaveCount(0);
     await expect(row.getByRole('switch')).toHaveCount(1);
-    assert.equal(await row.locator('.hp-set-custom-dot').evaluate(node => getComputedStyle(node).backgroundColor), 'rgb(16, 163, 127)');
+    assert.equal(await row.locator('.hp-set-dot').evaluate(node => getComputedStyle(node).backgroundColor), 'rgb(16, 163, 127)');
+    await expect(row.locator('.hp-set-base')).toHaveText('Codex 底座');
+    await expect(row.locator('.hp-set-note')).toContainText('只能在 YAML 中修改');
 
     await name.fill('内网 Codex');
     await name.press('Enter');
@@ -267,8 +269,11 @@ createRoot(document.querySelector('#root')).render(<App />);
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, `${width}px 下不应出现横向滚动`);
       for (const right of await page.locator('.hp-set-builtins').getByRole('switch').evaluateAll(items => items.map(item => item.getBoundingClientRect().right)))
         assert.ok(right <= width, `${width}px 下开关不应被裁切`);
-      const widths = await page.locator('.hp-set-builtin input').evaluateAll(items => items.map(item => item.getBoundingClientRect().width));
-      assert.ok(widths.length === 5 && widths.every(w => w <= 168), `名称输入框应收窄：${widths}`);
+      const lines = await page.locator('.hp-set-builtin-edit').evaluateAll(items => items.map(item => {
+        const [input, toggle] = [item.querySelector('input'), item.querySelector('[role=switch]')].map(node => node.getBoundingClientRect());
+        return {width: input.width, aligned: Math.abs(input.top + input.height / 2 - (toggle.top + toggle.height / 2)) < 2};
+      }));
+      assert.ok(lines.length === await page.locator('.hp-set-builtin').count() && lines.length > 0 && lines.every(line => line.aligned && line.width >= 140), `名称输入框应伸展并与开关同行：${JSON.stringify(lines)}`);
       await mkdir('.cache', { recursive: true });
       await page.locator('.hp-set-row').filter({ hasText: 'Harness' }).filter({ has: page.locator('.hp-set-builtins') }).first().locator('xpath=..').screenshot({ path: resolve(`.cache/custom-harnesses-${width === 390 ? 'mobile' : 'desktop'}.png`) });
     }

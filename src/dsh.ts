@@ -84,7 +84,7 @@ export async function apply(ctx: Context, config: ReturnType<typeof Config> = Co
     const dshModels = new ClaudeDshModels(scope.llm, scope.attachments);
     const adapters: Record<string, HarnessAdapter> = {
       antigravity: new AcpAdapter({ profile: antigravityProfile(settings, environment), environment }),
-      pi: new AcpAdapter({ profile: piProfile(settings, environment), environment }),
+      pi: new AcpAdapter({ profile: piProfile(settings, environment, dshModels), environment }),
       codex: new AcpAdapter({ profile: codexProfile({ environment, settings, dshModels }), environment }),
       'claude-code': new AcpAdapter({ profile: claudeProfile({ environment, settings, dshModels }), environment }),
     };
@@ -169,7 +169,7 @@ const BUILTIN_HARNESS_METADATA: Record<BuiltinExternalHarness, ExternalHarnessMe
   codex: { label: 'Codex', kind: 'codex', dshModels: true },
   'claude-code': { label: 'Claude Code', kind: 'claude-code', dshModels: true },
   antigravity: { label: 'Antigravity', kind: 'antigravity' },
-  pi: { label: 'Pi', kind: 'pi' },
+  pi: { label: 'Pi', kind: 'pi', dshModels: true },
 };
 function redactCustomHarnessEnv(layer: unknown): unknown {
   if (!layer || typeof layer !== 'object' || Array.isArray(layer)) return layer;
@@ -710,10 +710,10 @@ export class HarnessService extends TypertRemoteService {
     const settings = this.settings().builtinHarnesses;
     return harness === 'dsh' || (BUILTIN_EXTERNAL_HARNESSES as readonly string[]).includes(harness) ? settings?.[harness as keyof typeof settings] : undefined;
   }
-  // Every codex / claude-code adapter routes a bound DSH model; a custom Harness's `dshModels` only decides whether they are offered.
+  // Every codex / claude-code / pi adapter routes a bound DSH model; a custom Harness's `dshModels` only decides whether they are offered.
   private usesDshModels(harness: string): boolean {
     const kind = this.kindOf(harness);
-    return kind === 'codex' || kind === 'claude-code';
+    return kind === 'codex' || kind === 'claude-code' || kind === 'pi';
   }
   private requireAdapter(harness: string): HarnessAdapter {
     const adapter = this.adapters[harness];

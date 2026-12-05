@@ -5,6 +5,7 @@ import { discussionSandbox } from './discussion-sandbox.mjs';
 
 await mkdir('dist', { recursive: true });
 await copyFile('src/delegate-cli.mjs', 'dist/delegate-cli.mjs');
+await copyFile('src/pi-dsh-provider.mjs', 'dist/pi-dsh-provider.mjs');
 
 // The Claude adapter pairs canUseTool (questions, plan approval) with every permission mode, so the SDK's
 // bypassPermissions shadowing notice would land on DSH's stderr as a process warning on each native query.
@@ -58,6 +59,18 @@ const quietBypassNotice = {
         if (source.split(seam).length !== 2) throw new Error('pi-acp replay seam changed');
         source = source.replace(seam, patched);
       }
+      // A DSH model (provider `dsh`, registered by pi-dsh-provider) is listed by its bare `dsh~` id, the ref DSH's catalog already holds.
+      const dshSeams = [['      modelId: `${provider}/${id}`,', '      modelId: provider === "dsh" ? id : `${provider}/${id}`,'],
+        ['    if (provider && id) currentModelId = `${provider}/${id}`;', '    if (provider && id) currentModelId = provider === "dsh" ? id : `${provider}/${id}`;']];
+      for (const [seam, patched] of dshSeams) {
+        if (source.split(seam).length !== 2) throw new Error('pi-acp model id seam changed');
+        source = source.replace(seam, patched);
+      }
+      // pi-acp drops a failed reply's error (401, DSH quota, ...), leaving an empty turn; the last one standing at settle is shown.
+      const settledSeam = '      case "agent_settled": {\n        void this.settleTurn();';
+      if (source.split(settledSeam).length !== 2) throw new Error('pi-acp settled seam changed');
+      source = source.replace(settledSeam, '      case "message_end": {\n        if (ev.message?.role === "assistant") this.dshReplyError = ev.message.stopReason === "error" ? ev.message.errorMessage || "Unknown error" : void 0;\n        break;\n      }\n'
+        + '      case "agent_settled": {\n        if (this.dshReplyError && !this.cancelRequested) this.emit({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: `Error: ${this.dshReplyError}` } });\n        this.dshReplyError = void 0;\n        void this.settleTurn();');
       return { contents: source, loader: 'js' };
     });
     pluginBuild.onLoad({ filter: /claude-agent-acp[\\/]dist[\\/]acp-agent\.js$/ }, async ({ path }) => {

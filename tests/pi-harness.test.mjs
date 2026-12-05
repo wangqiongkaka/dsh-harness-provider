@@ -56,6 +56,9 @@ createInterface({ input: process.stdin }).on('line', line => {
         send({ type: 'tool_execution_start', toolCallId: 'read-1', toolName: 'read', args: { path: 'a.txt', offset: 2 } });
         send({ type: 'tool_execution_end', toolCallId: 'read-1', toolName: 'read', result: { content: [{ type: 'text', text: 'A' }] }, isError: false });
       }
+      // Like pi, each attempt ends its assistant message; a failed one carries the error, and a retry may follow.
+      if (command.message === 'fail' || command.message === 'flaky') send({ type: 'message_end', message: { role: 'assistant', content: [], stopReason: 'error', errorMessage: '401 bad key' } });
+      if (command.message === 'flaky') send({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text }], stopReason: 'stop' } });
       send({ type: 'message_update', assistantMessageEvent: { type: 'thinking_delta', delta: 'think:' + command.message } });
       send({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: text } });
       send({ type: 'agent_end' });
@@ -169,5 +172,20 @@ test('Pi 经内置 pi-acp 运行：DSH 说明进系统提示，思考档位不�
     assert.ok(resumedArgv.includes('--session'));
     assert.equal(optionAfter(resumedArgv, '--tools'), 'read,grep,find,ls');
     await rejoined.close();
+  } finally { await f.adapter.close(); await f.close(); }
+});
+
+test('Pi 回复失败时显示报错，重试成功的回合不显示', { timeout: 30000 }, async () => {
+  const f = await fixture();
+  try {
+    const session = value(await f.adapter.open({ kind: 'create', cwd: f.root, permissionModeId: 'default' }));
+    const output = session.outputs[Symbol.asyncIterator]();
+    const replies = async (turnId, text) => {
+      value(await session.execute({ type: 'turn.start', turnId, input: [{ type: 'text', text }] }));
+      return (await until(output, 'turn.completed')).filter(entry => entry.kind === 'event' && entry.event.type === 'item.completed' && entry.event.snapshot.item.type === 'agentMessage').map(entry => entry.event.snapshot.item.text).join('');
+    };
+    assert.match(await replies('host-1', 'fail'), /Error: 401 bad key/);
+    assert.doesNotMatch(await replies('host-2', 'flaky'), /Error/);
+    await session.close();
   } finally { await f.adapter.close(); await f.close(); }
 });

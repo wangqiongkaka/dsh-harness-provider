@@ -24,6 +24,7 @@
     "dist/codex-acp.mjs",
     "dist/claude-agent-acp.mjs",
     "dist/pi-acp.mjs",
+    "dist/pi-dsh-provider.mjs",
     "dist/licenses",
     "cordis.patch.yml",
     "README.md",

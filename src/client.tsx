@@ -114,33 +114,35 @@ const zh = {
   linked: '关联项目', pickLinked: '选择本会话关联的项目', linkedNone: '没有其他已添加的项目', linkedHint: 'Harness 可按当前权限直接读写关联项目的目录，下一轮生效',
   worktree: '独立 worktree', worktreeHint: '在当前改动的快照上隔离开发，每轮结束后询问是否合并', worktreeNative: '独立 worktree 仅支持 Codex / Claude Code / Antigravity / Pi',
   pickModel: '{harness} 的模型与推理强度', pickDefault: '默认',
-  settingsNav: 'Harness', settingsIntro: '接入 Codex / Claude Code / Antigravity / Pi 的默认行为。修改立即保存到当前 Profile 的配置文件；进展反馈说明、讨论等待上限和调试输出在原生进程下次启动时生效。',
-  settingsReadOnly: '当前连接不能修改配置，以下内容只读。', settingsUnavailable: '当前 Profile 没有提供本插件的配置。', settingsReset: '恢复默认', settingsHelp: '{name} 说明',
+  settingsNav: 'Harness', settingsIntro: '接入 Codex / Claude Code / Antigravity / Pi 的默认行为。修改立即保存到当前 Profile 的配置文件。',
+  settingsReadOnly: '当前连接不能修改配置，以下内容只读。', settingsUnavailable: '当前 Profile 没有提供本插件的配置。', settingsReset: '恢复默认', settingsSaved: '已自动保存', settingsSections: '设置分组', settingsNextLaunch: '下次启动生效', settingsWithUnit: '{name}（{unit}）',
+  settingsAdvancedTitle: '超时、缓存与上限', settingsAdvancedMeta: '{count} 项 · 一般无需修改', 'unit.Seconds': '秒', 'unit.Minutes': '分钟', 'unit.Chars': '字符', customBase: '{name} 底座',
   settingsRejected: '未保存：取值无效或超出范围。',
   'settingsGroup.sessions': '会话', 'settingsGroup.delegation': '委派与讨论', 'settingsGroup.feedback': '进展反馈', 'settingsGroup.advanced': '高级',
   lastHarness: '沿用上次选择',
   'setting.defaultHarness': '新会话默认 Harness', 'setting.defaultHarness.hint': '新会话首次打开时使用此 Harness；可随时手动切换，已有会话保持原选择。',
   'setting.builtinHarnesses': '内置 Harness', 'setting.builtinHarnesses.hint': '修改内置 Harness 的显示名称（留空使用默认名称），或关闭开关在切换、默认 Harness、委派和讨论的选择列表中隐藏它；已在使用它的会话不受影响。默认 Harness 被隐藏时，新会话使用第一个可见项。',
   builtinName: '{name} 显示名称', builtinShown: '在选择列表中显示 {name}',
-  'setting.customHarnessOverrides': '自定义 Harness', 'setting.customHarnessOverrides.hint': '修改 customHarnesses 中各项的显示名称和是否在选择列表中显示，保存后立即生效；留空即沿用 YAML。颜色跟随同底座的内置 Harness。新增、删除，以及启动命令、参数、环境变量、配置目录、DSH 外部模型和 OneAPI 额度只能在 YAML 中修改。',
-  'setting.idleCloseSeconds': '空闲回收（秒）', 'setting.idleCloseSeconds.hint': '会话不在屏幕上且空闲超过该时长后关闭原生进程，下一轮按原生会话恢复；仍有后台任务时保留。',
+  'setting.customHarnessOverrides': '自定义 Harness', 'setting.customHarnessOverrides.hint': '修改 customHarnesses 中各项的显示名称和是否在选择列表中显示，保存后立即生效；留空即沿用 YAML。颜色跟随同底座的内置 Harness。',
+  customHarnessYaml: '新增、删除，以及启动命令、参数、环境变量、配置目录、DSH 外部模型和 OneAPI 额度只能在 YAML 中修改。',
+  'setting.idleCloseSeconds': '空闲回收', 'setting.idleCloseSeconds.hint': '会话不在屏幕上且空闲超过该时长后关闭原生进程，下一轮按原生会话恢复；仍有后台任务时保留。',
   'setting.delegateHarnesses': '委派默认目标', 'setting.delegateHarnesses.hint': '进入委派模式时预选的 Harness。',
   'setting.delegateReportBack': '委派默认回传', 'setting.delegateReportBack.hint': '进入委派模式时预选“完成后回传到当前会话”。',
   'setting.delegateWorktree': '委派默认使用独立 worktree', 'setting.delegateWorktree.hint': '仅对 Codex / Claude Code / Antigravity / Pi 生效；默认目标包含 DSH 原生时不预选。',
-  'setting.discussHarnesses': '讨论默认参与者', 'setting.discussHarnesses.hint': '进入讨论模式时预选的 Harness。',
+  'setting.discussHarnesses': '讨论默认参与者', 'setting.discussHarnesses.hint': '进入讨论模式时预选的 Harness。DSH 原生暂不支持只读讨论。',
   'setting.progressFeedback': '注入进展反馈说明', 'setting.progressFeedback.hint': '要求 Codex / Claude Code 在执行过程中用中文汇报进展。',
   'setting.progressFeedbackText': '进展反馈说明', 'setting.progressFeedbackText.hint': '作为系统说明交给新启动的原生会话，不进入用户消息。',
-  'setting.requestTimeoutSeconds': 'ACP 请求超时（秒）', 'setting.requestTimeoutSeconds.hint': '新建会话、切换模型等单次请求的等待上限，不限制对话轮次本身。',
-  'setting.sessionLoadTimeoutSeconds': '会话加载超时（秒）', 'setting.sessionLoadTimeoutSeconds.hint': '恢复或分支原生会话时回放历史的等待上限。',
-  'setting.discussionTimeoutMinutes': '讨论等待上限（分钟）', 'setting.discussionTimeoutMinutes.hint': '主 Agent 等待讨论结果的最长时间。',
-  'setting.toolOutputChars': '工具输出上限（字符）', 'setting.toolOutputChars.hint': '单个工具输出超过该长度时截断显示。',
-  'setting.peerReviewChars': '讨论互评摘录（字符）', 'setting.peerReviewChars.hint': '互评时每位参与者的结果交给其他参与者的最大长度。',
-  'setting.discussionResultChars': '讨论结果读取（字符）', 'setting.discussionResultChars.hint': '汇总时读取每位参与者结果末尾的长度，最多 64,000。',
-  'setting.branchContextChars': '切换或分支携带记录上限（字符）', 'setting.branchContextChars.hint': '分支或同一会话切换到另一个 Harness 时，交给它的此前对话记录保留最近的这么多字符，最多 120,000。',
-  'setting.catalogCacheSeconds': '模型目录缓存（秒）', 'setting.catalogCacheSeconds.hint': '模型、推理强度和权限模式列表的缓存时长；0 表示每次重新读取。',
-  'setting.quotaCacheSeconds': '额度缓存（秒）', 'setting.quotaCacheSeconds.hint': 'DSH 原生模型账户额度的缓存时长，最少 10 秒。',
-  'setting.pluginCacheSeconds': '插件目录缓存（秒）', 'setting.pluginCacheSeconds.hint': '@ 菜单中 Harness 插件列表的缓存时长。',
-  'setting.recoveryCheckSeconds': '恢复核对间隔（秒）', 'setting.recoveryCheckSeconds.hint': '暂停的会话打开时自动核对原生记录的最短间隔。',
+  'setting.requestTimeoutSeconds': 'ACP 请求超时', 'setting.requestTimeoutSeconds.hint': '新建会话、切换模型等单次请求的等待上限，不限制对话轮次本身。',
+  'setting.sessionLoadTimeoutSeconds': '会话加载超时', 'setting.sessionLoadTimeoutSeconds.hint': '恢复或分支原生会话时回放历史的等待上限。',
+  'setting.discussionTimeoutMinutes': '讨论等待上限', 'setting.discussionTimeoutMinutes.hint': '主 Agent 等待讨论结果的最长时间。',
+  'setting.toolOutputChars': '工具输出上限', 'setting.toolOutputChars.hint': '单个工具输出超过该长度时截断显示。',
+  'setting.peerReviewChars': '讨论互评摘录', 'setting.peerReviewChars.hint': '互评时每位参与者的结果交给其他参与者的最大长度。',
+  'setting.discussionResultChars': '讨论结果读取', 'setting.discussionResultChars.hint': '汇总时读取每位参与者结果末尾的长度，最多 64,000。',
+  'setting.branchContextChars': '切换或分支携带记录上限', 'setting.branchContextChars.hint': '分支或同一会话切换到另一个 Harness 时，交给它的此前对话记录保留最近的这么多字符，最多 120,000。',
+  'setting.catalogCacheSeconds': '模型目录缓存', 'setting.catalogCacheSeconds.hint': '模型、推理强度和权限模式列表的缓存时长；0 表示每次重新读取。',
+  'setting.quotaCacheSeconds': '额度缓存', 'setting.quotaCacheSeconds.hint': 'DSH 原生模型账户额度的缓存时长，最少 10 秒。',
+  'setting.pluginCacheSeconds': '插件目录缓存', 'setting.pluginCacheSeconds.hint': '@ 菜单中 Harness 插件列表的缓存时长。',
+  'setting.recoveryCheckSeconds': '恢复核对间隔', 'setting.recoveryCheckSeconds.hint': '暂停的会话打开时自动核对原生记录的最短间隔。',
   'setting.acpStderr': 'ACP 调试输出', 'setting.acpStderr.hint': '把 Agent 进程的 stderr 输出到 DSH 日志，仅用于排查启动问题；可能包含提示词或凭据。',
   discuss: '讨论', discussDescription: '由主 Agent 分配一个或多个会话并汇总', discussTask: '讨论任务', discussStarted: '已开始讨论',
   discussHint: '可多选；主 Agent 为选中的 Harness 分工并汇总', discussExit: '退出讨论模式', discussNative: 'DSH 原生暂不支持只读讨论', discussNone: '未检测到已安装的外部 Harness',
@@ -187,33 +189,35 @@ const en: Record<keyof typeof zh,string> = {
   linked:'Linked projects', pickLinked:'Choose the projects linked to this session', linkedNone:'No other projects added', linkedHint:'The Harness can read and write linked project directories under the current permission mode, from the next turn',
   worktree:'Isolated worktree', worktreeHint:'Work on a snapshot of the current changes; asks to merge after each turn', worktreeNative:'Isolated worktrees are available for Codex, Claude Code, Antigravity, and Pi only',
   pickModel:'{harness} model and effort', pickDefault:'Default',
-  settingsNav:'Harness', settingsIntro:'Defaults for Codex, Claude Code, Antigravity, and Pi. Changes save to this profile\'s configuration at once; the progress feedback contract, the discussion wait and debug output apply when a native process next starts.',
-  settingsReadOnly:'This connection cannot change configuration; the values below are read-only.', settingsUnavailable:'This profile does not serve the plugin\'s configuration.', settingsReset:'Reset', settingsHelp:'About {name}',
+  settingsNav:'Harness', settingsIntro:'Defaults for Codex, Claude Code, Antigravity, and Pi. Changes save to this profile\'s configuration at once.',
+  settingsReadOnly:'This connection cannot change configuration; the values below are read-only.', settingsUnavailable:'This profile does not serve the plugin\'s configuration.', settingsReset:'Reset', settingsSaved:'Saved automatically', settingsSections:'Setting groups', settingsNextLaunch:'Applies on next start', settingsWithUnit:'{name} ({unit})',
+  settingsAdvancedTitle:'Timeouts, caches and limits', settingsAdvancedMeta:'{count} settings · rarely changed', 'unit.Seconds':'s', 'unit.Minutes':'min', 'unit.Chars':'chars', customBase:'{name} based',
   settingsRejected:'Not saved: the value is invalid or out of range.',
   'settingsGroup.sessions':'Sessions', 'settingsGroup.delegation':'Delegation and discussion', 'settingsGroup.feedback':'Progress feedback', 'settingsGroup.advanced':'Advanced',
   lastHarness: 'Use last selection',
   'setting.defaultHarness':'Default Harness for new sessions', 'setting.defaultHarness.hint':'Used when a new session first opens. You can switch manually; existing sessions keep their selection.',
   'setting.builtinHarnesses':'Built-in Harnesses', 'setting.builtinHarnesses.hint':'Rename a built-in Harness (empty keeps the default name), or switch it off to hide it from the switcher, default Harness, delegation and discussion choices; sessions already using it are unaffected. A hidden default makes new sessions start on the first visible one.',
   builtinName:'{name} display name', builtinShown:'Show {name} in choices',
-  'setting.customHarnessOverrides':'Custom Harnesses', 'setting.customHarnessOverrides.hint':'Change the display name and visibility of each customHarnesses entry; changes apply at once, and empty keeps the YAML name. The color follows the built-in Harness of the same kind. Adding or removing entries, and their command, args, env, config directory, DSH external models and OneAPI quota, stay YAML-only.',
-  'setting.idleCloseSeconds':'Idle close (seconds)', 'setting.idleCloseSeconds.hint':'An off-screen session idle this long closes its native process and resumes on the next turn; background tasks keep it open.',
+  'setting.customHarnessOverrides':'Custom Harnesses', 'setting.customHarnessOverrides.hint':'Change the display name and visibility of each customHarnesses entry; changes apply at once, and empty keeps the YAML name. The color follows the built-in Harness of the same kind.',
+  customHarnessYaml:'Adding or removing entries, and their command, args, env, config directory, DSH external models and OneAPI quota, stay YAML-only.',
+  'setting.idleCloseSeconds':'Idle close', 'setting.idleCloseSeconds.hint':'An off-screen session idle this long closes its native process and resumes on the next turn; background tasks keep it open.',
   'setting.delegateHarnesses':'Default delegation targets', 'setting.delegateHarnesses.hint':'Harnesses preselected when delegation mode opens.',
   'setting.delegateReportBack':'Report back by default', 'setting.delegateReportBack.hint':'Preselects "Report back to this session when complete".',
   'setting.delegateWorktree':'Isolated worktree by default', 'setting.delegateWorktree.hint':'Codex, Claude Code, Antigravity, and Pi only; not preselected while the targets include native DSH.',
-  'setting.discussHarnesses':'Default discussion participants', 'setting.discussHarnesses.hint':'Harnesses preselected when discussion mode opens.',
+  'setting.discussHarnesses':'Default discussion participants', 'setting.discussHarnesses.hint':'Harnesses preselected when discussion mode opens. Native DSH cannot join read-only discussions yet.',
   'setting.progressFeedback':'Progress feedback contract', 'setting.progressFeedback.hint':'Asks Codex and Claude Code to report progress in Chinese while they work.',
   'setting.progressFeedbackText':'Contract text', 'setting.progressFeedbackText.hint':'Given to newly started native sessions as system instructions, never as a user message.',
-  'setting.requestTimeoutSeconds':'ACP request timeout (seconds)', 'setting.requestTimeoutSeconds.hint':'Limit for one request such as a new session or a model switch; turns themselves are not limited.',
-  'setting.sessionLoadTimeoutSeconds':'Session load timeout (seconds)', 'setting.sessionLoadTimeoutSeconds.hint':'Limit for replaying history when resuming or branching a native session.',
-  'setting.discussionTimeoutMinutes':'Discussion wait (minutes)', 'setting.discussionTimeoutMinutes.hint':'How long the main agent waits for a discussion result.',
-  'setting.toolOutputChars':'Tool output limit (characters)', 'setting.toolOutputChars.hint':'Longer tool output is truncated in the transcript.',
-  'setting.peerReviewChars':'Peer review excerpt (characters)', 'setting.peerReviewChars.hint':'How much of each participant\'s result the others review.',
-  'setting.discussionResultChars':'Discussion result read (characters)', 'setting.discussionResultChars.hint':'How much of the end of each result the synthesis reads; at most 64,000.',
-  'setting.branchContextChars':'History handoff limit (characters)', 'setting.branchContextChars.hint':'When branching or switching Harness in a session, the most recent part of the earlier conversation handed over; at most 120,000.',
-  'setting.catalogCacheSeconds':'Model catalog cache (seconds)', 'setting.catalogCacheSeconds.hint':'Cache for model, effort and permission lists; 0 reads them every time.',
-  'setting.quotaCacheSeconds':'Quota cache (seconds)', 'setting.quotaCacheSeconds.hint':'Cache for native DSH account quota; at least 10 seconds.',
-  'setting.pluginCacheSeconds':'Plugin catalog cache (seconds)', 'setting.pluginCacheSeconds.hint':'Cache for the Harness plugins in the @ menu.',
-  'setting.recoveryCheckSeconds':'Recovery check interval (seconds)', 'setting.recoveryCheckSeconds.hint':'Minimum gap between automatic native-record checks of a paused session.',
+  'setting.requestTimeoutSeconds':'ACP request timeout', 'setting.requestTimeoutSeconds.hint':'Limit for one request such as a new session or a model switch; turns themselves are not limited.',
+  'setting.sessionLoadTimeoutSeconds':'Session load timeout', 'setting.sessionLoadTimeoutSeconds.hint':'Limit for replaying history when resuming or branching a native session.',
+  'setting.discussionTimeoutMinutes':'Discussion wait', 'setting.discussionTimeoutMinutes.hint':'How long the main agent waits for a discussion result.',
+  'setting.toolOutputChars':'Tool output limit', 'setting.toolOutputChars.hint':'Longer tool output is truncated in the transcript.',
+  'setting.peerReviewChars':'Peer review excerpt', 'setting.peerReviewChars.hint':'How much of each participant\'s result the others review.',
+  'setting.discussionResultChars':'Discussion result read', 'setting.discussionResultChars.hint':'How much of the end of each result the synthesis reads; at most 64,000.',
+  'setting.branchContextChars':'History handoff limit', 'setting.branchContextChars.hint':'When branching or switching Harness in a session, the most recent part of the earlier conversation handed over; at most 120,000.',
+  'setting.catalogCacheSeconds':'Model catalog cache', 'setting.catalogCacheSeconds.hint':'Cache for model, effort and permission lists; 0 reads them every time.',
+  'setting.quotaCacheSeconds':'Quota cache', 'setting.quotaCacheSeconds.hint':'Cache for native DSH account quota; at least 10 seconds.',
+  'setting.pluginCacheSeconds':'Plugin catalog cache', 'setting.pluginCacheSeconds.hint':'Cache for the Harness plugins in the @ menu.',
+  'setting.recoveryCheckSeconds':'Recovery check interval', 'setting.recoveryCheckSeconds.hint':'Minimum gap between automatic native-record checks of a paused session.',
   'setting.acpStderr':'ACP debug output', 'setting.acpStderr.hint':'Sends the agent process stderr to the DSH log, for startup problems only; it may contain prompts or credentials.',
   discuss:'Discuss', discussDescription:'Let the main agent assign one or more sessions and synthesize', discussTask:'Discussion task', discussStarted:'Discussion started',
   discussHint:'Select one or more; the main agent assigns the selected Harnesses and synthesizes', discussExit:'Exit discussion mode', discussNative:'Native DSH does not support read-only discussions yet', discussNone:'No installed external Harness detected',
@@ -296,6 +300,7 @@ const LinkIcon = ({ size = 16 }: { size?: number }) => <svg width={size} height=
 const FolderIcon = () => <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden><path d="M2 4.6c0-.7.5-1.2 1.2-1.2h2.9l1.4 1.5h5.3c.7 0 1.2.5 1.2 1.2v5.3c0 .7-.5 1.2-1.2 1.2H3.2c-.7 0-1.2-.5-1.2-1.2V4.6z" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round"/></svg>;
 const ClearIcon = () => <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden><path d="M3.2 8.8 8.4 3.6a1.4 1.4 0 012 0L12.4 5.6a1.4 1.4 0 010 2L8 12H5.2a1.4 1.4 0 01-1-.4l-1-1a1.4 1.4 0 010-2zM6.1 6l3.9 3.9M8 12h5" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round"/></svg>;
 const Reset = () => <svg width="10" height="10" viewBox="0 0 12 12" fill="none" aria-hidden><path d="M2.5 6a3.5 3.5 0 1 0 1.03-2.47M2.5 1.75v2.25h2.25" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round"/></svg>;
+const Info = () => <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden><circle cx="8" cy="8" r="6.25" stroke="currentColor" strokeWidth="1.3"/><path d="M8 7.2v3.8M8 5h.01" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"/></svg>;
 const Check = () => <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden><path d="M3.5 8.5l3 3 6-7" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"/></svg>;
 const icons: Record<string, ReactNode> = {
   clock: <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden><circle cx="8" cy="8" r="6" stroke="currentColor" strokeWidth="1.4"/><path d="M8 4.5V8l2.5 1.5" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round"/></svg>,
@@ -705,6 +710,8 @@ function TaskHarnessSelector({ selected, onChange, available = ALL_HARNESSES, di
     {visible.map(harness => <button key={harness} type="button" role="checkbox" aria-checked={current.includes(harness)}
       disabled={disabled || (discussion && harness === 'dsh')} title={discussion && harness === 'dsh' ? t('discussNative') : undefined}
       onClick={() => { const next = current.includes(harness) ? current.filter(value => value !== harness) : [...current, harness]; if (next.length) onChange(next); }}>
+      {/* The dot shows only on the settings page; the composer keeps its compact segmented look. */}
+      <span className="hp-harness-dot" style={{ background: logos[catalog.find(item => item.id === harness)?.kind ?? 'dsh'].color }} aria-hidden />
       {current.includes(harness) && <Check />}{harnessLabel(harness, t)}
     </button>)}
   </div>;
@@ -1471,20 +1478,13 @@ type SettingsSectionInjected = { hooks: { harnessSettings: ConfigForm<Settings> 
 type SettingsSectionProps = PropsRuntime<'settings.section'> & PropsLocale<'harness'> & InjectFace<SettingsSectionInjected>;
 type SettingField = keyof Settings;
 
-/** Text kept locally while typing and committed on blur or Enter, so every keystroke is not a profile write. */
+const SETTING_GROUPS = ['settingsGroup.sessions', 'settingsGroup.delegation', 'settingsGroup.feedback', 'settingsGroup.advanced'] as const;
+const ADVANCED_FIELDS = ['requestTimeoutSeconds', 'sessionLoadTimeoutSeconds', 'discussionTimeoutMinutes', 'toolOutputChars', 'peerReviewChars', 'discussionResultChars', 'branchContextChars',
+  'catalogCacheSeconds', 'quotaCacheSeconds', 'pluginCacheSeconds', 'recoveryCheckSeconds'] as const;
+/** Read only by a native process when it starts, so an edit waits for the next one. */
+const NEXT_LAUNCH_FIELDS: ReadonlySet<SettingField> = new Set(['progressFeedbackText', 'discussionTimeoutMinutes', 'acpStderr']);
+
 /** The settings dropdown: the composer's own menu, opening downward, instead of the OS popup a native select draws. */
-/** A "?" after a setting's title; hover, focus or a tap shows its explanation. */
-function SettingHelp({ text, label }: { text: string; label: string }) {
-  const [open, setOpen] = useState(false);
-  const root = useRef<HTMLSpanElement>(null);
-  const id = useId();
-  const close = useCallback(() => setOpen(false), []);
-  useDismiss(open, close, root);
-  return <span ref={root} className="hp-anchor" onMouseEnter={() => setOpen(true)} onMouseLeave={close}>
-    <button type="button" className="hp-set-help" aria-label={label} aria-describedby={open ? id : undefined} onClick={() => setOpen(true)} onFocus={() => setOpen(true)} onBlur={close}>?</button>
-    {open && <span id={id} role="tooltip" className="hp-set-tip">{text}</span>}
-  </span>;
-}
 function SettingSelect({ value, options, label, disabled, onChange }: { value: string; options: { value: string; label: string }[]; label: string; disabled: boolean; onChange: (value: string) => void }) {
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
@@ -1499,6 +1499,7 @@ function SettingSelect({ value, options, label, disabled, onChange }: { value: s
     </div>}
   </div>;
 }
+/** Text kept locally while typing and committed on blur or Enter, so every keystroke is not a profile write. */
 function DraftInput({ value, label, numeric, multiline, disabled, placeholder, onCommit }: { value: string; label: string; numeric?: boolean; multiline?: boolean; disabled: boolean; placeholder?: string; onCommit: (text: string) => void }) {
   const [draft, setDraft] = useState(value);
   useEffect(() => { setDraft(value); }, [value]);
@@ -1526,9 +1527,11 @@ function BuiltinHarnessEditor({ value, available, disabled, t, onChange }: { val
     // The last Harness a picker offers cannot be hidden too.
     const lastShown = !entry.hidden && available.length === 1 && available[0] === id;
     return <div key={id} className="hp-set-builtin">
-      <span className="hp-set-builtin-name">{name}</span>
-      <DraftInput value={entry.label ?? ''} placeholder={name} label={t('builtinName', { name })} disabled={disabled} onCommit={draft => update({ label: draft.trim() })} />
-      <Toggle checked={!entry.hidden} label={t('builtinShown', { name })} disabled={disabled || lastShown} onChange={shown => update({ hidden: !shown })} />
+      <span className="hp-set-builtin-id"><span className="hp-set-dot" style={{ background: logos[id as HarnessMeta['kind']].color }} aria-hidden /><span className="hp-set-builtin-name">{name}</span></span>
+      <span className="hp-set-builtin-edit">
+        <DraftInput value={entry.label ?? ''} placeholder={name} label={t('builtinName', { name })} disabled={disabled} onCommit={draft => update({ label: draft.trim() })} />
+        <Toggle checked={!entry.hidden} label={t('builtinShown', { name })} disabled={disabled || lastShown} onChange={shown => update({ hidden: !shown })} />
+      </span>
     </div>;
   })}</div>;
 }
@@ -1549,9 +1552,12 @@ function CustomHarnessEditor({ catalog, value, available, disabled, t, onChange 
     };
     const lastShown = !entry.hidden && available.length === 1 && available[0] === id;
     return <div key={id} className="hp-set-builtin">
-      <span className="hp-set-builtin-name hp-set-custom-name" title={id}><span className="hp-set-custom-dot" style={{ background: logos[kind].color }} aria-hidden /><span>{name}</span></span>
-      <DraftInput value={entry.label ?? ''} placeholder={name} label={t('builtinName', { name })} disabled={disabled} onCommit={draft => update({ label: draft.trim() })} />
-      <Toggle checked={!entry.hidden} label={t('builtinShown', { name })} disabled={disabled || lastShown} onChange={shown => update({ hidden: !shown })} />
+      <span className="hp-set-builtin-id" title={id}><span className="hp-set-dot" style={{ background: logos[kind].color }} aria-hidden /><span className="hp-set-builtin-name">{name}</span>
+        <span className="hp-set-base">{t('customBase', { name: BUILTIN_HARNESS_META.find(item => item.kind === kind)?.label ?? kind })}</span></span>
+      <span className="hp-set-builtin-edit">
+        <DraftInput value={entry.label ?? ''} placeholder={name} label={t('builtinName', { name })} disabled={disabled} onCommit={draft => update({ label: draft.trim() })} />
+        <Toggle checked={!entry.hidden} label={t('builtinShown', { name })} disabled={disabled || lastShown} onChange={shown => update({ hidden: !shown })} />
+      </span>
     </div>;
   })}</div>;
 }
@@ -1560,6 +1566,9 @@ export function HarnessSettingsSection({ useHarnessSettings, form, loadAvailable
   const snapshot = useHarnessSettings(value => value);
   const [failed, setFailed] = useState<SettingField>();
   const [available, setAvailable] = useState<readonly State['harness'][]>(ALL_HARNESSES);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+  const advancedId = useId();
+  const sections = useRef<Partial<Record<Key, HTMLElement | null>>>({});
   const live = useRef(true);
   // Names and choices come from the host; read again after a rename or hide so every picker follows at once.
   const refreshHarnesses = useCallback(() => {
@@ -1582,51 +1591,75 @@ export function HarnessSettingsSection({ useHarnessSettings, form, loadAvailable
   const user = typeof snapshot.user === 'object' && snapshot.user !== null ? snapshot.user as Record<string, unknown> : {};
   const settle = (field: SettingField, work: Promise<boolean>) => { setFailed(undefined); void work.then(ok => { if (!ok) setFailed(field); }, () => setFailed(field)); };
   const label = (field: SettingField) => t(`setting.${field}` as Key);
-  const row = (field: SettingField, control: ReactNode, wide = false) => <div key={field} className={`hp-set-row${wide ? ' hp-set-wide' : ''}`}>
+  const badge = <span className="hp-set-badge">{t('settingsNextLaunch')}</span>;
+  // kind: wide puts the control under the copy, field is one cell of the advanced grid, warn is the debug-output callout.
+  const row = (field: SettingField, control: ReactNode, kind?: 'wide' | 'field' | 'warn', note?: ReactNode) => <div key={field} className={`hp-set-row${kind ? ` hp-set-${kind}` : ''}`}>
     <div className="hp-set-copy">
-      <div className="hp-set-title">{label(field)}
-        <SettingHelp text={t(`setting.${field}.hint` as Key)} label={t('settingsHelp', { name: label(field) })} />
-        {field in user && <button type="button" className="hp-set-help hp-set-reset" aria-label={t('settingsReset')} title={t('settingsReset')} disabled={disabled} onClick={() => settle(field, form.unset(field))}><Reset /></button>}
+      <div className="hp-set-title"><span>{label(field)}</span>
+        {NEXT_LAUNCH_FIELDS.has(field) && badge}
+        {field in user && <button type="button" className="hp-set-reset" disabled={disabled} onClick={() => settle(field, form.unset(field))}><Reset />{t('settingsReset')}</button>}
       </div>
+      <div className="hp-set-hint">{t(`setting.${field}.hint` as Key)}</div>
       {failed === field && <div role="alert" className="hp-set-error">{t('settingsRejected')}</div>}
     </div>
     <div className="hp-set-control">{control}</div>
+    {note}
   </div>;
-  const number = (field: SettingField) => <DraftInput numeric value={String(value[field])} label={label(field)} disabled={disabled} onCommit={draft => {
-    const parsed = Number(draft.trim());
-    if (!draft.trim() || !Number.isInteger(parsed) || parsed < 0) setFailed(field); else settle(field, form.set(field, parsed));
-  }} />;
+  const number = (field: SettingField) => {
+    const unit = t(`unit.${/(Seconds|Minutes|Chars)$/.exec(field)![1]}` as Key);
+    return <span className="hp-set-unit">
+      <DraftInput numeric value={String(value[field])} label={t('settingsWithUnit', { name: label(field), unit })} disabled={disabled} onCommit={draft => {
+        const parsed = Number(draft.trim());
+        if (!draft.trim() || !Number.isInteger(parsed) || parsed < 0) setFailed(field); else settle(field, form.set(field, parsed));
+      }} />
+      <span aria-hidden>{unit}</span>
+    </span>;
+  };
   const toggle = (field: SettingField, off = false) => <Toggle checked={value[field] === true} label={label(field)} disabled={disabled || off} onChange={next => settle(field, form.set(field, next))} />;
-  const group = (title: Key, rows: ReactNode) => <section className="hp-set-group" aria-label={t(title)}><h3 className="hp-set-head">{t(title)}</h3>{rows}</section>;
+  const group = (title: typeof SETTING_GROUPS[number], rows: ReactNode) => <section ref={node => { sections.current[title] = node; }} className="hp-set-group" aria-label={t(title)}>
+    <h3 className="hp-set-head">{t(title)}</h3><div className="hp-set-card">{rows}</div>
+  </section>;
+  const jump = (title: Key) => sections.current[title]?.scrollIntoView({ block: 'start', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
   return <div className="hp-set">
     <h2 className="hp-set-page">{t('settingsNav')}</h2>
     <p className="hp-set-intro">{t('settingsIntro')}</p>
-    {disabled && <p className="hp-set-intro" role="note">{t('settingsReadOnly')}</p>}
+    {disabled ? <p className="hp-set-intro" role="note">{t('settingsReadOnly')}</p>
+      : !failed && <p className="hp-set-saved"><Check />{t('settingsSaved')}</p>}
+    <nav className="hp-set-nav" aria-label={t('settingsSections')}>
+      {SETTING_GROUPS.map(title => <button key={title} type="button" onClick={() => jump(title)}>{t(title)}</button>)}
+    </nav>
     {group('settingsGroup.sessions', <>
       {row('defaultHarness', <SettingSelect label={label('defaultHarness')} disabled={disabled} value={savedDefault}
         options={[{ value: 'last', label: t('lastHarness') }, ...defaultOptions.map(id => ({ value: id, label: harnessLabel(id, t) }))]}
         onChange={next => settle('defaultHarness', form.set('defaultHarness', next))} />)}
       {row('builtinHarnesses', <BuiltinHarnessEditor value={value.builtinHarnesses ?? {}} available={available} disabled={disabled} t={t}
-        onChange={next => settle('builtinHarnesses', form.set('builtinHarnesses', next).then((ok: boolean) => { if (ok) refreshHarnesses(); return ok; }))} />, true)}
+        onChange={next => settle('builtinHarnesses', form.set('builtinHarnesses', next).then((ok: boolean) => { if (ok) refreshHarnesses(); return ok; }))} />, 'wide')}
       {catalog.some(item => item.custom) && row('customHarnessOverrides', <CustomHarnessEditor catalog={catalog} value={value.customHarnessOverrides ?? {}} available={available} disabled={disabled} t={t}
-        onChange={next => settle('customHarnessOverrides', form.set('customHarnessOverrides', next).then((ok: boolean) => { if (ok) refreshHarnesses(); return ok; }))} />, true)}
+        onChange={next => settle('customHarnessOverrides', form.set('customHarnessOverrides', next).then((ok: boolean) => { if (ok) refreshHarnesses(); return ok; }))} />, 'wide',
+        <p className="hp-set-note"><Info />{t('customHarnessYaml')}</p>)}
       {row('idleCloseSeconds', number('idleCloseSeconds'))}
     </>)}
     {group('settingsGroup.delegation', <>
-      {row('delegateHarnesses', <TaskHarnessSelector available={available} selected={value.delegateHarnesses ?? ['codex']} disabled={disabled} t={t} onChange={next => settle('delegateHarnesses', form.set('delegateHarnesses', next))} />, true)}
+      {row('delegateHarnesses', <TaskHarnessSelector available={available} selected={value.delegateHarnesses ?? ['codex']} disabled={disabled} t={t} onChange={next => settle('delegateHarnesses', form.set('delegateHarnesses', next))} />, 'wide')}
       {row('delegateReportBack', toggle('delegateReportBack'))}
       {row('delegateWorktree', toggle('delegateWorktree'))}
-      {row('discussHarnesses', <TaskHarnessSelector discussion available={available} selected={value.discussHarnesses ?? ['codex', 'claude-code']} disabled={disabled} t={t} onChange={next => settle('discussHarnesses', form.set('discussHarnesses', next))} />, true)}
+      {row('discussHarnesses', <TaskHarnessSelector discussion available={available} selected={value.discussHarnesses ?? ['codex', 'claude-code']} disabled={disabled} t={t} onChange={next => settle('discussHarnesses', form.set('discussHarnesses', next))} />, 'wide')}
     </>)}
     {group('settingsGroup.feedback', <>
       {row('progressFeedback', toggle('progressFeedback'))}
       {row('progressFeedbackText', <DraftInput multiline value={value.progressFeedbackText ?? ''} label={label('progressFeedbackText')} disabled={disabled || !value.progressFeedback}
-        onCommit={draft => settle('progressFeedbackText', form.set('progressFeedbackText', draft))} />, true)}
+        onCommit={draft => settle('progressFeedbackText', form.set('progressFeedbackText', draft))} />, 'wide')}
     </>)}
     {group('settingsGroup.advanced', <>
-      {(['requestTimeoutSeconds', 'sessionLoadTimeoutSeconds', 'discussionTimeoutMinutes', 'toolOutputChars', 'peerReviewChars', 'discussionResultChars', 'branchContextChars',
-        'catalogCacheSeconds', 'quotaCacheSeconds', 'pluginCacheSeconds', 'recoveryCheckSeconds'] as const).map(field => row(field, number(field)))}
-      {row('acpStderr', toggle('acpStderr'))}
+      <button type="button" className="hp-set-fold" aria-expanded={advancedOpen} aria-controls={advancedId} onClick={() => setAdvancedOpen(!advancedOpen)}>
+        <span className="hp-set-fold-title">{t('settingsAdvancedTitle')}</span>
+        <span className="hp-set-fold-meta">{t('settingsAdvancedMeta', { count: ADVANCED_FIELDS.length })}</span>
+        <Chevron open={advancedOpen} />
+      </button>
+      {advancedOpen && <div id={advancedId} className="hp-set-fold-body">
+        <div className="hp-set-fields">{ADVANCED_FIELDS.map(field => row(field, number(field), 'field'))}</div>
+        {row('acpStderr', toggle('acpStderr'), 'warn')}
+      </div>}
     </>)}
   </div>;
 }
@@ -1939,45 +1972,75 @@ ${nativeContextColors}
 .hp-delegate[data-hp-mode=discuss] .hp-delegate-exit{margin-left:auto}
 .hp-delegate-exit{display:grid;place-items:center;width:28px;height:28px;padding:0;border:0;border-radius:50%;background:transparent;color:var(--dsw-alias-label-tertiary);font:inherit;font-size:18px;cursor:pointer}.hp-delegate-exit:hover{background:var(--dsw-alias-interactive-bg-hover)}
 @media(max-width:600px){.hp-delegate{flex-wrap:wrap}.hp-delegate-report{margin-left:0}.hp-delegate-exit{margin-left:auto}}
-.hp-set{display:flex;flex-direction:column;gap:12px;max-width:720px;color:var(--dsw-alias-label-primary)}
-.hp-set-page{margin:0;font-size:18px;font-weight:600}
+.hp-set{display:flex;flex-direction:column;gap:12px;max-width:880px;color:var(--dsw-alias-label-primary)}
+.hp-set-page{margin:0;font-size:22px;font-weight:600}
 .hp-set-intro{margin:0;font-size:13px;line-height:1.5;color:var(--dsw-alias-label-tertiary)}
-.hp-set-group{display:flex;flex-direction:column;margin-top:16px}
-.hp-set-head{margin:0 0 4px;font-size:12px;font-weight:600;letter-spacing:.06em;color:var(--dsw-alias-label-tertiary)}
-.hp-set-row{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 24px;padding:6px 0;border-bottom:.5px solid var(--dsw-alias-border-l2)}
+.hp-set-saved{display:flex;align-items:center;gap:6px;margin:-6px 0 0;font-size:12px;line-height:18px;color:var(--dsw-alias-state-success-primary)}.hp-set-saved svg{width:14px;height:14px}
+.hp-set-nav{display:flex;gap:8px;margin-top:4px;overflow-x:auto;scrollbar-width:none}
+.hp-set-nav button{flex:none;height:36px;padding:0 14px;border:0;border-radius:18px;background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-secondary);font:inherit;font-size:13px;cursor:pointer}
+.hp-set-nav button:hover{background:var(--dsw-alias-interactive-bg-active);color:var(--dsw-alias-label-primary)}
+.hp-set-nav button:focus-visible,.hp-set-fold:focus-visible,.hp-set-reset:focus-visible{outline:2px solid var(--dsw-alias-border-l3);outline-offset:1px}
+.hp-set-group{display:flex;flex-direction:column;gap:8px;margin-top:12px;scroll-margin-top:12px}
+.hp-set-head{margin:0 4px;font-size:12px;font-weight:600;letter-spacing:.06em;color:var(--dsw-alias-label-tertiary)}
+.hp-set-card{padding:0 16px;border:.5px solid var(--dsw-alias-border-l2);border-radius:14px;background:var(--dsw-alias-interactive-bg-hover)}
+.hp-set-row{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px 24px;padding:14px 0;border-bottom:.5px solid var(--dsw-alias-border-l2)}
 .hp-set-row:last-child{border-bottom:none}
-.hp-set-wide{flex-direction:column;flex-wrap:nowrap;align-items:stretch;gap:8px}.hp-set-wide .hp-set-control{margin-left:0;justify-content:flex-start}
-.hp-set-copy{display:grid;flex:1 1 0;gap:4px}
-.hp-set-title{display:flex;align-items:center;gap:8px;font-size:14px;line-height:20px;white-space:nowrap}
-.hp-set-help{display:inline-grid;place-items:center;width:16px;height:16px;margin-left:-2px;padding:0;border:1px solid var(--dsw-alias-border-l4);border-radius:50%;background:none;color:var(--dsw-alias-label-tertiary);font:inherit;font-size:11px;line-height:1;font-weight:600;cursor:help}
-.hp-set-help:hover,.hp-set-help:focus-visible{outline:none;border-color:var(--dsw-alias-label-tertiary);color:var(--dsw-alias-label-primary)}
-.hp-set-tip{position:absolute;top:calc(100% + 6px);left:-8px;z-index:100;width:max-content;max-width:min(320px,calc(100vw - 32px));padding:8px 10px;border-radius:10px;background:var(--dsw-specific-menu);box-shadow:var(--dsw-elevation-prominent);color:var(--dsw-alias-label-primary);font-size:12px;line-height:18px;font-weight:400;white-space:normal}
+.hp-set-row:has(>.hp-set-control>.hp-switch){flex-wrap:nowrap}.hp-set-row:has(>.hp-set-control>.hp-switch)>.hp-set-copy{flex-basis:0}
+.hp-set-wide{flex-direction:column;flex-wrap:nowrap;align-items:stretch;gap:12px}.hp-set-wide .hp-set-copy{flex:none}.hp-set-wide .hp-set-control{margin-left:0;justify-content:flex-start}
+.hp-set-copy{display:grid;flex:1 1 260px;gap:2px;min-width:0}
+.hp-set-title{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;font-size:14px;line-height:20px;font-weight:500}
+.hp-set-hint{font-size:12px;line-height:18px;color:var(--dsw-alias-label-tertiary)}
+.hp-set-badge{padding:0 6px;border-radius:6px;background:var(--dsw-alias-state-warn-tertiary);box-shadow:inset 0 0 0 .5px color-mix(in srgb,var(--dsw-alias-state-warn-primary) 45%,transparent);color:var(--dsw-alias-label-secondary);font-size:11px;line-height:18px;font-weight:400;white-space:nowrap}
+.hp-set-reset{display:inline-flex;align-items:center;gap:4px;margin-left:auto;padding:1px 6px;border:0;border-radius:6px;background:none;color:var(--dsw-alias-link);font:inherit;font-size:12px;line-height:18px;font-weight:400;white-space:nowrap;cursor:pointer}
+.hp-set-reset:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover)}.hp-set-reset:disabled{opacity:.5;cursor:not-allowed}
 .hp-set-error{font-size:12px;line-height:18px;color:var(--dsw-alias-state-error-primary)}
-.hp-set-reset{margin-left:-4px;cursor:pointer}.hp-set-reset:disabled{opacity:.5;cursor:not-allowed}
 .hp-set-control{display:flex;justify-content:flex-end;flex:0 0 auto;min-width:0;margin-left:auto}
-.hp-set-control .hp-delegate-harness{gap:2px;font-size:14px;line-height:20px}
-.hp-set-control input,.hp-set-control textarea,.hp-set-select{box-sizing:border-box;padding:6px 12px;border:.5px solid var(--dsw-alias-border-l4);border-radius:8px;background:var(--dsw-alias-bg-layer-3);color:var(--dsw-alias-label-primary);font:inherit;font-size:13px;line-height:20px}
-.hp-set-select{display:inline-flex;align-items:center;justify-content:center;gap:6px;padding-right:8px;cursor:pointer}
+.hp-set-control .hp-delegate-harness{gap:8px;padding:0;background:none;font-size:14px;line-height:20px}
+.hp-set-control .hp-delegate-harness button{height:40px;gap:6px;padding:0 12px;border:.5px solid var(--dsw-alias-border-l4);border-radius:10px;color:var(--dsw-alias-label-secondary)}
+.hp-set-control .hp-delegate-harness button[aria-checked=true]{border-color:var(--dsw-static-blue-450);background:color-mix(in srgb,var(--dsw-static-blue-450) 14%,transparent);color:var(--dsw-alias-label-primary)}
+.hp-set-control .hp-delegate-harness button svg{order:1;color:var(--dsw-static-blue-450)}
+.hp-harness-dot{display:none}.hp-set-control .hp-harness-dot{display:block;flex:none;width:8px;height:8px;border-radius:50%}
+.hp-set-control input,.hp-set-control textarea,.hp-set-select{box-sizing:border-box;padding:8px 12px;border:.5px solid var(--dsw-alias-border-l4);border-radius:10px;background:var(--dsw-specific-input-major,var(--dsw-alias-bg-layer-3));color:var(--dsw-alias-label-primary);font:inherit;font-size:14px;line-height:20px}
+.hp-set-select{display:inline-flex;align-items:center;justify-content:space-between;gap:8px;min-width:180px;height:40px;cursor:pointer}
 .hp-set-select:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover-solid,var(--dsw-alias-bg-layer-3))}
 .hp-set-menu{top:calc(100% + 4px);bottom:auto;right:0;min-width:100%;border-radius:12px}
 .hp-set-menu .hp-option{min-height:32px}
-.hp-set-control input{width:260px}.hp-set-control input.hp-set-number{width:88px;text-align:center;font-variant-numeric:tabular-nums}
 .hp-set-control textarea{width:100%;resize:vertical;font-family:var(--dsw-font-mono,ui-monospace,monospace);font-size:12px;line-height:18px}
-.hp-set-control input:focus-visible,.hp-set-control textarea:focus-visible,.hp-set-select:focus-visible{outline:2px solid var(--dsw-alias-border-l3);outline-offset:1px}
+.hp-set-control input:focus-visible,.hp-set-control textarea:focus-visible,.hp-set-select:focus-visible,.hp-set-unit:focus-within{outline:2px solid var(--dsw-alias-border-l3);outline-offset:1px}
 .hp-set-control :disabled{opacity:.5;cursor:not-allowed}
-.hp-set-builtins{display:flex;flex-direction:column;gap:6px;width:100%}
-.hp-set-builtin{display:flex;align-items:center;gap:12px}
-.hp-set-builtin-name{flex:0 0 112px;color:var(--dsw-alias-label-secondary);font-size:14px;line-height:20px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.hp-set-control .hp-set-builtin input:not([type=color]){flex:0 1 168px;width:auto;min-width:0;padding:3px 8px;border-radius:6px}
-.hp-set-custom-name{display:flex;align-items:center;gap:8px}
-.hp-set-custom-name>span:last-child{overflow:hidden;text-overflow:ellipsis}
-.hp-set-custom-dot{flex:none;width:10px;height:10px;border-radius:50%}
-.hp-switch{box-sizing:border-box;position:relative;flex:0 0 auto;width:36px;height:20px;padding:2px;border:0;border-radius:10px;background:var(--dsw-alias-border-l3);cursor:pointer}
-.hp-switch[aria-checked=true]{background:var(--dsw-alias-brand-primary)}.hp-switch:disabled{opacity:.5;cursor:default}
-.hp-switch:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:2px}
-.hp-switch-thumb{display:block;width:16px;height:16px;border-radius:50%;background:var(--dsw-alias-label-primary-foreground);transition:transform 120ms ease}
-.hp-switch[aria-checked=true] .hp-switch-thumb{transform:translateX(16px)}
-@media(max-width:600px){.hp-set-row{flex-direction:column;align-items:stretch;gap:10px}.hp-set-control{justify-content:flex-start;margin-left:0}.hp-set-menu{left:0;right:auto}.hp-set-control input{width:100%}}
+.hp-set-unit{display:inline-flex;align-items:center;box-sizing:border-box;width:140px;height:40px;border:.5px solid var(--dsw-alias-border-l4);border-radius:10px;background:var(--dsw-specific-input-major,var(--dsw-alias-bg-layer-3));color:var(--dsw-alias-label-tertiary);font-size:13px;overflow:hidden}
+.hp-set-control .hp-set-unit input{flex:1 1 auto;width:auto;min-width:0;height:100%;padding:0 4px 0 12px;border:0;border-radius:0;background:none;outline:none;text-align:right;font-variant-numeric:tabular-nums}
+.hp-set-unit>span{flex:none;padding:0 12px 0 4px;white-space:nowrap}
+.hp-set-builtins{display:flex;flex-direction:column;width:100%;border:.5px solid var(--dsw-alias-border-l2);border-radius:12px;background:color-mix(in srgb,var(--dsw-alias-bg-base) 45%,transparent);overflow:hidden}
+.hp-set-builtin{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;padding:8px 8px 8px 12px}
+.hp-set-builtin+.hp-set-builtin{border-top:.5px solid var(--dsw-alias-border-l2)}
+.hp-set-builtin-id{display:flex;flex:1 1 150px;align-items:center;gap:10px;min-width:0}
+.hp-set-builtin-id:has(.hp-set-base){flex:0 0 auto;max-width:100%}
+.hp-set-builtin-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:14px;line-height:20px;font-weight:500}
+.hp-set-dot{flex:none;width:10px;height:10px;border-radius:50%}
+.hp-set-base{flex:none;padding:0 6px;border:.5px solid var(--dsw-alias-border-l4);border-radius:6px;color:var(--dsw-alias-label-tertiary);font-size:11px;line-height:18px;white-space:nowrap}
+.hp-set-builtin-edit{display:flex;flex:1 1 260px;align-items:center;gap:8px;min-width:0}
+.hp-set-control .hp-set-builtin input{flex:1 1 auto;width:auto;min-width:0;height:36px;padding:0 10px;border-radius:8px}
+.hp-set-note{display:flex;align-items:flex-start;gap:8px;margin:0;font-size:12px;line-height:18px;color:var(--dsw-alias-label-tertiary)}.hp-set-note svg{flex:none;margin-top:2px}
+.hp-switch{box-sizing:border-box;position:relative;flex:0 0 auto;width:44px;height:26px;padding:3px;border:0;border-radius:13px;background:var(--dsw-alias-border-l3);cursor:pointer}
+.hp-switch::before{content:'';position:absolute;inset:-9px -4px}
+.hp-switch[aria-checked=true]{background:var(--dsw-static-blue-450)}.hp-switch:disabled{opacity:.5;cursor:default}
+.hp-switch:focus-visible{outline:2px solid var(--dsw-static-blue-450);outline-offset:2px}
+.hp-switch-thumb{display:block;width:20px;height:20px;border-radius:50%;background:var(--dsw-alias-switch-thumb,var(--dsw-static-neutral-00,#fff));transition:transform 120ms ease,background-color 120ms ease}
+.hp-switch[aria-checked=true] .hp-switch-thumb{transform:translateX(18px);background:var(--dsw-static-neutral-00,#fff)}
+.hp-set-fold{display:flex;align-items:center;gap:10px;box-sizing:border-box;width:calc(100% + 32px);min-height:56px;margin:0 -16px;padding:0 16px;border:0;border-radius:14px;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}
+.hp-set-fold-title{font-size:14px;line-height:20px;font-weight:500}
+.hp-set-fold-meta{flex:1 1 auto;font-size:12px;line-height:18px;color:var(--dsw-alias-label-tertiary)}
+.hp-set-fold .hp-chevron{flex:none;color:var(--dsw-alias-label-tertiary)}
+.hp-set-fold-body{padding:16px 0;border-top:.5px solid var(--dsw-alias-border-l2)}
+.hp-set-fields{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:18px 20px}
+.hp-set-row.hp-set-field{flex-direction:column;flex-wrap:nowrap;align-items:stretch;justify-content:flex-start;gap:6px;padding:0;border:0}
+.hp-set-field .hp-set-copy{display:contents}
+.hp-set-field .hp-set-control{order:1;margin-left:0;justify-content:stretch}
+.hp-set-field .hp-set-hint{order:2}.hp-set-field .hp-set-error{order:3}
+.hp-set-field .hp-set-unit{width:100%}
+.hp-set-row.hp-set-warn{margin-top:18px;padding:12px 14px;border:.5px solid color-mix(in srgb,var(--dsw-alias-state-warn-primary) 40%,transparent);border-radius:12px;background:var(--dsw-alias-state-warn-tertiary)}
+@media(max-width:600px){.hp-set-row:not(:has(>.hp-set-control>.hp-switch)) .hp-set-control{margin-left:0}.hp-set-menu{left:0;right:auto}}
 @media(prefers-reduced-motion:reduce){.hp-switch-thumb{transition:none}}
 `;
 
