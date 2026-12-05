@@ -92,8 +92,9 @@ createRoot(document.querySelector('#root')).render(<App />);
     external: ['@deepseek-ai/dsh-client-ui-primitives']});
   const browser = await chromium.launch({headless: true});
   try {
+    const html = '<style>:root{--dsw-alias-label-primary:#eee;--dsw-alias-label-secondary:#bbb;--dsw-alias-label-tertiary:#999;--dsw-alias-border-l2:#333;--dsw-alias-border-l4:#555;--dsw-alias-bg-layer-3:#29292c}body{margin:24px;background:#1b1b1b;color:#eee;font:14px sans-serif}</style><div id="root"></div>';
     const page = await browser.newPage();
-    await page.setContent('<style>:root{--dsw-alias-label-primary:#eee;--dsw-alias-label-secondary:#bbb;--dsw-alias-label-tertiary:#999;--dsw-alias-border-l2:#333;--dsw-alias-border-l4:#555;--dsw-alias-bg-layer-3:#29292c}body{margin:24px;background:#1b1b1b;color:#eee;font:14px sans-serif}</style><div id="root"></div>');
+    await page.setContent(html);
     await page.addScriptTag({content: bundle.outputFiles[0].text});
     const select = page.getByRole('button', {name: '新会话默认 Harness', exact: true});
     const menu = page.getByRole('menu', {name: '新会话默认 Harness'});
@@ -159,6 +160,32 @@ createRoot(document.querySelector('#root')).render(<App />);
     }
     await choose('Claude Code');
     assert.deepEqual(await page.evaluate(() => window.writes.at(-1)), ['defaultHarness', 'claude-code']);
+    // On a touch phone the group nav sticks above the content, targets reach 44px and fields use 16px so iOS does not zoom.
+    const phone = await browser.newPage({hasTouch: true, viewport: {width: 390, height: 850}});
+    await phone.setContent(html);
+    await phone.addScriptTag({content: bundle.outputFiles[0].text});
+    assert.equal(await phone.evaluate(() => matchMedia('(pointer:coarse)').matches), true);
+    const phoneSelect = phone.getByRole('button', {name: '新会话默认 Harness', exact: true});
+    await phoneSelect.click();
+    await phone.getByRole('menu', {name: '新会话默认 Harness'}).getByRole('menuitemradio', {name: 'Codex'}).click();
+    await phone.getByRole('navigation', {name: '设置分组'}).getByRole('button', {name: '委派与讨论'}).click();
+    await expect.poll(() => phone.evaluate(() => {
+      const bar = document.querySelector('.hp-set-nav').getBoundingClientRect();
+      const head = [...document.querySelectorAll('.hp-set-head')].find(item => item.textContent === '委派与讨论').getBoundingClientRect();
+      return bar.top === 0 && head.top >= bar.bottom && head.top < bar.bottom + 40;
+    })).toBe(true);
+    await phoneSelect.click();
+    const sizes = await phone.evaluate(() => Object.fromEntries(['.hp-set-nav button', '.hp-set-control .hp-delegate-harness button', '.hp-set-select', '.hp-set-unit', '.hp-set-menu .hp-option']
+      .map(selector => [selector, document.querySelector(selector).getBoundingClientRect().height])));
+    for (const [selector, height] of Object.entries(sizes)) assert.ok(height >= 44, selector + ' 触屏高度应不低于 44px，实际 ' + height);
+    await phone.keyboard.press('Escape');
+    assert.equal(await phone.getByRole('textbox', {name: '空闲回收（秒）', exact: true}).evaluate(item => getComputedStyle(item).fontSize), '16px');
+    assert.equal(await phone.locator('.hp-set-row').filter({has: phoneSelect}).getByRole('button', {name: '恢复默认'}).evaluate(item => {
+      item.scrollIntoView({block: 'center'});
+      const box = item.getBoundingClientRect();
+      return [box.top - 10, box.bottom + 10].every(y => document.elementFromPoint(box.left + box.width / 2, y)?.closest('.hp-set-reset') === item);
+    }), true, '恢复默认的触控热区应扩展到 44px');
+    await phone.close();
     await page.evaluate(() => window.readonly());
     await expect(select).toBeDisabled();
     await expect(page.locator('.hp-set-saved')).toHaveCount(0);

@@ -86,6 +86,13 @@ test('settings harness choices match row typography without changing composer ch
  } finally {await browser.close();}
 });
 
+test('插件浮层沿用宿主菜单材质：半透明底色配背景模糊，背后文字不透出', async () => {
+ const source=await readFile('src/client.tsx','utf8');
+ const floating=[...source.matchAll(/^\.(hp-[\w-]+)\{([^}]*)\}/gm)].filter(([,,body])=>/position:absolute/.test(body)&&/background:var\(--dsw-specific-menu\)/.test(body));
+ assert.deepEqual(floating.map(([,name])=>name).sort(),['hp-menu','hp-panel','hp-secret']);
+ for (const [,name,body] of floating) assert.match(body,/(?:^|;)backdrop-filter:var\(--dsw-menu-backdrop-filter\)/,name+' 应带宿主菜单背景模糊');
+});
+
 test('设置页下拉框与带单位数字框按画布尺寸，说明常驻，恢复默认不换行，开关在窄屏同行且触控区不小于 44px', async () => {
  const source=await readFile('src/client.tsx','utf8');
  const bundle=await build({stdin:{contents:source+'\nexport {styles};',resolveDir:resolve('src'),loader:'tsx'},bundle:true,write:false,platform:'node',format:'cjs',jsx:'automatic',external:['react','react/jsx-runtime','react-dom','@deepseek-ai/dsh-client-ui-primitives']});
