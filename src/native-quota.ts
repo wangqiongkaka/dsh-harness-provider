@@ -1,11 +1,12 @@
 import { z } from 'zod';
+import type { ModelStatus } from './contracts.js';
 
 /** Account quota view shared with the client contract (remote.ts quotaSchema). */
 export type QuotaWindow = { id: string; label: string; usedPercent: number; resetsAt: string | null };
 export type Quota =
   | { kind: 'windows'; source: string; plan: string | null; windows: QuotaWindow[] }
-  | { kind: 'balance'; source: string; currency: string; total: string; granted: string; toppedUp: string; multipliers?: Record<string, number>; selectedModel?: string }
-  | { kind: 'multipliers'; source: string; multipliers: Record<string, number>; selectedModel?: string }
+  | { kind: 'balance'; source: string; currency: string; total: string; granted: string; toppedUp: string; multipliers?: Record<string, number>; modelStatuses?: Record<string, ModelStatus>; selectedModel?: string }
+  | { kind: 'multipliers'; source: string; multipliers: Record<string, number>; modelStatuses?: Record<string, ModelStatus>; selectedModel?: string }
   | null;
 
 // 智谱 Coding Plan：GET {host}/api/monitor/usage/quota/limit（open.bigmodel.cn 直接放 API Key；api.z.ai 用 Bearer）。

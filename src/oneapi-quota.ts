@@ -12,6 +12,7 @@ import { homedir } from 'node:os';
 import { promisify } from 'node:util';
 import { z } from 'zod';
 import type { Quota } from './native-quota.js';
+import { modelStatusSchema, type ModelStatus } from './contracts.js';
 
 const run = promisify(execFile);
 
@@ -172,9 +173,24 @@ export function parseOneApiModelMultipliers(raw: unknown): Map<string, number> {
   return rates;
 }
 
-/** The same gateway account supplies model prices for both ducc and ducx. */
-export async function fetchOneApiModelMultipliers(credentials: OneApiCredentials | null, fetchImpl: typeof fetch = fetch): Promise<Map<string, number>> {
-  if (!credentials) return new Map();
+export type OneApiModelMetadata = { multipliers: Map<string, number>; statuses: Map<string, ModelStatus> };
+const statusModel = z.object({ model: z.string().min(1), model_status: z.object({
+  status: modelStatusSchema.shape.status.catch('gray'), updated_at: z.string().optional().catch(undefined),
+}).nullish().catch(undefined) });
+export function parseOneApiModelMetadata(raw: unknown): OneApiModelMetadata {
+  const statuses = new Map<string, ModelStatus>();
+  const body = availableModels.safeParse(raw);
+  if (body.success && body.data.success) for (const row of body.data.data) {
+    const model = statusModel.safeParse(row);
+    if (model.success) statuses.set(model.data.model, { status: model.data.model_status?.status ?? 'gray',
+      ...(model.data.model_status?.updated_at ? { updatedAt: model.data.model_status.updated_at } : {}) });
+  }
+  return { multipliers: parseOneApiModelMultipliers(raw), statuses };
+}
+
+/** The same gateway response supplies prices and model health. */
+export async function fetchOneApiModelMetadata(credentials: OneApiCredentials | null, fetchImpl: typeof fetch = fetch): Promise<OneApiModelMetadata> {
+  if (!credentials) return parseOneApiModelMetadata(null);
   const response = await fetchImpl(`${credentials.baseURL}/openapi/v2/available_models`, {
     method: 'POST',
     headers: { Accept: 'application/json', 'Content-Type': 'application/json', Authorization: `Bearer ${credentials.token}` },
@@ -184,5 +200,9 @@ export async function fetchOneApiModelMultipliers(credentials: OneApiCredentials
   const raw: unknown = await response.json();
   const body = availableModels.safeParse(raw);
   if (!body.success || !body.data.success) throw new Error('OneAPI 模型计费查询失败：响应无有效模型目录');
-  return parseOneApiModelMultipliers(raw);
+  return parseOneApiModelMetadata(raw);
+}
+
+export async function fetchOneApiModelMultipliers(credentials: OneApiCredentials | null, fetchImpl: typeof fetch = fetch): Promise<Map<string, number>> {
+  return (await fetchOneApiModelMetadata(credentials, fetchImpl)).multipliers;
 }

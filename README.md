@@ -33,7 +33,7 @@
 
 - Node.js 22 或更高版本。
 - 使用 DSH 0.1.7-rc.2 的 Web Profile，或 DSH 0.2.0-rc.1 / 0.2.0-rc.2 / 0.2.1-rc.2 / 0.2.1-rc.3 / 0.2.1-rc.5 / 0.2.2-rc.1 / 0.2.2-rc.2 / 0.2.2-rc.3 / 0.2.2-rc.5 桌面版。本插件按这些版本的消息来源、工具结果、预设注册表和实时配置接口构建。各版本的验证范围见 [实现状态](docs/implementation-status.md)。
-- 已安装并完成登录或环境配置的 [Codex CLI](https://developers.openai.com/codex/cli/)、[Claude Code CLI](https://docs.anthropic.com/en/docs/claude-code/overview)（或托管 Claude Code 的 `reclaude`），或支持原生 `acp` 子命令的 Antigravity CLI（`agy`），或已配置模型服务商的 [Pi](https://github.com/earendil-works/pi)（`npm i -g @earendil-works/pi-coding-agent`，`pi` v0.81.0 及以上）。
+- 已安装并完成登录或环境配置的 [Codex CLI](https://developers.openai.com/codex/cli/)、[Claude Code CLI](https://docs.anthropic.com/en/docs/claude-code/overview)（或托管 Claude Code 的 `reclaude`），或支持原生 `acp` 子命令的 Antigravity CLI（`agy`），或 [Pi](https://github.com/earendil-works/pi)（可直接使用 DSH 外部模型，或另行配置 Pi 自己的服务商）（`npm i -g @earendil-works/pi-coding-agent`，`pi` v0.81.0 及以上）。
 
 ## 安装
 
@@ -140,13 +140,14 @@ Codex / Claude Code 会话点输入栏的 **+**（或输入 `/link`），在“�
 
 ### Pi
 
-Pi 没有原生 ACP，插件随包提供社区适配器 [`pi-acp`](https://github.com/svkozak/pi-acp)（0.0.35），由它启动本机 `pi --mode rpc`；用户只需安装 `pi` 并按 Pi 自身方式配置模型服务商（`/login`、API Key 环境变量或 `~/.pi/agent/models.json`）。可通过启动环境变量 `PI_ACP_PI_COMMAND` 指定 `pi` 路径。
+Pi 没有原生 ACP，插件随包提供社区适配器 [`pi-acp`](https://github.com/svkozak/pi-acp)（0.0.35），由它启动本机 `pi --mode rpc`；用户只需安装 `pi`；模型可以用 DSH 已配置的外部模型（默认开启，无需登录 Pi），也可以按 Pi 自身方式配置服务商（`/login`、API Key 环境变量或 `~/.pi/agent/models.json`），两者同时列在模型菜单中。可通过启动环境变量 `PI_ACP_PI_COMMAND` 指定 `pi` 路径。
 
 - Pi 没有权限系统，工具调用一律不经审批，因此与 Antigravity 相同：在新会话中选择 **Pi** 后需在权限菜单明确选择 **完全权限**（已有的 DSH 完全访问权限会自动继承）；委派会话以完全权限运行。`pi-acp` 不把 MCP 服务器交给 Pi，受控会话（如 Superagent 执行器）依赖 MCP 工具，因此 Pi 不出现在受控会话可选列表中，直接绑定会被拒绝。
 - 只读讨论以 `--tools read,grep,find,ls` 启动 Pi：工具白名单同时作用于内置与扩展工具，参与者无法执行命令或写文件。这是工具白名单而非沙箱，Pi 扩展本身仍会加载。
 - 模型与推理强度来自 Pi 的模型目录和 thinking 档位，分开展示；DSH 进展反馈与宿主说明通过 `--append-system-prompt` 传入，不进入用户消息。
 - 会话历史保存在 Pi 自己的会话文件中（`~/.pi/agent/sessions`），`pi-acp` 在 `~/.pi/pi-acp/session-map.json` 记录对应关系，关掉后可恢复；恢复时从历史中补回每次工具调用的命令与参数。插件读取模型目录时创建的探测会话会在结束后删除，不留在对应关系中。
-- Pi 的思考过程会显示在会话中。Pi 支持多家服务商，没有统一的账户额度接口，不显示额度。
+- 选择带 `(DSH)` 标记的模型时，插件以随包扩展 `pi-dsh-provider` 启动 Pi，把该模型注册为服务商 `dsh`，请求经仅监听 `127.0.0.1`、带随机凭据的转接层（Anthropic Messages 协议）交给 DSH 的 LLM 适配器；推理强度按 DSH 声明的档位由转接层施加。不写入 Pi 的设置与凭据文件，Pi 自身的默认模型保持不变；转接凭据只留在 Pi 进程内，模型执行的命令读不到。Pi 尚未登录且未选模型时，首个会话使用菜单中默认的第一个 DSH 模型。空闲时在 DSH 模型之间或与 Pi 自己的模型之间切换，会关闭当前进程，下次发送时恢复同一会话和历史。
+- 使用 Pi 自己的模型时，思考过程会显示在会话中；DSH 外部模型的推理由转接层执行，不回传给 Pi，不显示思考内容。使用 DSH 外部模型时显示该服务商的额度；Pi 自己的服务商没有统一的账户额度接口，不显示额度。
 
 ## 委派会话
 
@@ -287,7 +288,7 @@ DSH Host
 
 四个 Harness 共用同一个 ACP 适配层，差异集中在 `src/acp-profiles.ts`。插件不向 Agent 声明文件系统或终端能力；工具由各 CLI 在自己的权限策略下执行。普通会话不额外传入 MCP 服务器。
 
-选择 DSH 外部模型的会话通过 `src/claude-dsh-models.ts` 将协议转为宿主的 `llm.stream()`（Claude Code 走 Anthropic Messages 协议，Codex 走 OpenAI Responses 协议），复用各服务商适配器与上下文窗口配置；工具执行仍留在对应 CLI（Codex 会话开始后不支持在原生模型与 DSH 模型间跨服务商切换）。
+选择 DSH 外部模型的会话通过 `src/claude-dsh-models.ts` 将协议转为宿主的 `llm.stream()`（Claude Code 走 Anthropic Messages 协议，Codex 走 OpenAI Responses 协议，Pi 经随包扩展 `pi-dsh-provider` 走 Anthropic Messages 协议），复用各服务商适配器与上下文窗口配置；工具执行仍留在对应 CLI（Codex 会话开始后不支持在原生模型与 DSH 模型间跨服务商切换）。
 
 ### 供插件管理的工单会话
 

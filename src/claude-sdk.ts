@@ -194,8 +194,11 @@ export function withUserShellEnvironment(environment: NodeJS.ProcessEnv): NodeJS
   let loaded = shellCache.get(key);
   if (!loaded) {
     try {
+      // The snapshot is shared by every later spawn, so the shell starts from the login basics only: a caller's own variables
+      // (a session's DSH gateway URL and token, say) would otherwise be captured as the user's and leak into other sessions.
+      const basics = Object.fromEntries(['HOME', 'PATH', 'SHELL', 'USER', 'LOGNAME', 'TMPDIR', 'LANG', 'LC_ALL'].flatMap(name => environment[name] === undefined ? [] : [[name, environment[name]]]));
       const result = spawnSync(shell, ['-ilc', `printf '\\0DSH_HARNESS_SHELL_ENV_V1\\0'; /usr/bin/env -0`], {
-        env: environment, encoding: 'buffer', maxBuffer: 2 * 1024 * 1024, timeout: 3_000, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'],
+        env: basics, encoding: 'buffer', maxBuffer: 2 * 1024 * 1024, timeout: 3_000, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'],
         // An interactive shell with a controlling terminal takes over the terminal's foreground process group and leaves it
         // pointing at a dead group when it exits, after which Ctrl+C never reaches DSH. Without a terminal it cannot.
         // Undocumented for spawnSync, but honoured by Node's shared spawn path (setsid).

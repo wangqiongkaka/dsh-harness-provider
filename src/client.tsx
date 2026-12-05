@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type ComponentType, type ReactNode } from 'react';
-import { BUILTIN_EXTERNAL_HARNESSES, HARNESS_SELECTION_PATTERN, isFullAccessOnly, supportsModelConfig, type HarnessMeta } from './contracts.js';
+import { BUILTIN_EXTERNAL_HARNESSES, HARNESS_SELECTION_PATTERN, isFullAccessOnly, supportsModelConfig, type HarnessMeta, type ModelStatus } from './contracts.js';
 import { createPortal } from 'react-dom';
 import { Tag } from '@deepseek-ai/dsh-client-ui-primitives';
 import type { Context } from '@deepseek-ai/cordis';
@@ -80,6 +80,7 @@ const zh = {
   recovery: '上次请求结果未确认，已暂停发送以避免重复执行。', loading: '加载中',
   menuModel: '模型', menuEffort: '强度', effortDefault: '默认', emptyModels: '没有可用模型', emptyEfforts: '当前模型不支持调整强度',
   modelRates: '模型计费倍率', billingMultiplier: '计费 {value}',
+  'modelStatus.green': '正常', 'modelStatus.yellow': '繁忙', 'modelStatus.red': '不稳定', 'modelStatus.gray': '暂无繁忙度数据', modelStatusUpdated: '更新于 {value}',
   fastMode: '快速模式', collaborationMode: '协作模式', enabled: '开启', disabled: '关闭',
   'effort.off': '关闭', 'effort.auto': '自动', 'effort.minimal': '极低', 'effort.low': '低', 'effort.medium': '中',
   'effort.high': '高', 'effort.xhigh': '极高', 'effort.max': '最大', 'effort.ultra': '极限', 'effort.default': '默认',
@@ -154,6 +155,7 @@ const en: Record<keyof typeof zh,string> = {
   recovery:'The previous request was not confirmed. Sending is paused to avoid duplicate execution.', loading:'Loading',
   menuModel:'Model', menuEffort:'Effort', effortDefault:'Default', emptyModels:'No models available', emptyEfforts:'This model has no effort levels',
   modelRates:'Model billing multipliers', billingMultiplier:'Billing {value}',
+  'modelStatus.green':'Normal', 'modelStatus.yellow':'Busy', 'modelStatus.red':'Unstable', 'modelStatus.gray':'No health data', modelStatusUpdated:'Updated at {value}',
   fastMode:'Fast mode', collaborationMode:'Collaboration mode', enabled:'On', disabled:'Off',
   'effort.off':'Off', 'effort.auto':'Auto', 'effort.minimal':'Minimal', 'effort.low':'Low', 'effort.medium':'Medium',
   'effort.high':'High', 'effort.xhigh':'Extra High', 'effort.max':'Max', 'effort.ultra':'Ultra', 'effort.default':'Default',
@@ -465,10 +467,16 @@ function useRubberBand(deps: unknown[]) {
   }, deps);
   return ref;
 }
-function Option({ icon, label, hint, billing, selected, disabled, multiple, onClick }: { icon?: ReactNode; label: string; hint?: string; billing?: string; selected: boolean; disabled?: boolean; multiple?: boolean; onClick: () => void }) {
+function ModelStatusIndicator({ status, t }: { status?: ModelStatus; t: T }) {
+  if (!status) return null;
+  const label = t(`modelStatus.${status.status}`);
+  const title = status.updatedAt ? `${label} · ${t('modelStatusUpdated', { value: status.updatedAt })}` : label;
+  return <span className="hp-model-status" data-status={status.status} role="img" aria-label={label} title={title} />;
+}
+function Option({ icon, label, hint, billing, status, selected, disabled, multiple, onClick }: { icon?: ReactNode; label: string; hint?: string; billing?: string; status?: ReactNode; selected: boolean; disabled?: boolean; multiple?: boolean; onClick: () => void }) {
   return <button type="button" role={multiple ? 'menuitemcheckbox' : 'menuitemradio'} aria-checked={selected} className="hp-option" disabled={disabled} onClick={onClick}>
     {icon && <span className="hp-option-icon">{icon}</span>}
-    <span className="hp-option-copy"><span className="hp-option-heading"><span className="hp-option-name">{label}</span>
+    <span className="hp-option-copy"><span className="hp-option-heading">{status}<span className="hp-option-name">{label}</span>
       {billing && <span className="hp-option-billing">{billing}</span>}</span>{hint && <span className="hp-option-hint">{hint}</span>}</span>
     <span className="hp-check">{selected ? <Check /> : null}</span>
   </button>;
@@ -757,7 +765,8 @@ function DelegatePick({ harness, pick, load, disabled, onChange, t }: { harness:
       </>}
       {pane === 'model' && catalog && !catalog.error && <>
         <Option label={t('pickDefault')} hint={defaultModel} selected={!pick.model} onClick={() => choose({ ...pick, model: undefined })} />
-        {catalog.models.map(entry => <Option key={entry.id} label={entry.label} hint={entry.resolved && entry.resolved !== entry.label ? entry.resolved : undefined} selected={entry.id === pick.model}
+        {catalog.models.map(entry => <Option key={entry.id} label={entry.label} hint={!['ducc', 'ducx'].includes(harness) && entry.resolved && entry.resolved !== entry.label ? entry.resolved : undefined} selected={entry.id === pick.model}
+          status={<ModelStatusIndicator status={entry.modelStatus} t={t} />}
           billing={entry.billingMultiplier != null ? t('billingMultiplier', { value: `${entry.billingMultiplier}×` }) : undefined}
           // A thinking level the newly picked model lacks is dropped rather than sent and rejected.
           onClick={() => choose({ model: entry.id, thinking: pick.thinking && (!entry.thinkingOptionIds || entry.thinkingOptionIds.includes(pick.thinking)) ? pick.thinking : undefined })} />)}
@@ -1019,9 +1028,13 @@ export function NativeModelLabel({ sessionId, provider, model, placement, readQu
   const quota = usePolled<Quota>(() => provider.id === 'baidu-oneapi' ? readQuota(sessionId, provider.id) : Promise.resolve(null),
     60_000, [sessionId, provider.id]);
   const multiplier = placement !== 'trigger' && quota && quota.kind !== 'windows' ? quota.multipliers?.[model.id] : undefined;
+  const status = placement !== 'trigger' && provider.id === 'baidu-oneapi'
+    ? (quota && quota.kind !== 'windows' ? quota.modelStatuses?.[model.id] : undefined) ?? { status: 'gray' as const }
+    : undefined;
   const badge = model.badge && <Tag tone={model.badge.tone}>{resolveText(model.badge.text)}</Tag>;
   return <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, maxWidth: '100%' }}>
     {placement === 'trigger' && badge}
+    <ModelStatusIndicator status={status} t={t} />
     <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{model.name}</span>
     {placement !== 'trigger' && badge}
     {multiplier != null && <span className="hp-option-billing" style={{ flexShrink: 0 }}>{t('billingMultiplier', { value: `${multiplier}×` })}</span>}
@@ -1043,6 +1056,8 @@ function QuotaChip({ quota, t }: { quota: Quota | undefined; t: T }) {
   if (!quota) return null;
   const selectedModel = quota.kind !== 'windows' ? quota.selectedModel : undefined;
   const multiplier = quota.kind !== 'windows' && selectedModel ? quota.multipliers?.[selectedModel] : undefined;
+  const status = quota.kind !== 'windows' && selectedModel
+    ? quota.modelStatuses?.[selectedModel] ?? (quota.source === 'baidu-oneapi' ? { status: 'gray' as const } : undefined) : undefined;
   let trigger: ReactNode, panel: ReactNode, level = '';
   if (quota.kind === 'multipliers') {
     // Rates alone say nothing about a model the gateway does not price.
@@ -1098,7 +1113,7 @@ function QuotaChip({ quota, t }: { quota: Quota | undefined; t: T }) {
       {panel}
       {selectedModel && multiplier != null && <section>
         <strong>{t('modelRates')}</strong>
-        <dl className="hp-rows"><div className="hp-row"><dt style={{ overflowWrap: 'anywhere' }}>{selectedModel}</dt><dd>{multiplier}×</dd></div></dl>
+        <dl className="hp-rows"><div className="hp-row"><dt style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}><ModelStatusIndicator status={status} t={t} /><span style={{ overflowWrap: 'anywhere', minWidth: 0 }}>{selectedModel}</span></dt><dd>{multiplier}×</dd></div></dl>
       </section>}
       <div className="hp-foot" title={foot}>{foot}</div>
     </div>}
@@ -1430,7 +1445,8 @@ export function HarnessModel({ sessionId, locked, useSessions, read, models, sel
           {catalog?.error && <div className="hp-error"><span>{catalog.error}</span><button type="button" className="hp-retry" onClick={() => setReload(n => n + 1)}>{t('retry')}</button></div>}
           {catalog && !catalog.models.length && !catalog.error && <div className="hp-empty">{t('emptyModels')}</div>}
           {state.model && catalog && !modelEntry && <Option label={state.model} selected onClick={() => {}} />}
-          {catalog?.models.map(model => <Option key={model.id} label={model.label} hint={model.resolved && model.resolved !== model.label ? model.resolved : undefined}
+          {catalog?.models.map(model => <Option key={model.id} label={model.label} hint={!['ducc', 'ducx'].includes(state.harness) && model.resolved && model.resolved !== model.label ? model.resolved : undefined}
+            status={<ModelStatusIndicator status={model.modelStatus} t={t} />}
             billing={model.billingMultiplier != null ? t('billingMultiplier', { value: `${model.billingMultiplier}×` }) : undefined}
             selected={model.id === (state.model ?? catalog.defaultModel?.id)}
             onClick={() => { if (model.id !== state.model) void choose(() => selectModel(sessionId, model.id)); else close(); }} />)}
@@ -1838,6 +1854,10 @@ const styles = `
 .hp-option-heading{display:flex;align-items:center;gap:8px;min-width:0}
 .hp-option-name{flex:1;min-width:0;overflow:hidden;font-size:14px;line-height:20px;font-weight:500;text-overflow:ellipsis;white-space:nowrap}
 .hp-option-billing{flex:none;white-space:nowrap;font-size:12px;line-height:18px;font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-tertiary)}
+.hp-model-status{display:inline-block;flex:none;width:8px;height:8px;border-radius:50%;background:#999}
+.hp-model-status[data-status=green]{background:#55b783}
+.hp-model-status[data-status=yellow]{background:#e6b34b}
+.hp-model-status[data-status=red]{background:#e76b6b}
 .hp-option-hint{font-size:12px;line-height:18px;color:var(--dsw-alias-label-tertiary);overflow-wrap:anywhere}
 .hp-check{display:grid;place-items:center;flex:0 0 18px;color:var(--dsw-alias-label-primary)}
 .hp-status,.hp-empty{padding:10px;color:var(--dsw-alias-label-tertiary);font-size:13px;line-height:20px}

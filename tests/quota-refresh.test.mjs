@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { readFile } from 'node:fs/promises';
+import { mkdir, readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { dirname, resolve } from 'node:path';
 import { build } from 'esbuild';
@@ -395,6 +395,50 @@ async function expectEnabled(page, chip) {
  for (let i = 0; i < 30 && await chip.isDisabled(); i++) await page.waitForTimeout(50);
  assert.equal(await chip.isDisabled(), false, '选择器应恢复可用');
 }
+
+test('余额与倍率面板在当前模型旁展示繁忙状态，切换后更新，缺失状态显示灰点', async () => {
+ const script = await clientBundle(), browser = await chromium.launch({ headless: true });
+ try {
+  const page = await browser.newPage({ viewport: { width: 900, height: 520 } });
+  await page.setContent('<style>:root{--dsw-alias-label-primary:#eee;--dsw-alias-label-secondary:#bbb;--dsw-alias-label-tertiary:#999;--dsw-alias-border-l2:#444;--dsw-specific-menu:#29292c}body{background:#1b1b1b;color:#eee;font:14px sans-serif}#root{position:fixed;left:24px;bottom:24px}</style><div id="root"></div>');
+  await page.addScriptTag({ content: script });
+  await page.evaluate(() => {
+   const { createElement, createRoot, QuotaChip, styles, zh } = window.HarnessProvider;
+   document.head.append(Object.assign(document.createElement('style'), { textContent: styles }));
+   const root = createRoot(document.getElementById('root'));
+   const t = (key, params = {}) => Object.entries(params).reduce((text, [name, value]) => text.replaceAll('{' + name + '}', value), zh[key] ?? key);
+   window.__quotaStatus = (status, kind = 'balance', source = 'baidu-oneapi', selectedModel = 'Fable 5.2 尝鲜') => root.render(createElement(QuotaChip, {
+    quota: { kind, source, currency: 'CNY', total: '12.30', toppedUp: '12.10', granted: '0.20', selectedModel,
+     multipliers: { 'Fable 5.2 尝鲜': 10.2, 'Kimi K2.6': 0.6 }, modelStatuses: status ? { 'Fable 5.2 尝鲜': { status, updatedAt: '2026-12-05 16:00:00' }, 'Kimi K2.6': { status: 'red' } } : undefined }, t,
+   }));
+   window.__quotaStatus('yellow');
+  });
+  await page.getByRole('button', { name: '额度', exact: true }).click();
+  for (const [status, label] of [['yellow', '繁忙'], ['red', '不稳定'], ['green', '正常'], [null, '暂无繁忙度数据']]) {
+   await page.evaluate(status => window.__quotaStatus(status), status);
+   const indicator = page.getByRole('dialog').getByRole('img', { name: label, exact: true });
+   await indicator.waitFor({ timeout: 2000 });
+   assert.equal(await indicator.getAttribute('data-status'), status ?? 'gray');
+   assert.equal(await indicator.getAttribute('title'), status ? `${label} · 更新于 2026-12-05 16:00:00` : label);
+  }
+  await page.evaluate(() => window.__quotaStatus('yellow'));
+  await page.getByRole('img', { name: '繁忙', exact: true }).waitFor();
+  await mkdir('.cache', { recursive: true });
+  for (const width of [900, 390]) {
+   await page.setViewportSize({ width, height: 520 });
+   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+   await page.screenshot({ path: resolve(`.cache/quota-model-status-${width}.png`) });
+  }
+  await page.evaluate(() => window.__quotaStatus('yellow', 'balance', 'baidu-oneapi', 'Kimi K2.6'));
+  await page.getByRole('img', { name: '不稳定', exact: true }).waitFor();
+  assert.match(await page.getByRole('dialog').textContent(), /Kimi K2.60.6×/);
+  await page.evaluate(() => window.__quotaStatus('red', 'multipliers'));
+  await page.getByRole('img', { name: '不稳定', exact: true }).waitFor();
+  assert.match(await page.getByRole('dialog').textContent(), /Fable 5.2 尝鲜10.2×/);
+  await page.evaluate(() => window.__quotaStatus(null, 'balance', 'deepseek-account'));
+  await page.waitForFunction(() => !document.querySelector('.hp-model-status'));
+ } finally { await browser.close(); }
+});
 
 test('仅有计费倍率而当前模型没有倍率时不显示空的额度入口', async () => {
  const script = await clientBundle(), browser = await chromium.launch({ headless: true });
