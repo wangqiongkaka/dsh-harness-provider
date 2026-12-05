@@ -26,7 +26,7 @@ export type HarnessPermissionModeId = z.infer<typeof harnessPermissionModeIdSche
 export const BUILTIN_EXTERNAL_HARNESSES = ['codex', 'claude-code', 'antigravity', 'pi'] as const;
 export type BuiltinExternalHarness = (typeof BUILTIN_EXTERNAL_HARNESSES)[number];
 /** Harnesses whose tools run without approval: a session runs only once full access is chosen, a discussion read-only. */
-export const isFullAccessOnly = (kind: string | undefined): kind is 'antigravity' | 'pi' => kind === 'antigravity' || kind === 'pi';
+export const isFullAccessOnly = (kind: string | undefined): kind is 'antigravity' => kind === 'antigravity';
 export type CustomHarnessKind = 'codex' | 'claude-code';
 export const CUSTOM_HARNESS_ID_PATTERN = /^(?!dsh$|last$|harness$|codex$|claude-code$|antigravity$|pi$)[a-z0-9][a-z0-9_-]{0,63}$/;
 export const EXTERNAL_HARNESS_ID_PATTERN = /^(?!dsh$|last$|harness$)[a-z0-9][a-z0-9_-]{0,63}$/;

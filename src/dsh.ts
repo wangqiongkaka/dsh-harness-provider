@@ -155,9 +155,9 @@ const NATIVE_PERMISSION_MODES: Record<BuiltinExternalHarness, Record<string, str
 };
 /** Full access on either side maps to full access on the other. */
 const FULL_ACCESS: Record<BuiltinExternalHarness, string> = { antigravity: 'default', pi: 'default', codex: 'agent-full-access', 'claude-code': 'bypassPermissions' };
-const AUTOMATIC_PERMISSION: Record<BuiltinExternalHarness, string> = { antigravity: 'blocked', pi: 'blocked', codex: 'agent', 'claude-code': 'auto' };
-/** Each Harness's mode that asks before acting; Antigravity and Pi have no self-approving tier below full access. */
-const MANUAL_PERMISSION: Record<BuiltinExternalHarness, string> = { antigravity: 'blocked', pi: 'blocked', codex: 'read-only', 'claude-code': 'default' };
+const AUTOMATIC_PERMISSION: Record<BuiltinExternalHarness, string> = { antigravity: 'blocked', pi: 'auto-read', codex: 'agent', 'claude-code': 'auto' };
+/** Each Harness's mode that asks before acting; Antigravity has no self-approving tier below full access. */
+const MANUAL_PERMISSION: Record<BuiltinExternalHarness, string> = { antigravity: 'blocked', pi: 'ask', codex: 'read-only', 'claude-code': 'default' };
 export interface ExternalHarnessMetadata {
   label: string;
   kind: BuiltinExternalHarness;
@@ -1478,6 +1478,8 @@ export class HarnessService extends TypertRemoteService {
     const seeded = permissionHint ?? (sandbox && kind ? NATIVE_PERMISSION_MODES[kind][sandbox] : undefined);
     const remembered = rememberedDefaults(await this.bindings.readDefaults(), harness);
     if (isFullAccessOnly(kind)) binding.permission = harnessPermissionModeIdSchema.parse(seeded === 'default' ? 'default' : 'blocked');
+    // Pi keeps full access as its default; the asking modes are a choice made in the permission menu.
+    if (kind === 'pi' && !seeded) binding.permission = harnessPermissionModeIdSchema.parse(FULL_ACCESS.pi);
     if (kind === 'claude-code') binding.permission = harnessPermissionModeIdSchema.parse(AUTOMATIC_PERMISSION[kind]);
     if (seeded || remembered) {
       const inspection = await this.inspection(binding);

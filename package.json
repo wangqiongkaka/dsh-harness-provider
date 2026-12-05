@@ -25,6 +25,7 @@
     "dist/claude-agent-acp.mjs",
     "dist/pi-acp.mjs",
     "dist/pi-dsh-provider.mjs",
+    "dist/pi-permission-gate.mjs",
     "dist/pi-account-usage.mjs",
     "dist/licenses",
     "cordis.patch.yml",

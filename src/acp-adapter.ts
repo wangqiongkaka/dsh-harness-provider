@@ -90,6 +90,11 @@ export interface AcpProfile {
    * They replace the session's modes and switch locally; the agent's own mode updates are ignored.
    */
   permissionModes?(discussion?: true): acp.SessionModeState;
+  /**
+   * Whether switching between two of the fixed modes takes a new agent process (pi-acp: the gate extension's policy
+   * is fixed at launch). The live process is then closed and the next turn resumes with the new mode.
+   */
+  permissionRestarts?(from: string, to: string): boolean;
 }
 export interface AcpLimits { requestTimeoutMs: number; loadTimeoutMs: number; toolOutputChars: number; stderr: boolean; cancelTimeoutMs: number }
 
@@ -988,13 +993,17 @@ class AcpSession implements HarnessSession {
     const { profile, input } = options;
     const kind = profile.kind ?? profile.harnessId;
     if (isFullAccessOnly(kind)) {
-      const name = kind === 'pi' ? 'Pi' : 'Antigravity';
       if (input.discussion) {
-        if (input.permissionModeId !== 'plan') throw new Error(`${name} 讨论会话需要计划模式`);
+        if (input.permissionModeId !== 'plan') throw new Error('Antigravity 讨论会话需要计划模式');
       } else if (input.permissionModeId !== 'default') {
-        throw new Error(`${name} 自动批准工具调用，请先选择完全访问`);
+        throw new Error('Antigravity 自动批准工具调用，请先选择完全访问');
       }
     }
+    // Fixed modes (pi-acp) are DSH's own: a session opens only on one the profile lists; `plan` belongs to discussions.
+    const fixedModes = !input.discussion ? profile.permissionModes?.().availableModes.filter(mode => mode.id !== 'plan').map(mode => mode.id) : undefined;
+    if (fixedModes && !fixedModes.includes(input.permissionModeId)) throw new Error(`这个 Harness 不支持权限模式 ${input.permissionModeId}`);
+    const gate = fixedModes ? input.permissionModeId !== 'default' : false;
+    if (gate && !profile.permissionRestarts) throw new Error('这个 Harness 不支持切换权限模式');
     const modelEnvironment = await profile.modelEnvironment?.(input.model, input.thinkingOptionId, input.cwd);
     options = { ...options, environment: { ...options.environment, ...modelEnvironment }, additionalCatalog: await profile.modelCatalog?.() };
     let session: AcpSession | undefined;
@@ -1003,7 +1012,9 @@ class AcpSession implements HarnessSession {
     const models = pendingModels(profile);
     let authStatus: unknown;
     let sessionId = input.kind === 'resume' ? input.nativeRef.nativeSessionId : undefined;
-    const process_ = await AcpProcess.connect(profile, { ...options.environment, DSH_DISCUSSION_READ_ONLY: input.discussion ? '1' : undefined }, input.cwd, {
+    // The policy reaches the gate extension through the environment; a profile without one runs as before.
+    const gateEnvironment = gate ? { DSH_PERMISSION_GATE: input.permissionModeId } : {};
+    const process_ = await AcpProcess.connect(profile, { ...options.environment, ...gateEnvironment, DSH_DISCUSSION_READ_ONLY: input.discussion ? '1' : undefined }, input.cwd, {
       update: notification => {
         if (session) { session.#notify(notification); return; }
         models.observe(notification);
@@ -1195,6 +1206,8 @@ class AcpSession implements HarnessSession {
         }
         case 'permissionMode.select': {
           if (!this.#catalogs.permissionModes?.modes.some(mode => mode.id === command.permissionModeId)) return failed('invalidRequest', 'Unknown permission mode');
+          // A mode fixed at launch ends the process; the binding keeps the new mode and the next turn resumes on it.
+          if (this.#profile.permissionRestarts?.(this.#modes?.currentModeId ?? '', command.permissionModeId)) { this.#modeChanged(command.permissionModeId); await this.close(); return { ok: true, value: { completed: true } }; }
           await this.#setMode(command.permissionModeId);
           return { ok: true, value: { completed: true } };
         }
@@ -1223,7 +1236,7 @@ class AcpSession implements HarnessSession {
   }
   async #setMode(modeId: string): Promise<void> {
     if (this.#profile.permissionModes) {
-      if (modeId !== 'default') throw new Error('Pi 仅支持完全访问');
+      if (!this.#profile.permissionModes().availableModes.some(mode => mode.id === modeId)) throw new Error('这个 Harness 不支持该权限模式');
       this.#modeChanged(modeId);
       return;
     }
@@ -1805,9 +1818,13 @@ class AcpSession implements HarnessSession {
     const title = text(presentation.title, 4000) ?? text(params.toolCall.title, 4000) ?? command ?? text(params.toolCall.name, 120) ?? 'Approval required';
     const description = [text(presentation.description), command && command !== title ? command : undefined,
       ...(params.toolCall.locations ?? []).map(location => location.path).slice(0, 5)].filter((value): value is string => !!value).join('\n');
+    // pi-acp forwards an extension's `ui.select` with every option marked allow_once; the gate extension offers
+    // allow first and refuse after, so the Host sees the refusal for what it is.
+    const choices = record(params.toolCall.rawInput).method === 'select' && this.#profile.permissionModes
+      ? params.options.map((option, index) => ({ ...option, kind: index === 0 ? 'allow_once' as const : 'reject_once' as const })) : params.options;
     const interaction: HostApprovalInteraction = {
       type: 'approval', interactionId: hostInteractionIdSchema.parse(randomUUID()), turnId: active.hostId, title, ...(description ? { description } : {}), subject: { type: 'nativeAction' },
-      actions: params.options.map(option => ({ id: option.optionId, label: option.name,
+      actions: choices.map(option => ({ id: option.optionId, label: option.name,
         effect: option.kind === 'allow_once' ? 'allowOnce' : option.kind === 'allow_always' ? 'allowAlways' : option.kind === 'reject_once' ? 'denyOnce' : 'denyAlways' })),
     };
     return this.#ask(active, interaction, 'permission', signal) as Promise<acp.RequestPermissionResponse>;

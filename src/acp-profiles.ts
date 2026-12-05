@@ -330,8 +330,13 @@ export function antigravityProfile(settings: SettingsSource = defaultSettings, e
 /** Pi's read-only built-ins; `--tools` is an allowlist over every tool, extension tools included. */
 const PI_READ_ONLY_TOOLS = 'read,grep,find,ls';
 /**
+ * The permission gate extension's policy for each mode that asks: `ask` confirms every call, `auto-read` lets the
+ * read-only built-ins through. `default` loads no gate, so tools run with full access as Pi itself does.
+ */
+const PI_GATE_POLICY: Record<string, 'ask' | 'auto-read'> = { ask: 'ask', 'auto-read': 'auto-read' };
+/**
  * Pi has no ACP of its own: the bundled pi-acp runs `pi --mode rpc`, patched at build time to append DSH_PI_EXTRA_ARGS.
- * Pi asks before nothing, so a session runs only with full access and a discussion gets read-only tools.
+ * Pi approves nothing itself, so full access runs as is and every other mode loads the bundled gate extension.
  */
 export function piProfile(settings: SettingsSource = defaultSettings, environment = process.env, dshModels?: ClaudeDshModels): AcpProfile {
   const command = (env: NodeJS.ProcessEnv) => env.PI_ACP_PI_COMMAND?.trim() || 'pi';
@@ -352,21 +357,26 @@ export function piProfile(settings: SettingsSource = defaultSettings, environmen
       // A proxy the user's shell sets must not swallow the loopback DSH gateway.
       const { DSH_PI_EXTRA_ARGS: _inherited, ...env } = shell.DSH_PI_GATEWAY_URL ? withLoopbackNoProxy(shell) : shell;
       // The system prompt keeps progress feedback and Host instructions out of user turns, so replayed turn ids match.
+      const gate = PI_GATE_POLICY[env.DSH_PERMISSION_GATE ?? ''];
       const args = ['--append-system-prompt', interactionInstructions + '\n\n' + feedbackOf(settings()) + (instructions ?? ''),
         // Every session reports the ChatGPT subscription windows; the extension stays silent for other providers.
         '--extension', bundled('pi-account-usage.mjs'),
         ...(env.DSH_DISCUSSION_READ_ONLY === '1' ? ['--tools', PI_READ_ONLY_TOOLS] : []),
+        ...(gate && env.DSH_DISCUSSION_READ_ONLY !== '1' ? ['--extension', bundled('pi-permission-gate.mjs')] : []),
         // A DSH model runs through the bundled extension, started on that model so pi never stores it as its default.
         ...(env.DSH_PI_GATEWAY_URL && env.DSH_PI_MODEL ? ['--extension', bundled('pi-dsh-provider.mjs'), '--provider', 'dsh', '--model', env.DSH_PI_MODEL] : [])];
       return { command: process.execPath, args: [bundled('pi-acp.mjs')], env: { ...env, PI_ACP_PI_COMMAND: command(env), DSH_PI_EXTRA_ARGS: JSON.stringify(args) } };
     },
-    // pi-acp's ACP modes are thinking levels (also offered as `thought_level`); Pi's only permission is full access.
+    // pi-acp's ACP modes are thinking levels (also offered as `thought_level`); the permission modes are DSH's own,
+    // switched locally and enforced by the gate extension each asking mode loads at launch.
     permissionModes: discussion => ({
       currentModeId: discussion ? 'plan' : 'default',
-      availableModes: [{ id: 'default', name: '完全访问', _meta: { kind: 'full_access' } }, { id: 'plan', name: '只读讨论' }],
+      availableModes: [{ id: 'default', name: '完全访问', _meta: { kind: 'full_access' } }, { id: 'auto-read', name: '只读免问' }, { id: 'ask', name: '逐条确认' }, { id: 'plan', name: '只读讨论' }],
     }),
     // The windows arrive on `usage_update` after each reply; `inspectAccount` has nothing to read before the first one.
     accountUpdate: meta => piAccountSnapshot(meta.dshAccount),
+    // The gate is a launch flag, so any change of policy takes a new pi process; the next turn resumes on it.
+    permissionRestarts: (from, to) => PI_GATE_POLICY[from] !== PI_GATE_POLICY[to],
     limits: limitsOf(settings),
     deletesProbes: true,
   };

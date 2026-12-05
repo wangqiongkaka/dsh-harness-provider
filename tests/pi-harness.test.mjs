@@ -21,11 +21,13 @@ const at = argv.indexOf('--session');
 const sessionFile = at >= 0 ? argv[at + 1] : join(process.env.PI_FAKE_DIR, randomUUID() + '.jsonl');
 const messages = existsSync(sessionFile) ? readFileSync(sessionFile, 'utf8').split('\\n').filter(Boolean).map(line => JSON.parse(line)) : [];
 const state = { model: { provider: 'fake', id: 'm1' }, thinkingLevel: 'low' };
+let waiting;
 const save = () => writeFileSync(sessionFile, messages.map(message => JSON.stringify(message)).join('\\n') + '\\n');
 const send = value => process.stdout.write(JSON.stringify(value) + '\\n');
 const ok = (command, id, data = {}) => send({ type: 'response', id, command: command.type, success: true, data });
 createInterface({ input: process.stdin }).on('line', line => {
   const command = JSON.parse(line);
+  if (command.type === 'extension_ui_response') { if (waiting) waiting(command); return; }
   switch (command.type) {
     case 'get_state': save(); return ok(command, command.id, { ...state, sessionFile });
     case 'get_available_models': return ok(command, command.id, { models: [{ provider: 'fake', id: 'm1', name: 'M1' }, { provider: 'fake', id: 'm2', name: 'M2' }] });
@@ -46,6 +48,27 @@ createInterface({ input: process.stdin }).on('line', line => {
       messages.push({ role: 'assistant', content: [{ type: 'text', text }] });
       save();
       send({ type: 'agent_start' });
+      if (command.message === 'confirm') {
+        // Like the bundled gate extension: the call is announced, then the extension asks through ui.select before the tool runs.
+        send({ type: 'message_update', assistantMessageEvent: { type: 'toolcall_start', toolCall: { id: 'bash-1', name: 'bash', partialArgs: '{"comm' } } });
+        send({ type: 'tool_execution_start', toolCallId: 'bash-1', toolName: 'bash', args: { command: 'rm -rf tmp' } });
+        const asked = { id: 'ui-1', type: 'extension_ui_request', method: 'select', title: 'bash: rm -rf tmp', options: ['允许', '拒绝'] };
+        log({ asked });
+        send(asked);
+        waiting = response => {
+          log({ answered: response });
+          if (response.cancelled || response.value !== '允许') {
+            send({ type: 'tool_execution_end', toolCallId: 'bash-1', toolName: 'bash', result: { content: [{ type: 'text', text: 'Blocked by user' }] }, isError: true });
+          } else {
+            send({ type: 'tool_execution_end', toolCallId: 'bash-1', toolName: 'bash', result: { content: [{ type: 'text', text: 'removed' }], details: { exitCode: 0 } }, isError: false });
+          }
+          send({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: text } });
+          send({ type: 'agent_end' });
+          send({ type: 'agent_settled' });
+          waiting = undefined;
+        };
+        return;
+      }
       if (command.message === 'run') {
         // Like pi, the call is announced while its arguments still stream, before the command is known.
         send({ type: 'message_update', assistantMessageEvent: { type: 'toolcall_start', toolCall: { id: 'bash-1', name: 'bash', partialArgs: '{"comm' } } });
@@ -89,6 +112,12 @@ async function until(iterator, type) {
   while (true) { const next = await iterator.next(); assert.equal(next.done, false); seen.push(next.value); if (next.value.kind === 'event' && next.value.event.type === type) return seen; }
 }
 const optionAfter = (argv, flag) => argv[argv.indexOf(flag) + 1];
+/** The next interaction the agent asks for, with everything streamed before it.
+ */
+async function untilInteraction(iterator) {
+  const seen = [];
+  while (true) { const next = await iterator.next(); assert.equal(next.done, false); seen.push(next.value); if (next.value.kind === 'interaction') return seen; }
+}
 
 test('Pi 是保留的内置外部 Harness，发布包带上 pi-acp', async () => {
   assert.ok(BUILTIN_EXTERNAL_HARNESSES.includes('pi'));
@@ -99,7 +128,7 @@ test('Pi 是保留的内置外部 Harness，发布包带上 pi-acp', async () =>
 test('Pi 经内置 pi-acp 运行：DSH 说明进系统提示，思考档位不当作权限，恢复后轮次一致，讨论只开放只读工具', { timeout: 30000 }, async () => {
   const f = await fixture();
   try {
-    assert.match(String((await f.adapter.open({ kind: 'create', cwd: f.root, permissionModeId: 'blocked' })).error?.message), /Pi 自动批准工具调用/);
+    assert.match(String((await f.adapter.open({ kind: 'create', cwd: f.root, permissionModeId: 'blocked' })).error?.message), /Unknown permission mode|不支持/);
 
     const session = value(await f.adapter.open({ kind: 'create', cwd: f.root, permissionModeId: 'default', thinkingOptionId: 'high', instructions: 'HOST-MARK' }));
     const launch = (await f.entries()).filter(entry => entry.argv?.includes('--mode')).at(-1).argv;
@@ -110,9 +139,11 @@ test('Pi 经内置 pi-acp 运行：DSH 说明进系统提示，思考档位不�
     assert.equal((await f.entries()).some(entry => entry.argv?.includes('--version')), false);
 
     const inspection = session.inspect();
-    assert.deepEqual(inspection.permissionModes.modes.map(mode => mode.id), ['default', 'plan']);
+    assert.deepEqual(inspection.permissionModes.modes.map(mode => mode.id), ['default', 'auto-read', 'ask', 'plan']);
+    assert.deepEqual(inspection.permissionModes.modes.filter(mode => mode.dangerous).map(mode => mode.id), ['default']);
     assert.deepEqual(inspection.catalog.thinkingOptions.map(option => option.id), ['off', 'low', 'high']);
-    assert.deepEqual(inspection.catalog.models.map(model => model.label), ['fake/M1', 'fake/M2']);
+    // pi-acp prefixes names with the provider; DSH shows the bare name, the Harness chip already names the provider.
+    assert.deepEqual(inspection.catalog.models.map(model => model.label), ['M1', 'M2']);
     assert.equal(session.initialState.effectivePermissionModeId, 'default');
     assert.equal(session.initialState.effectiveThinkingOptionId, 'high');
 
@@ -140,7 +171,7 @@ test('Pi 经内置 pi-acp 运行：DSH 说明进系统提示，思考档位不�
 
     value(await session.execute({ type: 'thinking.select', thinkingOptionId: 'off' }));
     assert.equal(value(await session.execute({ type: 'permissionMode.select', permissionModeId: 'default' })).completed, true);
-    assert.equal((await session.execute({ type: 'permissionMode.select', permissionModeId: 'plan' })).ok, false);
+    assert.equal((await session.execute({ type: 'permissionMode.select', permissionModeId: 'bogus' })).ok, false);
     const nativeRef = session.initialState.nativeRef;
     await session.close();
 
@@ -187,5 +218,69 @@ test('Pi 回复失败时显示报错，重试成功的回合不显示', { timeou
     assert.match(await replies('host-1', 'fail'), /Error: 401 bad key/);
     assert.doesNotMatch(await replies('host-2', 'flaky'), /Error/);
     await session.close();
+  } finally { await f.adapter.close(); await f.close(); }
+});
+
+test('Pi 逐条确认：启动加载门禁扩展，工具调用先经宿主批准，拒绝即阻断', { timeout: 30000 }, async () => {
+  const f = await fixture();
+  try {
+    const session = value(await f.adapter.open({ kind: 'create', cwd: f.root, permissionModeId: 'ask' }));
+    const launch = (await f.entries()).filter(entry => entry.argv?.includes('--mode')).at(-1).argv;
+    assert.equal(launch.includes('--extension'), true);
+    assert.ok(launch.some((arg, index) => arg === '--extension' && launch[index + 1].endsWith('pi-permission-gate.mjs')), 'the gate extension is loaded');
+    assert.equal(session.initialState.effectivePermissionModeId, 'ask');
+    const output = session.outputs[Symbol.asyncIterator]();
+
+    // Allowed: the approval reaches the host as an interaction; "允许" runs the call.
+    value(await session.execute({ type: 'turn.start', turnId: 'host-1', input: [{ type: 'text', text: 'confirm' }] }));
+    let seen = await untilInteraction(output);
+    const approval = seen.at(-1).interaction;
+    assert.equal(approval.type, 'approval');
+    // pi-acp titles the request with the extension's select title; the adapter keeps it as the approval title.
+    assert.match(approval.title, /bash: rm -rf tmp/);
+    assert.deepEqual(approval.actions.map(action => action.effect), ['allowOnce', 'denyOnce']);
+    value(await session.execute({ type: 'interaction.respond', interactionId: approval.interactionId, response: { type: 'approval', actionId: approval.actions[0].id } }));
+    seen = await until(output, 'turn.completed');
+    const done = seen.filter(entry => entry.kind === 'event' && entry.event.type === 'item.completed').map(entry => entry.event.snapshot.item);
+    assert.deepEqual([done[0].command, done[0].output, done[0].exitCode], ['rm -rf tmp', 'removed', 0]);
+    assert.equal((await f.entries()).filter(entry => entry.answered).at(-1).answered.value, '允许');
+
+    // Denied: the call ends as an error and the model is told so.
+    value(await session.execute({ type: 'turn.start', turnId: 'host-2', input: [{ type: 'text', text: 'confirm' }] }));
+    seen = await untilInteraction(output);
+    const second = seen.at(-1).interaction;
+    value(await session.execute({ type: 'interaction.respond', interactionId: second.interactionId, response: { type: 'approval', actionId: second.actions[1].id } }));
+    seen = await until(output, 'turn.completed');
+    const deniedSnapshot = seen.filter(entry => entry.kind === 'event' && entry.event.type === 'item.completed').map(entry => entry.event.snapshot).find(snapshot => snapshot.item.itemId === 'bash-1');
+    // A refused call ends failed with the gate's reason as its output, so the model and the transcript both see the refusal.
+    assert.deepEqual([deniedSnapshot.item.command, deniedSnapshot.outcome.status, deniedSnapshot.item.output], ['rm -rf tmp', 'failed', 'Blocked by user']);
+    assert.equal((await f.entries()).filter(entry => entry.answered).at(-1).answered.value, '拒绝');
+    await session.close();
+  } finally { await f.adapter.close(); await f.close(); }
+});
+
+test('Pi 只读免问不问只读工具；切换到逐条确认会重启进程并沿用新模式', { timeout: 30000 }, async () => {
+  const f = await fixture();
+  try {
+    const session = value(await f.adapter.open({ kind: 'create', cwd: f.root, permissionModeId: 'auto-read' }));
+    const gate = argv => argv.some((arg, index) => arg === '--extension' && argv[index + 1].endsWith('pi-permission-gate.mjs'));
+    assert.equal(gate((await f.entries()).filter(entry => entry.argv?.includes('--mode')).at(-1).argv), true);
+    assert.equal(session.initialState.effectivePermissionModeId, 'auto-read');
+    const output = session.outputs[Symbol.asyncIterator]();
+    // `run` performs read and bash; the fake has no gate, so the adapter itself must not ask here (the gate is pi-side).
+    value(await session.execute({ type: 'turn.start', turnId: 'host-1', input: [{ type: 'text', text: 'run' }] }));
+    const seen = await until(output, 'turn.completed');
+    assert.equal(seen.some(entry => entry.kind === 'interaction'), false);
+
+    // Switching policy closes the process: the next turn resumes on a new one launched with the ask policy.
+    const before = (await f.entries()).filter(entry => entry.argv?.includes('--mode')).length;
+    assert.equal(value(await session.execute({ type: 'permissionMode.select', permissionModeId: 'ask' })).completed, true);
+    const states = [];
+    let closed = false;
+    for (;;) { const next = await output.next(); if (next.done) { closed = true; break; } if (next.value.kind === 'event' && next.value.event.type === 'session.state.changed') states.push(next.value.event.state.effectivePermissionModeId); }
+    assert.equal(closed, true, 'the live process ends so the next turn relaunches with the new policy');
+    assert.equal(states.at(-1), 'ask');
+    const launches = await f.entries();
+    assert.equal(launches.filter(entry => entry.argv?.includes('--mode')).length, before, 'no relaunch until the next turn');
   } finally { await f.adapter.close(); await f.close(); }
 });

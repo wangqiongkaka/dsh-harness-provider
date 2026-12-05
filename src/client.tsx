@@ -1346,7 +1346,8 @@ export function HarnessPermission({ sessionId, locked, useSessions, read, models
   const current = modes.find(mode => mode.id === state.permission) ?? (state.permission ? { id: state.permission, label: state.permission, dangerous: false }
     : modes.find(mode => mode.id === catalog?.defaultPermissionModeId) ?? modes[0]);
   if (!current) return null;
-  const label = (id: string, fallback: string) => isFullAccessOnly(harnessKind(state.harness)) && id === 'default'
+  // Pi's `default` is its full access (its other modes ask); Antigravity has only that one.
+  const label = (id: string, fallback: string) => (isFullAccessOnly(harnessKind(state.harness)) || harnessKind(state.harness) === 'pi') && id === 'default'
     ? t('mode.agent-full-access') : modeLabel(t, id, fallback);
   const selectable = modes.length > 0;
   const disabled = !selectable || locked || busy || !!summary?.running || state.recoveryRequired;
