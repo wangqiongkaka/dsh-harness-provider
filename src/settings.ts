@@ -41,7 +41,7 @@ export const Config = Schema.object({
   claudeConfigDir: Schema.string().volatile(),
   /** Extra isolated Harnesses backed by `codex` or `claude-code`; YAML-only, never edited from DSH Settings. */
   customHarnesses: Schema.array(customHarnessSchema).default([]),
-  builtinHarnesses: Schema.object({ dsh: builtinHarnessSchema, codex: builtinHarnessSchema, 'claude-code': builtinHarnessSchema, antigravity: builtinHarnessSchema }).default({}).volatile(),
+  builtinHarnesses: Schema.object({ dsh: builtinHarnessSchema, codex: builtinHarnessSchema, 'claude-code': builtinHarnessSchema, antigravity: builtinHarnessSchema, pi: builtinHarnessSchema }).default({}).volatile(),
   customHarnessOverrides: Schema.dict(customHarnessOverrideSchema).default({}).volatile(),
   defaultHarness: Schema.string().pattern(/^(?:last|dsh|(?!harness$)[a-z0-9][a-z0-9_-]{0,63})$/).default('last').volatile(),
   idleCloseSeconds: count(5, 60),

@@ -38,6 +38,28 @@ const quietBypassNotice = {
       return { contents: source.replace(seam, seam.replace('return null;', 'return event.item.delivery === "async" && event.item.text\n          ? createAgentTextMessageChunk(event.item.text, event.item.id, createMessagePhaseMeta(event.item.phase ?? null, this.sessionState.clientCapabilities.airClient)) : null;')), loader: 'js' };
     });
     // Claude replays marker-only /rename as a user turn although the CLI handled it locally.
+    pluginBuild.onLoad({ filter: /pi-acp[\\/]dist[\\/]index\.js$/ }, async ({ path }) => {
+      let source = await readFile(path, 'utf8');
+      // pi-acp starts pi with fixed flags; DSH appends its system prompt and the discussion's read-only tools.
+      const argsSeam = 'const args = ["--mode", "rpc", "--no-themes"];';
+      const envSeam = '      stdio: "pipe",\n      env: process.env\n';
+      if (source.split(argsSeam).length !== 2 || source.split(envSeam).length !== 2) throw new Error('pi-acp spawn seam changed');
+      source = source.replace(argsSeam, argsSeam + '\n    try { const dshArgs = JSON.parse(process.env.DSH_PI_EXTRA_ARGS || "[]"); if (Array.isArray(dshArgs)) args.push(...dshArgs.map(String)); } catch {}\n    const { DSH_PI_EXTRA_ARGS: _dshPiArgs, ...dshPiEnv } = process.env;')
+        .replace(envSeam, '      stdio: "pipe",\n      env: dshPiEnv\n');
+      // The startup banner lands in the conversation outside any turn, and its update check blocks session/new on `npm view`.
+      const startupSeam = '    const quietStartup = getQuietStartup(params.cwd);\n    const updateNotice = buildUpdateNotice();';
+      if (source.split(startupSeam).length !== 2) throw new Error('pi-acp startup info seam changed');
+      source = source.replace(startupSeam, '    const quietStartup = true;\n    const updateNotice = null;');
+      // Replay shows each tool from its result alone; the call's arguments sit on the assistant message before it.
+      const replaySeams = [['    for (const m of messages) {', '    const dshCallArgs = new Map();\n    for (const m of messages) {\n      if (m?.role === "assistant" && Array.isArray(m.content)) for (const part of m.content) if (part?.type === "toolCall" && part.id) dshCallArgs.set(String(part.id), part.arguments);'],
+        ['title: bashCommand(m) ?? toolName,', 'title: bashCommand(m) ?? bashCommand(dshCallArgs.get(toolCallId)) ?? toolName,'],
+        ['rawInput: null,', 'rawInput: dshCallArgs.get(toolCallId) ?? null,']];
+      for (const [seam, patched] of replaySeams) {
+        if (source.split(seam).length !== 2) throw new Error('pi-acp replay seam changed');
+        source = source.replace(seam, patched);
+      }
+      return { contents: source, loader: 'js' };
+    });
     pluginBuild.onLoad({ filter: /claude-agent-acp[\\/]dist[\\/]acp-agent\.js$/ }, async ({ path }) => {
       let source = await readFile(path, 'utf8');
       const modelsSeam = '            const settingsAvailableModels = settingsManager.getSettings().availableModels;';
@@ -106,13 +128,16 @@ await build({
   plugins: [quietBypassNotice],
 });
 
-// The two ACP agent programs ship inside the plugin and run on the user's Codex / Claude Code executables
-// (CODEX_PATH, CLAUDE_CODE_EXECUTABLE); the Codex npm binary package is therefore left out of the bundle.
+// The ACP agent programs ship inside the plugin and run on the user's Codex / Claude Code / Pi executables
+// (CODEX_PATH, CLAUDE_CODE_EXECUTABLE, PI_ACP_PI_COMMAND); the Codex npm binary package is therefore left out of the bundle.
 for (const [entry, outfile, external] of [
   ['node_modules/@agentclientprotocol/codex-acp/dist/index.js', 'dist/codex-acp.mjs', ['@openai/codex']],
   ['node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js', 'dist/claude-agent-acp.mjs', []],
+  ['node_modules/pi-acp/dist/index.js', 'dist/pi-acp.mjs', []],
 ]) {
-  await build({ entryPoints: [entry], outfile, bundle: true, platform: 'node', format: 'esm', target: 'node22', external, logLevel: 'warning', plugins: [quietBypassNotice] });
+  // pi-acp's CommonJS dependency (cross-spawn) needs `require` inside the ESM bundle; the other two bring their own.
+  const banner = entry.includes('pi-acp') ? { js: "import { createRequire as __dshCreateRequire } from 'node:module'; const require = __dshCreateRequire(import.meta.url);" } : undefined;
+  await build({ entryPoints: [entry], outfile, bundle: true, platform: 'node', format: 'esm', target: 'node22', external, logLevel: 'warning', plugins: [quietBypassNotice], ...(banner ? { banner } : {}) });
 }
 
 await build({
@@ -138,5 +163,6 @@ for (const [source, target] of [
   ['node_modules/@anthropic-ai/claude-agent-sdk/README.md', 'claude-agent-sdk-README.md'],
   ['node_modules/@agentclientprotocol/codex-acp/LICENSE', 'codex-acp.txt'],
   ['node_modules/@agentclientprotocol/claude-agent-acp/LICENSE', 'claude-agent-acp.txt'],
+  ['node_modules/pi-acp/LICENSE', 'pi-acp.txt'],
   ['licenses/codexhost.txt', 'codexhost.txt'],
 ]) await copyFile(source, resolve('dist/licenses', target));

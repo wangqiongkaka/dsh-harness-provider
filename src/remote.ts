@@ -9,7 +9,7 @@ export const selection = z.string().regex(HARNESS_SELECTION_PATTERN, '无效的 
 export const harnessMetaSchema = z.object({
   id: selection,
   label: z.string().min(1),
-  kind: z.enum(['dsh', 'codex', 'claude-code', 'antigravity']),
+  kind: z.enum(['dsh', 'codex', 'claude-code', 'antigravity', 'pi']),
   custom: z.object({ label: z.string().min(1) }).strict().optional(),
 }).strict();
 export const quotaRequest = z.object({ sessionId: z.string().min(1), provider: z.string().min(1).optional() }).strict();
@@ -95,7 +95,7 @@ export const delegateFromUserRequest = address.extend({
   .refine(request => !request.harnesses || !request.harness, { message: '不能同时指定 harness 和 harnesses' })
   .transform(({ harness, harnesses, ...request }) => ({ ...request, harnesses: harnesses ?? [harness!] }))
   .refine(request => request.prompt.trim() || request.attachments.length, { message: '请输入任务或上传附件' })
-  .refine(request => !request.worktree || !request.harnesses.includes('dsh'), { message: '独立 worktree 仅支持 Codex / Claude Code / Antigravity 及自定义外部 Harness' });
+  .refine(request => !request.worktree || !request.harnesses.includes('dsh'), { message: '独立 worktree 仅支持 Codex / Claude Code / Antigravity / Pi 及自定义外部 Harness' });
 export const startDiscussionFromUserRequest = address.extend({
   requestId: z.string().min(1).max(128), prompt: z.string().max(64_000), attachments: z.array(delegationAttachmentSchema).max(20).default([]),
   harnesses: z.array(externalHarness).min(1, '至少选择一个 Harness').max(4)

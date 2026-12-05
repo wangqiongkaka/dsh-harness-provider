@@ -97,7 +97,7 @@ export function delegationInstructions(harnesses?: ReadonlyArray<{ id: string; l
   const command = `${quote(process.execPath)} ${quote(fileURLToPath(new URL('./delegate-cli.mjs', import.meta.url)))}`;
   const participants = harnesses?.length
     ? harnesses.map(item => `${item.label}（${item.id}）`).join('、')
-    : 'Codex（codex）、Claude Code（claude-code）、Antigravity（antigravity）';
+    : 'Codex（codex）、Claude Code（claude-code）、Antigravity（antigravity）、Pi（pi）';
   const exampleHarness = harnesses?.[0]?.id ?? 'codex';
   // Leading blank line: the agent joins prompt blocks verbatim, so this stays apart from the user's last line.
   return `\n\n[DSH 会话能力，由宿主提供]

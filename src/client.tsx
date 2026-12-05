@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type ComponentType, type ReactNode } from 'react';
-import { BUILTIN_EXTERNAL_HARNESSES, HARNESS_SELECTION_PATTERN, supportsModelConfig, type HarnessMeta } from './contracts.js';
+import { BUILTIN_EXTERNAL_HARNESSES, HARNESS_SELECTION_PATTERN, isFullAccessOnly, supportsModelConfig, type HarnessMeta } from './contracts.js';
 import { createPortal } from 'react-dom';
 import { Tag } from '@deepseek-ai/dsh-client-ui-primitives';
 import type { Context } from '@deepseek-ai/cordis';
@@ -111,9 +111,9 @@ const zh = {
   project: '项目', projectCurrent: '当前项目', pickProject: '选择委派的目标项目',
   linkBrowse: '选择其他目录…', linkHere: '关联此目录', linkUp: '上一级', linkNoFolders: '没有子文件夹', linkTruncated: '文件夹过多，仅显示前 500 个',
   linked: '关联项目', pickLinked: '选择本会话关联的项目', linkedNone: '没有其他已添加的项目', linkedHint: 'Harness 可按当前权限直接读写关联项目的目录，下一轮生效',
-  worktree: '独立 worktree', worktreeHint: '在当前改动的快照上隔离开发，每轮结束后询问是否合并', worktreeNative: '独立 worktree 仅支持 Codex / Claude Code / Antigravity',
+  worktree: '独立 worktree', worktreeHint: '在当前改动的快照上隔离开发，每轮结束后询问是否合并', worktreeNative: '独立 worktree 仅支持 Codex / Claude Code / Antigravity / Pi',
   pickModel: '{harness} 的模型与推理强度', pickDefault: '默认',
-  settingsNav: 'Harness', settingsIntro: '接入 Codex / Claude Code / Antigravity 的默认行为。修改立即保存到当前 Profile 的配置文件；进展反馈说明、讨论等待上限和调试输出在原生进程下次启动时生效。',
+  settingsNav: 'Harness', settingsIntro: '接入 Codex / Claude Code / Antigravity / Pi 的默认行为。修改立即保存到当前 Profile 的配置文件；进展反馈说明、讨论等待上限和调试输出在原生进程下次启动时生效。',
   settingsReadOnly: '当前连接不能修改配置，以下内容只读。', settingsUnavailable: '当前 Profile 没有提供本插件的配置。', settingsReset: '恢复默认', settingsHelp: '{name} 说明',
   settingsRejected: '未保存：取值无效或超出范围。',
   'settingsGroup.sessions': '会话', 'settingsGroup.delegation': '委派与讨论', 'settingsGroup.feedback': '进展反馈', 'settingsGroup.advanced': '高级',
@@ -125,7 +125,7 @@ const zh = {
   'setting.idleCloseSeconds': '空闲回收（秒）', 'setting.idleCloseSeconds.hint': '会话不在屏幕上且空闲超过该时长后关闭原生进程，下一轮按原生会话恢复；仍有后台任务时保留。',
   'setting.delegateHarnesses': '委派默认目标', 'setting.delegateHarnesses.hint': '进入委派模式时预选的 Harness。',
   'setting.delegateReportBack': '委派默认回传', 'setting.delegateReportBack.hint': '进入委派模式时预选“完成后回传到当前会话”。',
-  'setting.delegateWorktree': '委派默认使用独立 worktree', 'setting.delegateWorktree.hint': '仅对 Codex / Claude Code / Antigravity 生效；默认目标包含 DSH 原生时不预选。',
+  'setting.delegateWorktree': '委派默认使用独立 worktree', 'setting.delegateWorktree.hint': '仅对 Codex / Claude Code / Antigravity / Pi 生效；默认目标包含 DSH 原生时不预选。',
   'setting.discussHarnesses': '讨论默认参与者', 'setting.discussHarnesses.hint': '进入讨论模式时预选的 Harness。',
   'setting.progressFeedback': '注入进展反馈说明', 'setting.progressFeedback.hint': '要求 Codex / Claude Code 在执行过程中用中文汇报进展。',
   'setting.progressFeedbackText': '进展反馈说明', 'setting.progressFeedbackText.hint': '作为系统说明交给新启动的原生会话，不进入用户消息。',
@@ -183,9 +183,9 @@ const en: Record<keyof typeof zh,string> = {
   project:'Project', projectCurrent:'Current project', pickProject:'Choose the project to delegate to',
   linkBrowse:'Choose another folder…', linkHere:'Link this folder', linkUp:'Parent folder', linkNoFolders:'No subfolders', linkTruncated:'Too many folders; showing the first 500',
   linked:'Linked projects', pickLinked:'Choose the projects linked to this session', linkedNone:'No other projects added', linkedHint:'The Harness can read and write linked project directories under the current permission mode, from the next turn',
-  worktree:'Isolated worktree', worktreeHint:'Work on a snapshot of the current changes; asks to merge after each turn', worktreeNative:'Isolated worktrees are available for Codex, Claude Code, and Antigravity only',
+  worktree:'Isolated worktree', worktreeHint:'Work on a snapshot of the current changes; asks to merge after each turn', worktreeNative:'Isolated worktrees are available for Codex, Claude Code, Antigravity, and Pi only',
   pickModel:'{harness} model and effort', pickDefault:'Default',
-  settingsNav:'Harness', settingsIntro:'Defaults for Codex, Claude Code, and Antigravity. Changes save to this profile\'s configuration at once; the progress feedback contract, the discussion wait and debug output apply when a native process next starts.',
+  settingsNav:'Harness', settingsIntro:'Defaults for Codex, Claude Code, Antigravity, and Pi. Changes save to this profile\'s configuration at once; the progress feedback contract, the discussion wait and debug output apply when a native process next starts.',
   settingsReadOnly:'This connection cannot change configuration; the values below are read-only.', settingsUnavailable:'This profile does not serve the plugin\'s configuration.', settingsReset:'Reset', settingsHelp:'About {name}',
   settingsRejected:'Not saved: the value is invalid or out of range.',
   'settingsGroup.sessions':'Sessions', 'settingsGroup.delegation':'Delegation and discussion', 'settingsGroup.feedback':'Progress feedback', 'settingsGroup.advanced':'Advanced',
@@ -197,7 +197,7 @@ const en: Record<keyof typeof zh,string> = {
   'setting.idleCloseSeconds':'Idle close (seconds)', 'setting.idleCloseSeconds.hint':'An off-screen session idle this long closes its native process and resumes on the next turn; background tasks keep it open.',
   'setting.delegateHarnesses':'Default delegation targets', 'setting.delegateHarnesses.hint':'Harnesses preselected when delegation mode opens.',
   'setting.delegateReportBack':'Report back by default', 'setting.delegateReportBack.hint':'Preselects "Report back to this session when complete".',
-  'setting.delegateWorktree':'Isolated worktree by default', 'setting.delegateWorktree.hint':'Codex, Claude Code, and Antigravity only; not preselected while the targets include native DSH.',
+  'setting.delegateWorktree':'Isolated worktree by default', 'setting.delegateWorktree.hint':'Codex, Claude Code, Antigravity, and Pi only; not preselected while the targets include native DSH.',
   'setting.discussHarnesses':'Default discussion participants', 'setting.discussHarnesses.hint':'Harnesses preselected when discussion mode opens.',
   'setting.progressFeedback':'Progress feedback contract', 'setting.progressFeedback.hint':'Asks Codex and Claude Code to report progress in Chinese while they work.',
   'setting.progressFeedbackText':'Contract text', 'setting.progressFeedbackText.hint':'Given to newly started native sessions as system instructions, never as a user message.',
@@ -572,12 +572,13 @@ function remoteSettingsForm(api: Pick<Api, 'readSettings' | 'updateSettings'>): 
     unset: field => mutate([{ op: 'unset', path: [field] }]),
   };
 }
-const ALL_HARNESSES: readonly State['harness'][] = ['dsh', 'codex', 'claude-code', 'antigravity'];
+const ALL_HARNESSES: readonly State['harness'][] = ['dsh', 'codex', 'claude-code', 'antigravity', 'pi'];
 const BUILTIN_HARNESS_META: readonly HarnessMeta[] = [
   { id: 'dsh', label: 'DSH 原生', kind: 'dsh' },
   { id: 'codex', label: 'Codex', kind: 'codex' },
   { id: 'claude-code', label: 'Claude Code', kind: 'claude-code' },
   { id: 'antigravity', label: 'Antigravity', kind: 'antigravity' },
+  { id: 'pi', label: 'Pi', kind: 'pi' },
 ];
 let knownHarnessCatalog: readonly HarnessMeta[] = BUILTIN_HARNESS_META;
 let knownHarnessMeta = new Map<string, HarnessMeta>(BUILTIN_HARNESS_META.map(item => [item.id, item]));
@@ -1323,7 +1324,7 @@ export function HarnessPermission({ sessionId, locked, useSessions, read, models
   const current = modes.find(mode => mode.id === state.permission) ?? (state.permission ? { id: state.permission, label: state.permission, dangerous: false }
     : modes.find(mode => mode.id === catalog?.defaultPermissionModeId) ?? modes[0]);
   if (!current) return null;
-  const label = (id: string, fallback: string) => harnessKind(state.harness) === 'antigravity' && id === 'default'
+  const label = (id: string, fallback: string) => isFullAccessOnly(harnessKind(state.harness)) && id === 'default'
     ? t('mode.agent-full-access') : modeLabel(t, id, fallback);
   const selectable = modes.length > 0;
   const disabled = !selectable || locked || busy || !!summary?.running || state.recoveryRequired;
@@ -2088,6 +2089,8 @@ const logos: Record<HarnessMeta['kind'], { mask: string; color: string }> = {
   dsh: { color: '#4D6BFE', mask: svg('0 0 23.16 17.04', FISH_LOGO_PATH) },
   codex: { color: '#10A37F', mask: svg('0 0 24 24', OPENAI_PATH) },
   antigravity: { color: '#4285F4', mask: svg('0 0 24 24', 'M2 20 10 4h4l8 16h-5l-5-11-5 11z') },
+  // A plain π: crossbar with two legs.
+  pi: { color: '#8B5CF6', mask: svg('0 0 24 24', 'M3 4h18v3.2h-3.6V20h-3.4V7.2h-4V20H6.6V7.2H3z') },
   'claude-code': { color: '#D97757', mask: svg('0 0 24 24', CLAUDE_PATH) },
 };
 const delegatedMask = `url("data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><mask id="m"><circle cx="5" cy="5" r="5" fill="#fff"/><path d="M3 3l4 4M7 4v3H4" stroke="#000" stroke-width="1.5" fill="none" stroke-linecap="round" stroke-linejoin="round"/></mask><circle cx="5" cy="5" r="5" mask="url(#m)"/></svg>')}")`;

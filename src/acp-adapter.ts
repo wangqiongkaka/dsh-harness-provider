@@ -22,7 +22,7 @@ import {
   type HostItemOutcome, type HostItemSnapshot, type HostQuestion, type HostQuestionInteraction, type HostTurnId, type HostTurnSnapshot,
   type HostUsage, type HarnessSubagent, type HarnessSubagentEntry, type HarnessBackgroundTask, type InteractionRespondCommand, type JsonValue, type ModelSelectCommand, type NativeSessionRef, type OpenSessionInput,
   type PermissionModeSelectCommand, type ThinkingSelectCommand, type TurnCancelCommand, type TurnOutcome, type TurnStartCommand,
-  type BuiltinExternalHarness,
+  type BuiltinExternalHarness, isFullAccessOnly,
 } from './contracts.js';
 import type { Quota } from './native-quota.js';
 
@@ -78,11 +78,18 @@ export interface AcpProfile {
   listPlugins?(cwd: string): Promise<HarnessPlugin[]>;
   /** Live timeouts, output limit and stderr debugging; read on every use. Missing fields keep {@link DEFAULT_LIMITS}. */
   limits?(): Partial<AcpLimits>;
+  /** Probe sessions are deleted rather than closed; pi-acp otherwise keeps every probe in its session map. */
+  deletesProbes?: true;
   /**
    * Whether this `usage_update` closes a cycle the agent ran on its own (Claude Code answering a finished background
    * task). A profile that defines it gets such a cycle's output shown in a turn of its own instead of dropped.
    */
   continuationEnd?(update: acp.SessionUpdate): boolean;
+  /**
+   * Fixed permission modes of an agent without approvals whose ACP `modes` mean something else (pi-acp: thinking levels).
+   * They replace the session's modes and switch locally; the agent's own mode updates are ignored.
+   */
+  permissionModes?(discussion?: true): acp.SessionModeState;
 }
 export interface AcpLimits { requestTimeoutMs: number; loadTimeoutMs: number; toolOutputChars: number; stderr: boolean; cancelTimeoutMs: number }
 
@@ -498,6 +505,9 @@ async function waitFor<T>(work: () => T | undefined, timeoutMs: number): Promise
   return work();
 }
 
+const withPermissionModes = <T extends Opened>(profile: AcpProfile, opened: T, discussion?: true): T =>
+  profile.permissionModes ? { ...opened, modes: profile.permissionModes(discussion) } : opened;
+
 /** agy-acp discovers models after startup and publishes the catalog to its active session. */
 function pendingModels(profile: AcpProfile) {
   let pushed: acp.SessionNotification | undefined;
@@ -665,9 +675,9 @@ function toolImages(call: acp.ToolCallUpdate): NonNullable<HostItemOf<'toolExecu
     } catch { return []; }
   });
 }
-/** Codex 2 AIR terminal chunks append; its final event carries the exit code instead of rawOutput. */
+/** Codex 2 AIR and pi-acp (Zed's `terminal_output`) terminal chunks append; the final event carries the exit code instead of rawOutput. */
 function terminalUpdate<T extends acp.ToolCallUpdate>(call: T, previousOutput: string, limit: number): T {
-  const meta = record(call._meta), delta = record(meta.terminal_output_delta).data;
+  const meta = record(call._meta), delta = record(meta.terminal_output_delta).data ?? record(meta.terminal_output).data;
   const exitCode = record(meta.terminal_exit).exit_code;
   if (typeof delta !== 'string' && typeof exitCode !== 'number') return call;
   return { ...call, rawOutput: { ...record(call.rawOutput), output: (previousOutput + (typeof delta === 'string' ? delta : '')).slice(0, limit + 1),
@@ -683,6 +693,8 @@ const exitCodeOf = (raw: unknown): number | undefined => {
   return typeof fields.exitCode === 'number' ? fields.exitCode : typeof fields.exit_code === 'number' ? fields.exit_code : undefined;
 };
 const hasInput = (value: unknown) => value !== undefined && value !== null && (typeof value !== 'object' || Object.keys(record(value)).length > 0);
+/** A command announced only by a terminal part and its title (pi-acp's bash); its input never arrives. */
+const terminalCall = (call: acp.ToolCall | acp.ToolCallUpdate): boolean => !hasInput(call.rawInput) && !!call.title && !!call.content?.some(part => part.type === 'terminal');
 const jsonOf = (value: unknown): JsonValue => JSON.parse(JSON.stringify(value ?? null)) as JsonValue;
 /**
  * A row already shown as DSH's `edit` / `write` holds the tool's input. Claude Code's PostToolUse hook later replaces the
@@ -690,10 +702,12 @@ const jsonOf = (value: unknown): JsonValue => JSON.parse(JSON.stringify(value ??
  */
 const fileRow = (item: HostItem): boolean => item.type === 'toolExecution' && (item.toolName === 'edit' || item.toolName === 'write');
 function toolItem(call: acp.ToolCall | acp.ToolCallUpdate): HostItemOf<'commandExecution'> | HostItemOf<'toolExecution'> {
-  const command = call.kind === 'execute' ? commandOf(call.rawInput) : undefined;
+  // pi-acp's bash call carries its command only as the title, beside a terminal part and without input.
+  const titled = call.kind === 'execute' && terminalCall(call) ? text(call.title, 4000) : undefined;
+  const command = call.kind === 'execute' ? commandOf(call.rawInput) ?? titled : undefined;
   const title = text(call.title, 200);
   // Claude Code's Bash (`description`) and Antigravity's `run_command` (`toolSummary`) carry the user-facing purpose ahead of the command.
-  const description = text(record(call.rawInput).description, 200) ?? text(record(call.rawInput).toolSummary, 200) ?? (title && title !== command ? title : undefined);
+  const description = text(record(call.rawInput).description, 200) ?? text(record(call.rawInput).toolSummary, 200) ?? (title && !titled && title !== command ? title : undefined);
   const exitCode = exitCodeOf(call.rawOutput);
   if (command) return { type: 'commandExecution', itemId: hostItemIdSchema.parse(call.toolCallId), command,
     ...(exitCode !== undefined ? { exitCode } : {}),
@@ -739,6 +753,18 @@ function dshTool(call: acp.ToolCall | acp.ToolCallUpdate): { toolName: string; a
     }
     case 'WebFetch': return text(input.url) ? row('web_fetch', { url: input.url }) : undefined;
     case 'WebSearch': case 'search_web': return text(input.query) ? row('web_search', { queries: [input.query] }) : undefined;
+  }
+  // pi-acp names a call only by its title, the pi tool name, with pi's own inputs.
+  if (!call.name) switch (call.title) {
+    case 'read': return text(input.path) ? row('read', { file_path: input.path, offset: input.offset, limit: input.limit }) : undefined;
+    case 'edit': {
+      const edits = Array.isArray(input.edits) ? input.edits.map(record).filter(edit => typeof edit.oldText === 'string' && typeof edit.newText === 'string') : [];
+      return text(input.path) && edits.length ? row('edit', { file_path: input.path, old_string: edits.map(edit => edit.oldText).join('\n'), new_string: edits.map(edit => edit.newText).join('\n') })
+        : diff?.type === 'diff' ? row('edit', { file_path: diff.path, old_string: diff.oldText ?? '', new_string: diff.newText }) : undefined;
+    }
+    case 'write': return text(input.path) && typeof input.content === 'string' ? row('write', { file_path: input.path, content: input.content }) : undefined;
+    case 'grep': return typeof input.pattern === 'string' ? row('grep', { pattern: input.pattern, path: input.path, include: input.glob }) : undefined;
+    case 'find': return typeof input.pattern === 'string' ? row('glob', { pattern: input.pattern, path: input.path }) : undefined;
   }
   if (input.type === 'webSearch' || (call.kind === 'search' && ['search', 'openPage', 'findInPage'].includes(String(record(input.action).type)))) {
     const action = record(input.action);
@@ -961,11 +987,12 @@ class AcpSession implements HarnessSession {
   static async open(options: SessionOptions): Promise<AcpSession> {
     const { profile, input } = options;
     const kind = profile.kind ?? profile.harnessId;
-    if (kind === 'antigravity') {
+    if (isFullAccessOnly(kind)) {
+      const name = kind === 'pi' ? 'Pi' : 'Antigravity';
       if (input.discussion) {
-        if (input.permissionModeId !== 'plan') throw new Error('Antigravity 讨论会话需要计划模式');
+        if (input.permissionModeId !== 'plan') throw new Error(`${name} 讨论会话需要计划模式`);
       } else if (input.permissionModeId !== 'default') {
-        throw new Error('Antigravity 自动批准工具调用，请先选择完全访问');
+        throw new Error(`${name} 自动批准工具调用，请先选择完全访问`);
       }
     }
     const modelEnvironment = await profile.modelEnvironment?.(input.model, input.thinkingOptionId, input.cwd);
@@ -1003,6 +1030,7 @@ class AcpSession implements HarnessSession {
         opened = await request<acp.LoadSessionResponse>(process_, process_.protocolVersion === 2 ? 'session/resume' : 'session/load', { sessionId, cwd: input.cwd, mcpServers: input.mcpServers ?? [], ...roots,
           ...(process_.protocolVersion === 2 ? { replayFrom: { type: 'start' } } : {}), ...(meta ? { _meta: meta } : {}) }, limitsOf(profile).loadTimeoutMs);
       }
+      opened = withPermissionModes(profile, opened, input.discussion);
       await models.apply(opened, sessionId);
       const catalogs = catalogsOf(opened, options.additionalCatalog, input.thinkingOptionId, kind === 'antigravity');
       const responseCommands = record(opened).availableCommands;
@@ -1194,6 +1222,11 @@ class AcpSession implements HarnessSession {
     this.#configChanged(response.configOptions);
   }
   async #setMode(modeId: string): Promise<void> {
+    if (this.#profile.permissionModes) {
+      if (modeId !== 'default') throw new Error('Pi 仅支持完全访问');
+      this.#modeChanged(modeId);
+      return;
+    }
     if ((this.#profile.kind ?? this.#profile.harnessId) === 'antigravity') {
       if (modeId !== 'default') throw new Error('Antigravity 仅支持完全访问');
       await this.#setConfig('mode', modeId);
@@ -1561,7 +1594,7 @@ class AcpSession implements HarnessSession {
   #update(update: acp.SessionUpdate): void {
     if (update.sessionUpdate === 'available_commands_update') { this.#rawCommands = update.availableCommands; this.#commands = skillsOf(this.#profile, update.availableCommands); return; }
     if (update.sessionUpdate === 'config_option_update') { this.#configChanged(update.configOptions); return; }
-    if (update.sessionUpdate === 'current_mode_update') { this.#modeChanged(update.currentModeId); return; }
+    if (update.sessionUpdate === 'current_mode_update') { if (!this.#profile.permissionModes) this.#modeChanged(update.currentModeId); return; }
     if (update.sessionUpdate === 'usage_update') {
       if (update.size > 0) this.#publishUsage({ contextUsedTokens: update.used, contextWindowTokens: update.size }, this.#active?.hostId);
       const account = this.#profile.accountUpdate?.(record(update._meta));
@@ -1647,7 +1680,9 @@ class AcpSession implements HarnessSession {
         this.#completeMessage(active, { status: 'succeeded' });
         this.#completeThought(active, { status: 'succeeded' });
         let item = active.tools.get(update.toolCallId);
-        update = terminalUpdate(update, item?.type === 'commandExecution' ? item.output ?? '' : item?.output?.content.flatMap(part => part.type === 'text' ? [part.text] : []).join('') ?? '', limitsOf(this.#profile).toolOutputChars);
+        // Output can stream before the row exists (pi-acp's bash has no input to show early); it then sits on the announced call.
+        update = terminalUpdate(update, item?.type === 'commandExecution' ? item.output ?? '' : item ? item.output?.content.flatMap(part => part.type === 'text' ? [part.text] : []).join('') ?? ''
+          : String(record(active.announced.get(update.toolCallId)?.rawOutput).output ?? ''), limitsOf(this.#profile).toolOutputChars);
         const merged = { ...active.announced.get(update.toolCallId), ...Object.fromEntries(Object.entries(update).filter(([, value]) => value !== undefined && value !== null)) } as acp.ToolCallUpdate;
         active.announced.set(update.toolCallId, merged);
         if (!item) {
@@ -1666,7 +1701,8 @@ class AcpSession implements HarnessSession {
           // Claude streams Bash input one field at a time; wait for its required description before creating the DSH row.
           if (merged.name === 'Bash' && commandOf(merged.rawInput)
             && !text(record(merged.rawInput).description, 200) && !ended) return;
-          if (!hasInput(merged.rawInput) && !ended) return;
+          // A terminal call's title becomes its command only once it runs (pi-acp titles it "bash" while its input streams).
+          if (!hasInput(merged.rawInput) && !ended && !(merged.kind === 'execute' && merged.status === 'in_progress' && terminalCall(merged))) return;
           if (!merged.title && !merged.name) return;
           item = toolItem({ ...merged, title: merged.title ?? merged.name ?? 'tool' });
           active.tools.set(update.toolCallId, item);
@@ -1984,10 +2020,10 @@ export class AcpAdapter implements HarnessAdapter {
       update: notification => { models.observe(notification); if (notification.update.sessionUpdate === 'available_commands_update') commands.value = notification.update.availableCommands; } });
     try {
       const meta = this.#options.profile.sessionMeta?.('create', undefined, undefined, modelEnvironment);
-      const opened = await request<acp.NewSessionResponse>(process_, 'session/new', { cwd, mcpServers: [], ...(meta ? { _meta: meta } : {}) });
+      const opened = withPermissionModes(this.#options.profile, await request<acp.NewSessionResponse>(process_, 'session/new', { cwd, mcpServers: [], ...(meta ? { _meta: meta } : {}) }));
       if (commands.value === undefined && Array.isArray(record(opened).availableCommands)) commands.value = record(opened).availableCommands as acp.AvailableCommand[];
       try { await models.apply(opened, opened.sessionId); return await work(process_, opened, commands); }
-      finally { await request(process_, 'session/close', { sessionId: opened.sessionId }, 2_000).catch(() => {}); }
+      finally { await request(process_, this.#options.profile.deletesProbes ? 'session/delete' : 'session/close', { sessionId: opened.sessionId }, 2_000).catch(() => {}); }
     } finally { await process_.close(); }
   }
   async #track<T>(work: () => Promise<T>): Promise<T> {

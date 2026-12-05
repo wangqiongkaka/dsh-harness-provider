@@ -287,6 +287,40 @@ export function antigravityProfile(settings: SettingsSource = defaultSettings, e
   };
 }
 
+// ── Pi ──────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+/** Pi's read-only built-ins; `--tools` is an allowlist over every tool, extension tools included. */
+const PI_READ_ONLY_TOOLS = 'read,grep,find,ls';
+/**
+ * Pi has no ACP of its own: the bundled pi-acp runs `pi --mode rpc`, patched at build time to append DSH_PI_EXTRA_ARGS.
+ * Pi asks before nothing, so a session runs only with full access and a discussion gets read-only tools.
+ */
+export function piProfile(settings: SettingsSource = defaultSettings, environment = process.env): AcpProfile {
+  const command = (env: NodeJS.ProcessEnv) => env.PI_ACP_PI_COMMAND?.trim() || 'pi';
+  return {
+    harnessId: 'pi',
+    kind: 'pi',
+    isInstalled: () => {
+      const env = withUserShellEnvironment({ ...environment });
+      return isCommandInstalled(command(env), env);
+    },
+    spawn: (raw, instructions) => {
+      const { DSH_PI_EXTRA_ARGS: _inherited, ...env } = withNodeOnPath(withUserShellEnvironment({ ...raw }));
+      // The system prompt keeps progress feedback and Host instructions out of user turns, so replayed turn ids match.
+      const args = ['--append-system-prompt', interactionInstructions + '\n\n' + feedbackOf(settings()) + (instructions ?? ''),
+        ...(env.DSH_DISCUSSION_READ_ONLY === '1' ? ['--tools', PI_READ_ONLY_TOOLS] : [])];
+      return { command: process.execPath, args: [bundled('pi-acp.mjs')], env: { ...env, PI_ACP_PI_COMMAND: command(env), DSH_PI_EXTRA_ARGS: JSON.stringify(args) } };
+    },
+    // pi-acp's ACP modes are thinking levels (also offered as `thought_level`); Pi's only permission is full access.
+    permissionModes: discussion => ({
+      currentModeId: discussion ? 'plan' : 'default',
+      availableModes: [{ id: 'default', name: '完全访问', _meta: { kind: 'full_access' } }, { id: 'plan', name: '只读讨论' }],
+    }),
+    limits: limitsOf(settings),
+    deletesProbes: true,
+  };
+}
+
 // ── Claude Code ─────────────────────────────────────────────────────────────────────────────────────────────────────
 
 /** Native plan limits only; session cost is not account quota. */

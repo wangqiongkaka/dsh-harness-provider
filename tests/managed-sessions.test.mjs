@@ -27,9 +27,11 @@ test('工单绑定不修改个人默认值，主会话固定原生，停止接�
   try {
     await ctx.plugin(Typert); await ctx.plugin(Commands);
     for (const [name, value] of Object.entries({ agents: { get: agent }, sessions: {}, userQuestions: {}, attachments: {}, fileUploads: {} })) ctx.provide(name, value);
-    await ctx.plugin({ inject, apply(scope) { new HarnessService(scope, root, { codex: adapter, 'claude-code': adapter, antigravity: adapter }); } });
+    await ctx.plugin({ inject, apply(scope) { new HarnessService(scope, root, { codex: adapter, 'claude-code': adapter, antigravity: adapter, pi: adapter }); } });
     const h = ctx.harness;
+    // Pi cannot take the owner's MCP tools, so it is neither offered nor accepted.
     assert.deepEqual((await h.managedHarnesses({})).map(item => item.id), ['dsh', 'codex', 'claude-code', 'antigravity']);
+    await assert.rejects(h.manageSession('pi-worker', { owner: 'superagent', harness: 'pi', context: async () => ({ instructions: '', mcpServers: [] }) }), /Pi 无法接收受控会话的 MCP 工具/);
     await h.bindings.writeDefaults({ harness: 'claude-code' });
     assert.equal((await h.state({ sessionId: 'main' })).harness, 'claude-code');
     await h.manageSession('main', { owner: 'superagent', harness: 'dsh' });

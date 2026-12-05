@@ -1,0 +1,173 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { AcpAdapter } from '../dist/acp-adapter.js';
+import { piProfile } from '../dist/acp-profiles.js';
+import { BUILTIN_EXTERNAL_HARNESSES, CUSTOM_HARNESS_ID_PATTERN } from '../dist/contracts.js';
+import { defaultSettings } from '../dist/settings.js';
+
+// A stand-in for `pi --mode rpc`: JSON lines in, responses and agent events out; each launch's argv and prompt land in PI_FAKE_LOG.
+const fakePi = `
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { join } from 'node:path';
+import { createInterface } from 'node:readline';
+const log = entry => appendFileSync(process.env.PI_FAKE_LOG, JSON.stringify(entry) + '\\n');
+const argv = process.argv.slice(2);
+log({ argv });
+const at = argv.indexOf('--session');
+const sessionFile = at >= 0 ? argv[at + 1] : join(process.env.PI_FAKE_DIR, randomUUID() + '.jsonl');
+const messages = existsSync(sessionFile) ? readFileSync(sessionFile, 'utf8').split('\\n').filter(Boolean).map(line => JSON.parse(line)) : [];
+const state = { model: { provider: 'fake', id: 'm1' }, thinkingLevel: 'low' };
+const save = () => writeFileSync(sessionFile, messages.map(message => JSON.stringify(message)).join('\\n') + '\\n');
+const send = value => process.stdout.write(JSON.stringify(value) + '\\n');
+const ok = (command, id, data = {}) => send({ type: 'response', id, command: command.type, success: true, data });
+createInterface({ input: process.stdin }).on('line', line => {
+  const command = JSON.parse(line);
+  switch (command.type) {
+    case 'get_state': save(); return ok(command, command.id, { ...state, sessionFile });
+    case 'get_available_models': return ok(command, command.id, { models: [{ provider: 'fake', id: 'm1', name: 'M1' }, { provider: 'fake', id: 'm2', name: 'M2' }] });
+    case 'get_available_thinking_levels': return ok(command, command.id, { levels: ['off', 'low', 'high'] });
+    case 'set_thinking_level': state.thinkingLevel = command.level; return ok(command, command.id);
+    case 'set_model': state.model = { provider: command.provider, id: command.modelId }; return ok(command, command.id, state.model);
+    case 'get_commands': return ok(command, command.id, { commands: [] });
+    case 'get_messages': return ok(command, command.id, { messages });
+    case 'prompt': {
+      log({ prompt: command.message });
+      ok(command, command.id);
+      messages.push({ role: 'user', content: [{ type: 'text', text: command.message }] });
+      // pi keeps a call's arguments on the assistant message and its result in a toolResult message.
+      if (command.message === 'run') messages.push({ role: 'assistant', content: [{ type: 'toolCall', id: 'bash-1', name: 'bash', arguments: { command: 'echo hi' } }, { type: 'toolCall', id: 'read-1', name: 'read', arguments: { path: 'a.txt', offset: 2 } }] },
+        { role: 'toolResult', toolCallId: 'bash-1', toolName: 'bash', content: [{ type: 'text', text: 'hi\\n' }], details: { exitCode: 0 }, isError: false },
+        { role: 'toolResult', toolCallId: 'read-1', toolName: 'read', content: [{ type: 'text', text: 'A' }], isError: false });
+      const text = 'reply:' + command.message;
+      messages.push({ role: 'assistant', content: [{ type: 'text', text }] });
+      save();
+      send({ type: 'agent_start' });
+      if (command.message === 'run') {
+        // Like pi, the call is announced while its arguments still stream, before the command is known.
+        send({ type: 'message_update', assistantMessageEvent: { type: 'toolcall_start', toolCall: { id: 'bash-1', name: 'bash', partialArgs: '{"comm' } } });
+        send({ type: 'tool_execution_start', toolCallId: 'bash-1', toolName: 'bash', args: { command: 'echo hi' } });
+        // Like pi, output streams as partial results and the end repeats it, so the end's delta is empty.
+        send({ type: 'tool_execution_update', toolCallId: 'bash-1', toolName: 'bash', partialResult: { content: [{ type: 'text', text: 'hi\\n' }] } });
+        send({ type: 'tool_execution_end', toolCallId: 'bash-1', toolName: 'bash', result: { content: [{ type: 'text', text: 'hi\\n' }], details: { exitCode: 0 } }, isError: false });
+        send({ type: 'tool_execution_start', toolCallId: 'read-1', toolName: 'read', args: { path: 'a.txt', offset: 2 } });
+        send({ type: 'tool_execution_end', toolCallId: 'read-1', toolName: 'read', result: { content: [{ type: 'text', text: 'A' }] }, isError: false });
+      }
+      send({ type: 'message_update', assistantMessageEvent: { type: 'thinking_delta', delta: 'think:' + command.message } });
+      send({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: text } });
+      send({ type: 'agent_end' });
+      send({ type: 'agent_settled' });
+      return;
+    }
+    default: return ok(command, command.id);
+  }
+});
+`;
+
+async function fixture() {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-pi-'));
+  const pi = join(root, 'pi');
+  await writeFile(pi, `#!${process.execPath}\n${fakePi}`);
+  await chmod(pi, 0o755);
+  const log = join(root, 'log.jsonl');
+  // HOME isolates pi-acp's session map; PI_CODING_AGENT_DIR keeps the user's pi settings out.
+  // The fake also stands as `pi` on PATH, where pi-acp's startup banner and update check would look for it.
+  const environment = { PATH: root + ':' + process.env.PATH, HOME: root, PI_CODING_AGENT_DIR: join(root, 'agent'), PI_ACP_PI_COMMAND: pi, PI_FAKE_LOG: log, PI_FAKE_DIR: root };
+  const entries = async () => (await readFile(log, 'utf8').catch(() => '')).trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
+  const settings = () => ({ ...defaultSettings(), progressFeedbackText: 'FEEDBACK-MARK' });
+  return { root, adapter: new AcpAdapter({ profile: piProfile(settings, environment), environment }), entries, close: () => rm(root, { recursive: true, force: true }) };
+}
+const value = result => { assert.equal(result.ok, true, JSON.stringify(result)); return result.value; };
+async function until(iterator, type) {
+  const seen = [];
+  while (true) { const next = await iterator.next(); assert.equal(next.done, false); seen.push(next.value); if (next.value.kind === 'event' && next.value.event.type === type) return seen; }
+}
+const optionAfter = (argv, flag) => argv[argv.indexOf(flag) + 1];
+
+test('Pi 是保留的内置外部 Harness，发布包带上 pi-acp', async () => {
+  assert.ok(BUILTIN_EXTERNAL_HARNESSES.includes('pi'));
+  assert.equal(CUSTOM_HARNESS_ID_PATTERN.test('pi'), false);
+  assert.ok(JSON.parse(await readFile('package.json', 'utf8')).files.includes('dist/pi-acp.mjs'));
+});
+
+test('Pi 经内置 pi-acp 运行：DSH 说明进系统提示，思考档位不当作权限，恢复后轮次一致，讨论只开放只读工具', { timeout: 30000 }, async () => {
+  const f = await fixture();
+  try {
+    assert.match(String((await f.adapter.open({ kind: 'create', cwd: f.root, permissionModeId: 'blocked' })).error?.message), /Pi 自动批准工具调用/);
+
+    const session = value(await f.adapter.open({ kind: 'create', cwd: f.root, permissionModeId: 'default', thinkingOptionId: 'high', instructions: 'HOST-MARK' }));
+    const launch = (await f.entries()).filter(entry => entry.argv?.includes('--mode')).at(-1).argv;
+    assert.deepEqual(launch.slice(0, 3), ['--mode', 'rpc', '--no-themes']);
+    assert.match(optionAfter(launch, '--append-system-prompt'), /FEEDBACK-MARK[\s\S]*HOST-MARK/);
+    assert.equal(launch.includes('--tools'), false);
+    // No startup banner or update check: pi-acp would run `pi --version` (and `npm view`) before session/new returns.
+    assert.equal((await f.entries()).some(entry => entry.argv?.includes('--version')), false);
+
+    const inspection = session.inspect();
+    assert.deepEqual(inspection.permissionModes.modes.map(mode => mode.id), ['default', 'plan']);
+    assert.deepEqual(inspection.catalog.thinkingOptions.map(option => option.id), ['off', 'low', 'high']);
+    assert.deepEqual(inspection.catalog.models.map(model => model.label), ['fake/M1', 'fake/M2']);
+    assert.equal(session.initialState.effectivePermissionModeId, 'default');
+    assert.equal(session.initialState.effectiveThinkingOptionId, 'high');
+
+    const output = session.outputs[Symbol.asyncIterator]();
+    value(await session.execute({ type: 'turn.start', turnId: 'host-1', input: [{ type: 'text', text: 'hello' }] }));
+    const seen = await until(output, 'turn.completed');
+    const messages = seen.filter(entry => entry.kind === 'event' && entry.event.type === 'item.completed' && entry.event.snapshot.item.type === 'agentMessage');
+    assert.deepEqual(messages.map(entry => entry.event.snapshot.item.text), ['reply:hello']);
+    assert.deepEqual(seen.filter(entry => entry.kind === 'event' && entry.event.type === 'item.completed' && entry.event.snapshot.item.type === 'reasoning').map(entry => entry.event.snapshot.item.text), ['think:hello']);
+    // Host instructions never enter the user's prompt.
+    assert.deepEqual((await f.entries()).filter(entry => entry.prompt).map(entry => entry.prompt), ['hello']);
+    const turnKey = seen.find(entry => entry.kind === 'event' && entry.event.type === 'turn.completed').event.nativeTurnRef.nativeTurnKey;
+
+    // pi-acp shows bash only by kind and title, with output in Zed's terminal meta; other tools only by title.
+    value(await session.execute({ type: 'turn.start', turnId: 'host-2', input: [{ type: 'text', text: 'run' }] }));
+    const ran = await until(output, 'turn.completed');
+    // The command row shows while it runs (no exit code yet), already titled by its command.
+    assert.deepEqual(ran.filter(entry => entry.kind === 'event' && entry.event.type === 'item.started' && entry.event.item.itemId === 'bash-1').map(entry => entry.event.item),
+      [{ type: 'commandExecution', itemId: 'bash-1', command: 'echo hi' }]);
+    const tools = ran.filter(entry => entry.kind === 'event' && entry.event.type === 'item.completed').map(entry => entry.event.snapshot.item);
+    const bash = tools.find(item => item.itemId === 'bash-1');
+    assert.deepEqual([bash.type, bash.command, bash.output, bash.exitCode], ['commandExecution', 'echo hi', 'hi\n', 0]);
+    const read = tools.find(item => item.itemId === 'read-1');
+    assert.deepEqual([read.type, read.toolName, read.arguments], ['toolExecution', 'read', { file_path: 'a.txt', offset: 2 }]);
+
+    value(await session.execute({ type: 'thinking.select', thinkingOptionId: 'off' }));
+    assert.equal(value(await session.execute({ type: 'permissionMode.select', permissionModeId: 'default' })).completed, true);
+    assert.equal((await session.execute({ type: 'permissionMode.select', permissionModeId: 'plan' })).ok, false);
+    const nativeRef = session.initialState.nativeRef;
+    await session.close();
+
+    const resumed = value(await f.adapter.open({ kind: 'resume', cwd: f.root, nativeRef, permissionModeId: 'default', instructions: 'HOST-MARK' }));
+    const turns = value(await resumed.readSnapshot()).turns;
+    assert.equal(turns.length, 2);
+    assert.equal(turns[0].nativeTurnRef.nativeTurnKey, turnKey);
+    // Replay recovers each call's command and arguments from the assistant message.
+    const replayed = turns[1].items.map(entry => entry.item ?? entry);
+    assert.equal(replayed.find(item => item.itemId === 'bash-1').command, 'echo hi');
+    assert.deepEqual(replayed.find(item => item.itemId === 'read-1').arguments, { file_path: 'a.txt', offset: 2 });
+    await resumed.close();
+
+    // Probing the harness leaves no entry in pi-acp's session map.
+    const sessionMap = async () => Object.keys(JSON.parse(await readFile(join(f.root, '.pi', 'pi-acp', 'session-map.json'), 'utf8')).sessions);
+    const mapped = await sessionMap();
+    assert.equal((await f.adapter.inspect({ cwd: f.root })).status, 'ready');
+    assert.deepEqual(await sessionMap(), mapped);
+
+    const discussion = value(await f.adapter.open({ kind: 'create', cwd: f.root, permissionModeId: 'plan', discussion: true }));
+    const readOnly = (await f.entries()).filter(entry => entry.argv?.includes('--mode')).at(-1).argv;
+    assert.equal(optionAfter(readOnly, '--tools'), 'read,grep,find,ls');
+    assert.equal(discussion.initialState.effectivePermissionModeId, 'plan');
+    const discussionRef = discussion.initialState.nativeRef;
+    await discussion.close();
+    // Pi has no permission system: a resumed discussion must come back with the same read-only tools.
+    const rejoined = value(await f.adapter.open({ kind: 'resume', cwd: f.root, nativeRef: discussionRef, permissionModeId: 'plan', discussion: true }));
+    const resumedArgv = (await f.entries()).filter(entry => entry.argv?.includes('--mode')).at(-1).argv;
+    assert.ok(resumedArgv.includes('--session'));
+    assert.equal(optionAfter(resumedArgv, '--tools'), 'read,grep,find,ls');
+    await rejoined.close();
+  } finally { await f.adapter.close(); await f.close(); }
+});

@@ -23,6 +23,7 @@
     "dist/delegate-cli.mjs",
     "dist/codex-acp.mjs",
     "dist/claude-agent-acp.mjs",
+    "dist/pi-acp.mjs",
     "dist/licenses",
     "cordis.patch.yml",
     "README.md",
@@ -80,6 +81,7 @@
     "@playwright/test": "1.62.0",
     "@types/node": "24.13.3",
     "esbuild": "0.28.1",
+    "pi-acp": "0.0.35",
     "typescript": "6.0.3",
     "zod": "4.4.3"
   }

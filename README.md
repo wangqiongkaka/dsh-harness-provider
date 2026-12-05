@@ -1,8 +1,8 @@
 # DSH Harness Provider
 
-将 Codex、Claude Code 和 Antigravity 接入 DSH 的独立插件，无需修改 DSH 源码。
+将 Codex、Claude Code、Antigravity 和 Pi 接入 DSH 的独立插件，无需修改 DSH 源码。
 
-插件通过 [Agent Client Protocol](https://agentclientprotocol.com)（ACP）接入外部 CLI：随包提供官方适配器 `codex-acp`（驱动本机 Codex CLI）和 `claude-agent-acp`（驱动本机 Claude Code CLI，兼容 `reclaude`），并通过原生 `agy acp --stdio` 直连本机 Antigravity CLI。对话、工具活动、提问、历史、分支和恢复都保留在 DSH 原生会话中；认证、模型推理、工具、沙箱、hooks 和权限策略仍由对应 CLI 管理。
+插件通过 [Agent Client Protocol](https://agentclientprotocol.com)（ACP）接入外部 CLI：随包提供官方适配器 `codex-acp`（驱动本机 Codex CLI）和 `claude-agent-acp`（驱动本机 Claude Code CLI，兼容 `reclaude`），并通过原生 `agy acp --stdio` 直连本机 Antigravity CLI；Pi 没有原生 ACP，随包提供的社区适配器 `pi-acp` 驱动本机 `pi --mode rpc`。对话、工具活动、提问、历史、分支和恢复都保留在 DSH 原生会话中；认证、模型推理、工具、沙箱、hooks 和权限策略仍由对应 CLI 管理。
 
 > 当前为开发预览版，仅在 macOS 上验证。
 
@@ -10,7 +10,7 @@
 
 ## 功能特性
 
-- 在 DSH 输入栏切换 DSH 原生、Codex、Claude Code 或 Antigravity。
+- 在 DSH 输入栏切换 DSH 原生、Codex、Claude Code、Antigravity 或 Pi。
 - Claude Code 模型菜单同时列出 DSH 已配置服务商的模型（标记 `(DSH)`），复用 DSH 的接口、凭据和模型适配器，兼容 OpenAI 等接口；文件、终端和审批仍由 Claude Code 执行。
 - Claude Code 支持通过 `claudeCommand` 或 `CLAUDE_COMMAND_PATH` 指向 `reclaude`，自动同步其当前绑定账号的隔离 `CLAUDE_CONFIG_DIR`。
 - 使用 Harness 原生的模型、推理强度和权限配置（Antigravity 的模型与推理强度分开展示）。
@@ -22,8 +22,8 @@
 - 外部 Harness 会话沿用 DSH 的自动标题插件：默认只在首条提示时生成；开启“随对话更新的标题”后随新用户消息更新，手动修改的标题保持锁定。标题使用插件显式配置的 DSH 模型，未指定时使用 DSH 默认模型，需要对应凭据和额度；失败不影响对话。
 - 外部 Harness 会话可关联 DSH 已添加的其他项目，Harness 在同一会话中直接访问这些项目的目录。
 - Agent 按要求创建并进入 Worktree 时，同步当前会话的工作目录、成员弹窗和 Git 面板；保留原项目归属和其他会话的目录。
-- 可手动将独立任务委派到新的 DSH 原生、Codex、Claude Code 或 Antigravity 会话。
-- 可手动开启讨论模式，由主 Agent 按任务并发性分配一个或多个 Codex、Claude Code、Antigravity 只读会话并汇总结论。
+- 可手动将独立任务委派到新的 DSH 原生、Codex、Claude Code、Antigravity 或 Pi 会话。
+- 可手动开启讨论模式，由主 Agent 按任务并发性分配一个或多个 Codex、Claude Code、Antigravity、Pi 只读会话并汇总结论。
 - 左侧边栏「新会话」下方显示「Agent 运行」卡片：四格分别统计待确认（等待审批、计划待审或等待回答）、运行中、已完成（数字仅统计未读完成会话，列表包含已读与未读）、未释放（外部 Harness 会话已空闲但原生进程仍在，每 30 秒刷新）的会话，默认列出运行中会话，点统计格原位切换列表；「已完成」把已读和未读会话统一按最近一次任务结束事件的时间倒序排列；查看、改名和其他会话更新不改变顺序，记录从宿主日志恢复。未读会话标题旁显示「未读」，查看后标记清除。行首是会话的 Harness 图标（运行中呼吸闪动，委派会话带角标），点行打开会话，行尾「…」提供置顶、重命名、分叉、归档（仍在运行时先确认停止）和复制 Session ID。列表区域最多展示 5 行高度，更多条目通过原生滚动浏览；卡片较窄（如默认 280px 侧栏）时统计格排成两行两列。远程手机抽屉中由 dsh-remote-control 把它放到「新会话」的位置，同样采用五行滚动。
 - 外部 Harness 会话不在屏幕上且空闲 1 分钟后自动关闭其原生进程（仍有后台任务时保留），下一轮对话按原生会话恢复（首条消息多几秒冷启动）。
 - Codex / Claude Code 的后台命令显示在 DSH 原生「后台任务」面板：查看运行状态、命令、输出、退出码（原生提供时）与耗时，停止单个任务或清空已结束任务。需要宿主提供 `jobs` 服务；清空仅隐藏列表记录，沿用宿主行为。输出以 CLI 上报为准，Codex 可能省略转入后台前已被工具收取的早期日志。
@@ -33,7 +33,7 @@
 
 - Node.js 22 或更高版本。
 - 使用 DSH 0.1.7-rc.2 的 Web Profile，或 DSH 0.2.0-rc.1 / 0.2.0-rc.2 / 0.2.1-rc.2 / 0.2.1-rc.3 / 0.2.1-rc.5 / 0.2.2-rc.1 / 0.2.2-rc.2 / 0.2.2-rc.3 / 0.2.2-rc.5 桌面版。本插件按这些版本的消息来源、工具结果、预设注册表和实时配置接口构建。各版本的验证范围见 [实现状态](docs/implementation-status.md)。
-- 已安装并完成登录或环境配置的 [Codex CLI](https://developers.openai.com/codex/cli/)、[Claude Code CLI](https://docs.anthropic.com/en/docs/claude-code/overview)（或托管 Claude Code 的 `reclaude`），或支持原生 `acp` 子命令的 Antigravity CLI（`agy`）。
+- 已安装并完成登录或环境配置的 [Codex CLI](https://developers.openai.com/codex/cli/)、[Claude Code CLI](https://docs.anthropic.com/en/docs/claude-code/overview)（或托管 Claude Code 的 `reclaude`），或支持原生 `acp` 子命令的 Antigravity CLI（`agy`），或已配置模型服务商的 [Pi](https://github.com/earendil-works/pi)（`npm i -g @earendil-works/pi-coding-agent`，`pi` v0.81.0 及以上）。
 
 ## 安装
 
@@ -51,7 +51,7 @@ dsh --profile web
 ## 快速开始
 
 1. 新建一个空会话。
-2. 在输入栏选择 **Codex**、**Claude Code** 或 **Antigravity**。
+2. 在输入栏选择 **Codex**、**Claude Code**、**Antigravity** 或 **Pi**。
 3. 按需选择模型、推理强度和权限模式。
 4. 发送第一条消息。
 
@@ -78,8 +78,9 @@ dsh --profile web
 | Codex | 逐项审批、自动审批、完全权限 | 自动审批（`agent`） |
 | Claude Code | 默认、接受编辑、计划、自动；符合条件时提供完全权限 | 自动（`auto`） |
 | Antigravity | 完全权限（需明确选择，或继承 DSH 完全访问） | 尚未授权（`blocked`） |
+| Pi | 完全权限（需明确选择，或继承 DSH 完全访问） | 尚未授权（`blocked`） |
 
-新会话首次绑定时，插件优先将 DSH 的只读、工作区可写和完全权限映射到对应 Harness；没有对应模式时选择 Harness 的自动审批模式（Antigravity 无对应模式时保持「尚未授权」，需用户在权限菜单明确选择「完全权限」后才可启动）。Claude Code 的当前模型不支持自动模式时会退回接受编辑。运行期间不能切换模型、推理强度或权限模式。
+新会话首次绑定时，插件优先将 DSH 的只读、工作区可写和完全权限映射到对应 Harness；没有对应模式时选择 Harness 的自动审批模式（Antigravity 和 Pi 无对应模式时保持「尚未授权」，需用户在权限菜单明确选择「完全权限」后才可启动）。Claude Code 的当前模型不支持自动模式时会退回接受编辑。运行期间不能切换模型、推理强度或权限模式。
 
 ### 会话工作目录
 
@@ -137,9 +138,19 @@ Codex / Claude Code 会话点输入栏的 **+**（或输入 `/link`），在“�
 - 模型与推理强度在菜单中分开展示；流式思考、工具调用过程、用量统计和历史回放均由原生 ACP 服务端提供，DSH 进展反馈与宿主说明通过 `_meta.antigravity.systemPrompt.append` 传入。
 - 账户额度通过 `agy -p /usage` 读取，默认优先展示 Gemini 5 小时窗口，展开可查看周限额与其他模型分组额度。
 
+### Pi
+
+Pi 没有原生 ACP，插件随包提供社区适配器 [`pi-acp`](https://github.com/svkozak/pi-acp)（0.0.35），由它启动本机 `pi --mode rpc`；用户只需安装 `pi` 并按 Pi 自身方式配置模型服务商（`/login`、API Key 环境变量或 `~/.pi/agent/models.json`）。可通过启动环境变量 `PI_ACP_PI_COMMAND` 指定 `pi` 路径。
+
+- Pi 没有权限系统，工具调用一律不经审批，因此与 Antigravity 相同：在新会话中选择 **Pi** 后需在权限菜单明确选择 **完全权限**（已有的 DSH 完全访问权限会自动继承）；委派会话以完全权限运行。`pi-acp` 不把 MCP 服务器交给 Pi，受控会话（如 Superagent 执行器）依赖 MCP 工具，因此 Pi 不出现在受控会话可选列表中，直接绑定会被拒绝。
+- 只读讨论以 `--tools read,grep,find,ls` 启动 Pi：工具白名单同时作用于内置与扩展工具，参与者无法执行命令或写文件。这是工具白名单而非沙箱，Pi 扩展本身仍会加载。
+- 模型与推理强度来自 Pi 的模型目录和 thinking 档位，分开展示；DSH 进展反馈与宿主说明通过 `--append-system-prompt` 传入，不进入用户消息。
+- 会话历史保存在 Pi 自己的会话文件中（`~/.pi/agent/sessions`），`pi-acp` 在 `~/.pi/pi-acp/session-map.json` 记录对应关系，关掉后可恢复；恢复时从历史中补回每次工具调用的命令与参数。插件读取模型目录时创建的探测会话会在结束后删除，不留在对应关系中。
+- Pi 的思考过程会显示在会话中。Pi 支持多家服务商，没有统一的账户额度接口，不显示额度。
+
 ## 委派会话
 
-在输入框的“指令”菜单中选择 **委派**，或输入 `/delegate`，再在原输入框中填写任务。任务可以同时携带图片和文件；发送前可多选 DSH 原生、Codex、Claude Code、Antigravity，并决定是否在完成后回传到当前会话。每个选中的 Harness 都会收到同一任务和附件，各创建一个独立会话；至少保留一个目标。
+在输入框的“指令”菜单中选择 **委派**，或输入 `/delegate`，再在原输入框中填写任务。任务可以同时携带图片和文件；发送前可多选 DSH 原生、Codex、Claude Code、Antigravity、Pi，并决定是否在完成后回传到当前会话。每个选中的 Harness 都会收到同一任务和附件，各创建一个独立会话；至少保留一个目标。
 
 委派和讨论模式与正文分开保存，输入框中不插入或隐藏模式指令。删空正文仍保留模式；点击关闭按钮退出时保留正文与附件。发送期间暂时锁定输入区，失败后恢复模式和内容，成功后清空；模式内不执行当前会话的其他指令。
 
@@ -151,10 +162,10 @@ Codex / Claude Code 会话点输入栏的 **+**（或输入 `/link`），在“�
 - 只能由用户明确触发；模型无法自行创建委派会话。模型原生的 subagent 能力不受影响。
 - “完成后回传”默认关闭；关闭时结果仅保留在新会话，开启时才通知并唤醒来源会话。只有创建者可以读取回传结果。
 - 任何会话（包括委派创建的会话）都可由用户再次明确发起委派。
-- 同 Harness 沿用来源权限；跨 Harness 使用与来源权限相匹配的目标权限（Antigravity 目标以完全权限运行）。
-- 发送前可为每个选中的 Codex / Claude Code / Antigravity 选择模型与推理强度，不选时为“默认”，即该 Harness 最近一次在会话中切换且仍可用的模型与推理强度，没有时使用 Harness 自身默认，点开菜单可看到具体值。选择只作用于这次创建的会话，不改变之后新建会话沿用的模型；创建前按该 Harness 的模型目录校验，任一目标不合法时不创建任何会话。DSH 原生目标使用宿主当前模型。
+- 同 Harness 沿用来源权限；跨 Harness 使用与来源权限相匹配的目标权限（Antigravity 与 Pi 目标以完全权限运行）。
+- 发送前可为每个选中的 Codex / Claude Code / Antigravity / Pi 选择模型与推理强度，不选时为“默认”，即该 Harness 最近一次在会话中切换且仍可用的模型与推理强度，没有时使用 Harness 自身默认，点开菜单可看到具体值。选择只作用于这次创建的会话，不改变之后新建会话沿用的模型；创建前按该 Harness 的模型目录校验，任一目标不合法时不创建任何会话。DSH 原生目标使用宿主当前模型。
 - DSH 原生目标使用宿主当前的默认 Agent preset 与模型；权限取与来源沙箱级别相同的权限预设（来源为外部 Harness 时，完全权限对应完全权限，只读或计划对应只读，其余对应工作区可写），没有匹配预设时拒绝创建。
-- 可选 **独立 worktree**（默认关闭，仅 Codex / Claude Code / Antigravity）：以目标项目目录（未选项目时为来源目录）当前内容（含未提交修改和未被忽略的新文件，不含 `node_modules`、`.env` 等被忽略文件）为起点，在插件数据目录下创建分离的 git worktree，Harness 在其中工作；DSH 会话仍显示在原工作区，界面中的文件与终端仍指向主目录。工作目录不是 git 仓库时拒绝创建。
+- 可选 **独立 worktree**（默认关闭，仅 Codex / Claude Code / Antigravity / Pi）：以目标项目目录（未选项目时为来源目录）当前内容（含未提交修改和未被忽略的新文件，不含 `node_modules`、`.env` 等被忽略文件）为起点，在插件数据目录下创建分离的 git worktree，Harness 在其中工作；DSH 会话仍显示在原工作区，界面中的文件与终端仍指向主目录。工作目录不是 git 仓库时拒绝创建。
 - 使用 worktree 时，委派会话每轮结束且有未合并改动，会在该会话中询问：**合并并删除**（三方合并，作为未提交修改应用到主目录，不创建提交、不改动暂存区；有冲突时不应用任何改动并保留 worktree）、**放弃并删除** 或 **暂不处理**（下一轮结束时再问）。删除后该会话不再接受新的对话。
 
 创建操作使用 `requestId` 保证幂等。开启回传后，来源 Agent 只会在收到完成通知后分页读取结果，不使用 `sleep` 或定时轮询；状态为 `not-started` 或 `interrupted` 时提醒用户进入目标会话处理，不自动重发。
@@ -163,12 +174,12 @@ Codex / Claude Code 会话点输入栏的 **+**（或输入 `/link`），在“�
 
 在“指令”菜单中选择 **讨论**，或输入 `/discuss`，再在原输入框中填写任务并按需添加图片或文件。只有这条人工指令会授权当前主 Agent 发起一次讨论；普通对话和 `/delegate` 不会触发自动分配。
 
-- 顶部按钮支持多选 Codex、Claude Code、Antigravity，至少保留一个。主 Agent 在所选范围内分配 1–4 个会话，每个选中的 Harness 至少参与一次。DSH 原生暂不支持锁定只读权限，因此显示为不可选。
+- 顶部按钮支持多选 Codex、Claude Code、Antigravity、Pi，至少保留一个。主 Agent 在所选范围内分配 1–4 个会话，每个选中的 Harness 至少参与一次。DSH 原生暂不支持锁定只读权限，因此显示为不可选。
 - 只分配一个会话时直接执行；分配多个会话时先独立完成，再在各自原会话中互评一轮，由主 Agent 汇总最终答案。
 - 参与者都是与当前会话同层显示的独立会话，共用工作区但拥有独立历史；讨论不会再递归创建新会话。
 - 分配入口只在用户开启讨论的当前轮有效。相同调用重试复用已有任务，不能借此增加会话。
 - 主 Agent 可按每项分工的复杂度为参与者指定模型与推理强度（先查询可用值），省略时沿用该 Harness 上次的选择；有不合法的选择时不创建任何参与者，修正后可在同一轮重试。
-- 参与者锁定为只读：Codex 使用真正的只读沙箱；Claude Code 只开放读取、文件搜索和内置网页搜索/抓取工具；Antigravity 使用 `--sandbox` 沙箱与 `plan` 模式。权限申请自动拒绝，不能切换权限、修改配置或创建会话分支；限制在恢复后继续生效。
+- 参与者锁定为只读：Codex 使用真正的只读沙箱；Claude Code 只开放读取、文件搜索和内置网页搜索/抓取工具；Antigravity 使用 `--sandbox` 沙箱与 `plan` 模式；Pi 只开放 `read`、`grep`、`find`、`ls` 工具。权限申请自动拒绝，不能切换权限、修改配置或创建会话分支；限制在恢复后继续生效。
 - 原始网络与外部 MCP/应用操作不可用；内置网页能力仍受 Harness 自身支持和权限约束。无法安全拒绝或检测到权限变化时停止参与者，并在结果中报告原因；失败参与者不会自动进入互评。
 
 ## 会话恢复与数据
@@ -212,10 +223,10 @@ Claude 原生连接丢失或报告会话已结束时，插件会关闭失效连�
 | `codexConfigDir` | 继承环境或 CLI 默认值 | 指定 Codex 用户目录（注入为 `CODEX_HOME`，支持 `~/` 展开），优先于环境变量；配置文件为该目录下的 `config.toml`，登录信息、会话记录及插件也随目录切换；原生进程下次启动时生效，额度、插件和轮次记录查询使用同一目录 |
 | `claudeCommand` | 自动查找 | Claude Code 可执行文件；未设置时使用环境变量 `CLAUDE_COMMAND_PATH`，再从 PATH、常见安装目录和版本管理器目录中查找；原生进程下次启动时生效。指向 `reclaude` 时自动同步其当前绑定账号的 `CLAUDE_CONFIG_DIR` |
 | `claudeConfigDir` | 自动推导 | 显式指定 Claude Code 配置目录（注入为 `CLAUDE_CONFIG_DIR`，支持 `~/` 展开）；优先级高于环境变量与 `reclaude` 自动探测，并可供同环境插件（如 `dsh-agent-packages`）共用；原生进程下次启动时生效 |
-| `customHarnesses` | `[]` | 在保留内置 Harness 的同时并列注册多个自定义 Harness（基于 `codex` 或 `claude-code` 底座，如 `reclaude`、`ducc`、`ducx`）。每项支持字段：`id`（稳定标识，匹配 `^[a-z0-9][a-z0-9_-]{0,63}$` 且不可为 `dsh`/`last`/`harness`/`codex`/`claude-code`/`antigravity`，写入会话绑定文件，创建后请勿更改）、`label`（可选显示名称，默认用 `id`）、`kind`（底座：`codex` 或 `claude-code`）、`command`（可执行文件名或路径，不继承全局 `codexCommand`/`claudeCommand`）、`configDir`（可选配置目录，支持 `~/` 展开，映射为 `CODEX_HOME` 或 `CLAUDE_CONFIG_DIR`）、`args`（可选前置启动参数数组）、`env`（可选环境变量键值对）、`dshModels`（可选布尔值，支持 `codex` 与 `claude-code` 底座，默认 `false`；设为 `true` 时接入 `(DSH)` 外部模型；内置 `codex` 与 `claude-code` 默认开启）、`oneApiQuota`（可选布尔值，支持 `codex` 与 `claude-code` 底座，默认 `false`；设为 `true` 时账户额度改为 OneAPI 网关的人民币余额，适用于 ducx 与 ducc，见下方说明）。侧边栏图标与选中高亮沿用同底座内置 Harness 的颜色，不可自定义。除 `label` 与隐藏可在设置页的“自定义 Harness”中覆盖（见 `customHarnessOverrides`）外，其余字段仅在 YAML 中配置，修改后需重新加载插件或重启 DSH 生效；Codex 会话开始后不支持在原生模型与 DSH 外部模型之间切换；若日后从配置中移除某自定义项，已有历史会话仍可只读打开查看记录，继续发送或切换模型时会提示该项未配置而不会回落到内置底座 |
+| `customHarnesses` | `[]` | 在保留内置 Harness 的同时并列注册多个自定义 Harness（基于 `codex` 或 `claude-code` 底座，如 `reclaude`、`ducc`、`ducx`）。每项支持字段：`id`（稳定标识，匹配 `^[a-z0-9][a-z0-9_-]{0,63}$` 且不可为 `dsh`/`last`/`harness`/`codex`/`claude-code`/`antigravity`/`pi`，写入会话绑定文件，创建后请勿更改）、`label`（可选显示名称，默认用 `id`）、`kind`（底座：`codex` 或 `claude-code`）、`command`（可执行文件名或路径，不继承全局 `codexCommand`/`claudeCommand`）、`configDir`（可选配置目录，支持 `~/` 展开，映射为 `CODEX_HOME` 或 `CLAUDE_CONFIG_DIR`）、`args`（可选前置启动参数数组）、`env`（可选环境变量键值对）、`dshModels`（可选布尔值，支持 `codex` 与 `claude-code` 底座，默认 `false`；设为 `true` 时接入 `(DSH)` 外部模型；内置 `codex` 与 `claude-code` 默认开启）、`oneApiQuota`（可选布尔值，支持 `codex` 与 `claude-code` 底座，默认 `false`；设为 `true` 时账户额度改为 OneAPI 网关的人民币余额，适用于 ducx 与 ducc，见下方说明）。侧边栏图标与选中高亮沿用同底座内置 Harness 的颜色，不可自定义。除 `label` 与隐藏可在设置页的“自定义 Harness”中覆盖（见 `customHarnessOverrides`）外，其余字段仅在 YAML 中配置，修改后需重新加载插件或重启 DSH 生效；Codex 会话开始后不支持在原生模型与 DSH 外部模型之间切换；若日后从配置中移除某自定义项，已有历史会话仍可只读打开查看记录，继续发送或切换模型时会提示该项未配置而不会回落到内置底座 |
 | `root` | `$DSH_HOME/harness-plugin` | 插件状态目录；未设置 `DSH_HOME` 时为 `~/.dsh/harness-plugin`；修改后插件重新加载 |
 
-Antigravity 可执行文件通过启动环境变量配置：`AGY_BIN`（默认 `agy`）指定 Antigravity CLI 路径，或设置 `ANTIGRAVITY_ACP_PATH` 覆盖为自定义 ACP 可执行文件。
+Antigravity 可执行文件通过启动环境变量配置：`AGY_BIN`（默认 `agy`）指定 Antigravity CLI 路径，或设置 `ANTIGRAVITY_ACP_PATH` 覆盖为自定义 ACP 可执行文件。Pi 可执行文件通过 `PI_ACP_PI_COMMAND`（默认 `pi`）指定。
 
 ```yaml
 - id: harness-plugin
@@ -270,10 +281,11 @@ DSH Host
     └── AcpAdapter
         ├── codex-acp          → 本机 Codex CLI
         ├── claude-agent-acp   → 本机 Claude Code CLI（兼容 reclaude）
-        └── agy acp --stdio    → 本机 Antigravity CLI（原生 ACP）
+        ├── agy acp --stdio    → 本机 Antigravity CLI（原生 ACP）
+        └── pi-acp             → 本机 pi --mode rpc
 ```
 
-三个 Harness 共用同一个 ACP 适配层，差异集中在 `src/acp-profiles.ts`。插件不向 Agent 声明文件系统或终端能力；工具由各 CLI 在自己的权限策略下执行。普通会话不额外传入 MCP 服务器。
+四个 Harness 共用同一个 ACP 适配层，差异集中在 `src/acp-profiles.ts`。插件不向 Agent 声明文件系统或终端能力；工具由各 CLI 在自己的权限策略下执行。普通会话不额外传入 MCP 服务器。
 
 选择 DSH 外部模型的会话通过 `src/claude-dsh-models.ts` 将协议转为宿主的 `llm.stream()`（Claude Code 走 Anthropic Messages 协议，Codex 走 OpenAI Responses 协议），复用各服务商适配器与上下文窗口配置；工具执行仍留在对应 CLI（Codex 会话开始后不支持在原生模型与 DSH 模型间跨服务商切换）。
 
