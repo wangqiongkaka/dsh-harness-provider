@@ -86,7 +86,7 @@ test('settings harness choices match row typography without changing composer ch
  } finally {await browser.close();}
 });
 
-test('设置页下拉框和数字框收窄居中，标题与恢复默认不换行', async () => {
+test('设置页下拉框与带单位数字框按画布尺寸，说明常驻，恢复默认不换行，开关在窄屏同行且触控区不小于 44px', async () => {
  const source=await readFile('src/client.tsx','utf8');
  const bundle=await build({stdin:{contents:source+'\nexport {styles};',resolveDir:resolve('src'),loader:'tsx'},bundle:true,write:false,platform:'node',format:'cjs',jsx:'automatic',external:['react','react/jsx-runtime','react-dom','@deepseek-ai/dsh-client-ui-primitives']});
  const module={exports:{}};
@@ -94,16 +94,19 @@ test('设置页下拉框和数字框收窄居中，标题与恢复默认不换�
  const browser=await chromium.launch({headless:true});
  try {
   const page=await browser.newPage();
-  const copy=(title)=>`<div class="hp-set-copy"><div class="hp-set-title">${title}<span class="hp-anchor"><button class="hp-set-help">?</button></span><button class="hp-set-help hp-set-reset" aria-label="恢复默认"></button></div></div>`;
-  await page.setContent(`<style>body{font-size:16px}${module.exports.styles}</style><div class="hp-set" style="width:560px">
+  const copy=(title)=>`<div class="hp-set-copy"><div class="hp-set-title"><span>${title}</span><button class="hp-set-reset">恢复默认</button></div><div class="hp-set-hint">进入委派模式时预选的 Harness。</div></div>`;
+  await page.setContent(`<style>body{font-size:16px}${module.exports.styles}</style><div class="hp-set" style="width:560px"><div class="hp-set-card">
    <div class="hp-set-row">${copy('新会话默认 Harness')}<div class="hp-set-control"><button class="hp-set-select"><span>沿用上次选择</span></button></div></div>
-   <div class="hp-set-row">${copy('空闲回收（秒）')}<div class="hp-set-control"><input class="hp-set-number" value="60"></div></div>
-   <div class="hp-set-row" id="wide">${copy('讨论默认参与者')}<div class="hp-set-control"><div style="width:420px;height:28px"></div></div></div>
-   <div class="hp-set-row hp-set-wide" id="text">${copy('进展反馈说明')}<div class="hp-set-control"><textarea rows="6">说明</textarea></div></div></div>`);
-  const fields=await page.locator('.hp-set-select,.hp-set-control input').evaluateAll(nodes=>nodes.map(node=>({width:node.offsetWidth,align:getComputedStyle(node).textAlign})));
-  for (const field of fields) assert.equal(field.align,'center');
-  assert.ok(fields[0].width<160,`下拉框宽 ${fields[0].width}px`);
-  assert.ok(fields[1].width<=88,`数字框宽 ${fields[1].width}px`);
+   <div class="hp-set-row">${copy('空闲回收')}<div class="hp-set-control"><span class="hp-set-unit"><input class="hp-set-number" value="60"><span>秒</span></span></div></div>
+   <div class="hp-set-row hp-set-wide" id="wide">${copy('讨论默认参与者')}<div class="hp-set-control"><div style="width:420px;height:28px"></div></div></div>
+   <div class="hp-set-row hp-set-wide" id="text">${copy('进展反馈说明')}<div class="hp-set-control"><textarea rows="6">说明</textarea></div></div></div></div>
+   <div class="hp-set" style="width:300px"><div class="hp-set-card"><div class="hp-set-row" id="toggle">${copy('委派默认使用独立 worktree')}<div class="hp-set-control"><button class="hp-switch" role="switch" aria-checked="true"><span class="hp-switch-thumb"></span></button></div></div></div></div>`);
+  const select=await page.locator('.hp-set-select').evaluate(node=>node.offsetWidth);
+  assert.ok(select>=180&&select<260,`下拉框宽 ${select}px`);
+  const unit=await page.locator('.hp-set-unit').evaluate(node=>({width:node.offsetWidth,align:getComputedStyle(node.querySelector('input')).textAlign,suffix:node.lastElementChild.textContent}));
+  assert.deepEqual(unit,{width:140,align:'right',suffix:'秒'});
+  const hint=await page.locator('#wide .hp-set-hint').evaluate(node=>getComputedStyle(node).display);
+  assert.notEqual(hint,'none','说明应常驻在标题下方');
   const heights=await page.locator('#wide .hp-set-title,#wide .hp-set-reset').evaluateAll(nodes=>nodes.map(node=>node.getBoundingClientRect().height));
   for (const height of heights) assert.ok(height<=20,`文字换行，高 ${height}px`);
   const overflow=await page.locator('#wide').evaluate(row=>row.querySelector('.hp-set-control').getBoundingClientRect().right-row.getBoundingClientRect().right);
@@ -112,8 +115,10 @@ test('设置页下拉框和数字框收窄居中，标题与恢复默认不换�
   assert.ok(firstRow,'空间足够时控件应与标题同行');
   const textarea=await page.locator('#text').evaluate(row=>[row.querySelector('textarea').getBoundingClientRect(),row.getBoundingClientRect()].map(box=>[box.left,box.width]));
   assert.deepEqual(textarea[0],textarea[1],'宽行输入框应占满整行');
-  const rowHeight=await page.locator('.hp-set-row').nth(1).evaluate(row=>row.getBoundingClientRect().height);
-  assert.ok(rowHeight<=44,`普通设置行高 ${rowHeight}px`);
+  const toggle=await page.locator('#toggle').evaluate(row=>{const s=row.querySelector('.hp-switch').getBoundingClientRect(),c=row.querySelector('.hp-set-copy').getBoundingClientRect();
+   return {sameLine:s.top<c.bottom&&s.left>=c.right,hit:[s.top-8,s.bottom+8].every(y=>document.elementFromPoint(s.left+s.width/2,y)?.closest('.hp-switch'))};});
+  assert.ok(toggle.sameLine,'窄屏下开关应与标题同行');
+  assert.ok(toggle.hit,'开关上下应各有 8px 以上的触控区');
  } finally {await browser.close();}
 });
 
