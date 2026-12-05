@@ -1056,6 +1056,8 @@ function QuotaChip({ quota, t }: { quota: Quota | undefined; t: T }) {
   if (!quota) return null;
   const selectedModel = quota.kind !== 'windows' ? quota.selectedModel : undefined;
   const multiplier = quota.kind !== 'windows' && selectedModel ? quota.multipliers?.[selectedModel] : undefined;
+  const status = quota.kind !== 'windows' && selectedModel
+    ? quota.modelStatuses?.[selectedModel] ?? (quota.source === 'baidu-oneapi' ? { status: 'gray' as const } : undefined) : undefined;
   let trigger: ReactNode, panel: ReactNode, level = '';
   if (quota.kind === 'multipliers') {
     // Rates alone say nothing about a model the gateway does not price.
@@ -1111,7 +1113,7 @@ function QuotaChip({ quota, t }: { quota: Quota | undefined; t: T }) {
       {panel}
       {selectedModel && multiplier != null && <section>
         <strong>{t('modelRates')}</strong>
-        <dl className="hp-rows"><div className="hp-row"><dt style={{ overflowWrap: 'anywhere' }}>{selectedModel}</dt><dd>{multiplier}×</dd></div></dl>
+        <dl className="hp-rows"><div className="hp-row"><dt style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}><ModelStatusIndicator status={status} t={t} /><span style={{ overflowWrap: 'anywhere', minWidth: 0 }}>{selectedModel}</span></dt><dd>{multiplier}×</dd></div></dl>
       </section>}
       <div className="hp-foot" title={foot}>{foot}</div>
     </div>}
