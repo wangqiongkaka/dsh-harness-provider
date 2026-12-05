@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { Context, Service } from '@deepseek-ai/cordis';
 import Typert from '@deepseek-ai/dsh-typert-registry';
 import { HarnessService, HarnessQuotaCache, accountQuota, inject } from '../dist/dsh.js';
-import { AcpAdapter } from '../dist/acp-adapter.js';
+import { AcpAdapter, modelRef } from '../dist/acp-adapter.js';
 import { codexAccountSnapshot, piAccountHeaders, piAccountSnapshot, piProfile } from '../dist/acp-profiles.js';
 import { defaultSettings } from '../dist/settings.js';
 
@@ -69,8 +69,13 @@ const sessionFile = join(process.env.PI_FAKE_DIR, randomUUID() + '.jsonl');
 const state = { model: { provider: 'openai-codex', id: 'gpt-x' }, thinkingLevel: 'low' };
 const send = value => process.stdout.write(JSON.stringify(value) + '\\n');
 const ok = (command, id, data = {}) => send({ type: 'response', id, command: command.type, success: true, data });
+if (process.env.DSH_PI_ACCOUNT_PROBE === '1') {
+  if (process.env.PI_FAKE_PROBE_ACCOUNT) send({ type: 'extension_ui_request', id: 'probe', method: 'setStatus', statusKey: 'dsh-account', statusText: process.env.PI_FAKE_PROBE_ACCOUNT });
+  process.exit(0);
+}
 createInterface({ input: process.stdin }).on('line', line => {
   const command = JSON.parse(line);
+  log({ command: command.type });
   switch (command.type) {
     case 'get_state': return ok(command, command.id, { ...state, sessionFile });
     case 'get_available_models': return ok(command, command.id, { models: [{ provider: 'openai-codex', id: 'gpt-x', name: 'GPT X' }] });
@@ -130,6 +135,75 @@ async function quotaService(root, adapter) {
   await ctx.harness.select({ sessionId: 'source', harness: 'pi' });
   return ctx;
 }
+
+test('Pi 冷打开历史会话即可读取账户额度及保存的上下文，不发送模型消息', { timeout: 10000 }, async () => {
+  const f = await fixture({ PI_FAKE_PROBE_ACCOUNT: ACCOUNT });
+  const ctx = await quotaService(f.root, f.adapter);
+  try {
+    const binding = await ctx.harness.bindings.read('source');
+    await ctx.harness.bindings.write({ ...binding, nativeRef: { harnessId: 'pi', nativeSessionId: 'historical', formatVersion: 1 }, usage: { contextUsedTokens: 27000, contextWindowTokens: 100000, totalTokens: 50000 } });
+    assert.equal(ctx.harness.runner.live.has('source'), false);
+    assert.deepEqual(await ctx.harness.quota({ sessionId: 'source' }), accountQuota(piAccountSnapshot(JSON.parse(ACCOUNT)), 'pi'));
+    assert.deepEqual(await ctx.harness.usage({ sessionId: 'source' }), { contextUsedTokens: 27000, contextWindowTokens: 100000, totalTokens: 50000 });
+    await ctx.harness.quota({ sessionId: 'source' });
+    const entries = await f.entries();
+    const probes = entries.filter(entry => entry.argv?.includes('--no-session'));
+    assert.equal(probes.length, 1, '首次只读探测，后续读取复用缓存');
+    assert.equal(entries.some(entry => entry.command === 'prompt'), false, '不能为读取额度调用模型');
+    assert.equal(ctx.harness.runner.live.has('source'), false, '不启动或续跑历史对话');
+  } finally { await ctx.fiber.dispose(); await f.close(); }
+});
+
+test('Pi 非 ChatGPT 模型不读取或显示 GPT 额度', async () => {
+  const f = await fixture({ PI_FAKE_PROBE_ACCOUNT: ACCOUNT });
+  const ctx = await quotaService(f.root, f.adapter);
+  try {
+    const binding = await ctx.harness.bindings.read('source');
+    await ctx.harness.bindings.write({ ...binding, model: modelRef('anthropic/claude') });
+    assert.equal(await ctx.harness.quota({ sessionId: 'source' }), null);
+    assert.equal((await f.entries()).some(entry => entry.argv?.includes('--no-session')), false);
+  } finally { await ctx.fiber.dispose(); await f.close(); }
+});
+
+test('Pi 初始额度查询使用自己的 OAuth 账户，只读官方接口，失败或无凭据不伪造数据', async () => {
+  const { readAccount } = await import('../dist/pi-account-usage.mjs');
+  const token = 'header.' + Buffer.from(JSON.stringify({ 'https://api.openai.com/auth': { chatgpt_account_id: 'pi-account' } })).toString('base64url') + '.signature';
+  const calls = [];
+  const request = async (url, init) => {
+    calls.push({ url, init });
+    return { ok: true, json: async () => ({ plan_type: 'prolite', rate_limit: { primary_window: { used_percent: 4, limit_window_seconds: 604800, reset_at: 1796889722 }, secondary_window: { used_percent: 37, limit_window_seconds: 18000, reset_at: 1796807522 } } }) };
+  };
+  assert.deepEqual(await readAccount(token, request), { ...JSON.parse(ACCOUNT), secondary: { usedPercent: 37, windowMinutes: 300, resetsAt: 1796807522 } });
+  assert.equal(calls[0].url, 'https://chatgpt.com/backend-api/wham/usage');
+  assert.deepEqual(calls[0].init.headers, { authorization: `Bearer ${token}`, 'chatgpt-account-id': 'pi-account' });
+  assert.equal(calls[0].init.redirect, 'error');
+  assert.equal(calls[0].init.method ?? 'GET', 'GET');
+  assert.ok(calls[0].init.signal instanceof AbortSignal);
+  const unused = () => assert.fail('无凭据不能联网');
+  for (const invalid of [undefined, '', 'not-jwt', 'header.e30.signature']) assert.equal(await readAccount(invalid, unused), null);
+  assert.equal(await readAccount(token, async () => ({ ok: false })), null);
+  assert.equal(await readAccount(token, async () => { throw new Error('offline'); }), null);
+  assert.equal(await readAccount(token, async () => ({ ok: true, json: async () => ({ plan_type: 'plus' }) })), null);
+});
+
+test('Pi 只读探测模式无凭据或读取失败也会退出，且不注册模型响应钩子', async () => {
+  const { default: accountUsage } = await import('../dist/pi-account-usage.mjs');
+  const saved = process.env.DSH_PI_ACCOUNT_PROBE;
+  try {
+    for (const fail of [false, true]) {
+      process.env.DSH_PI_ACCOUNT_PROBE = '1';
+      const handlers = new Map();
+      accountUsage({ on: (event, handler) => handlers.set(event, handler) });
+      assert.equal(process.env.DSH_PI_ACCOUNT_PROBE, undefined);
+      assert.deepEqual([...handlers.keys()], ['session_start']);
+      let exits = 0;
+      const ctx = { modelRegistry: { getApiKeyForProvider: async provider => { assert.equal(provider, 'openai-codex'); if (fail) throw new Error('auth unavailable'); return undefined; } },
+        ui: { setStatus: () => assert.fail('读取失败不能推送假额度') }, shutdown: () => { exits++; } };
+      await handlers.get('session_start')({}, ctx).catch(error => { assert.equal(error.message, 'auth unavailable'); });
+      assert.equal(exits, 1);
+    }
+  } finally { if (saved === undefined) delete process.env.DSH_PI_ACCOUNT_PROBE; else process.env.DSH_PI_ACCOUNT_PROBE = saved; }
+});
 
 test('Pi 完整额度推送可首次建立缓存，替换旧窗口并抵御尚未完成的空探测', async () => {
   const snapshot = accountQuota(piAccountSnapshot(JSON.parse(ACCOUNT)), 'pi');

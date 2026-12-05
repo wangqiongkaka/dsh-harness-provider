@@ -68,11 +68,6 @@ const quietBypassNotice = {
         if (source.split(seam).length !== 2) throw new Error('pi-acp model id seam changed');
         source = source.replace(seam, patched);
       }
-      // Pi prefixes every model name with its provider (`openai-codex/GPT-6.1 Sol`); DSH already names the Harness on the
-      // chip to the left, so the bare display name keeps the chip short like Codex's and Claude's.
-      const nameSeam = '      name: `${provider}/${name}`,';
-      if (source.split(nameSeam).length !== 2) throw new Error('pi-acp model name seam changed');
-      source = source.replace(nameSeam, '      name,');
       // The bundled account extension reports the subscription windows through `ui.setStatus`, the one fire-and-forget
       // record pi emits in rpc mode; carry it as `usage_update._meta.dshAccount` the way Claude's rate limits ride on `_meta`.
       const statusSeam = '    if (method === "notify") {';

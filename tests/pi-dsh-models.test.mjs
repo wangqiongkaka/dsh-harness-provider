@@ -92,8 +92,8 @@ test('Pi 选 DSH 模型时带扩展启动在该模型上：目录不重复，不
     // The selected effort rides on the gateway URL.
     assert.match(launch.gateway, new RegExp(`/thinking/${high}$`));
     assert.deepEqual([session.initialState.effectiveModel?.id, session.initialState.effectiveThinkingOptionId], [m1, high]);
-    // pi-acp lists a DSH model by its bare id and a native model by its bare display name.
-    assert.deepEqual(session.inspect().catalog.models.map(model => model.ref.id === m1 ? 'm1' : model.label), ['Own', 'm1']);
+    // Native menu names keep their provider prefix; DSH models keep their configured labels.
+    assert.deepEqual(session.inspect().catalog.models.map(model => model.ref.id === m1 ? 'm1' : model.label), ['own/Own', 'm1']);
     assert.equal((await entries()).some(entry => entry.command === 'set_model'), false);
     await session.close();
 

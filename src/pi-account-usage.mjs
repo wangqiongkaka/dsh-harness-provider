@@ -1,8 +1,5 @@
-// A pi extension the plugin loads with `--extension` in every Pi session. Pi's openai-codex provider reads no
-// subscription quota itself: the ChatGPT windows ride on the response headers of each model request, which Pi drops.
-// `after_provider_response` still sees them, so the extension forwards them to the client through `ctx.ui.setStatus`,
-// the one fire-and-forget record pi emits in rpc mode; pi-acp turns that record into `usage_update._meta.dshAccount`.
-// Other providers send no such headers and the extension stays silent, so nothing changes for them.
+// Pi forwards ChatGPT quota headers during turns. A separate no-session probe reads the same account's quota
+// without a model request, so opening history works before the next turn. Credentials stay inside Pi.
 const STATUS_KEY = 'dsh-account';
 const percent = value => {
   const text = String(value ?? '').trim();
@@ -41,7 +38,42 @@ export function accountOf(headers) {
   return { ...(plan ? { plan } : {}), primary, ...(secondary ? { secondary } : {}) };
 }
 
+/** Read the signed-in Pi account without sending a model prompt or following redirects with its credential. */
+export async function readAccount(token, request = fetch) {
+  try {
+    if (typeof token !== 'string' || token.split('.').length !== 3) return null;
+    const payload = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString('utf8'));
+    const accountId = payload?.['https://api.openai.com/auth']?.chatgpt_account_id;
+    if (typeof accountId !== 'string' || !accountId.trim()) return null;
+    const response = await request('https://chatgpt.com/backend-api/wham/usage', {
+      headers: { authorization: `Bearer ${token}`, 'chatgpt-account-id': accountId },
+      redirect: 'error', signal: AbortSignal.timeout(10000),
+    });
+    if (!response.ok) return null;
+    const raw = await response.json();
+    const headers = { 'x-codex-plan-type': raw?.plan_type };
+    for (const kind of ['primary', 'secondary']) {
+      const window = raw?.rate_limit?.[`${kind}_window`];
+      headers[`x-codex-${kind}-used-percent`] = window?.used_percent;
+      headers[`x-codex-${kind}-window-minutes`] = window?.limit_window_seconds / 60;
+      headers[`x-codex-${kind}-reset-at`] = window?.reset_at;
+    }
+    return accountOf(headers);
+  } catch { return null; }
+}
+
 export default function accountUsage(pi) {
+  const probe = process.env.DSH_PI_ACCOUNT_PROBE === '1';
+  delete process.env.DSH_PI_ACCOUNT_PROBE;
+  if (probe) {
+    pi.on('session_start', async (_event, ctx) => {
+      try {
+        const account = await readAccount(await ctx.modelRegistry.getApiKeyForProvider('openai-codex'));
+        if (account) ctx.ui.setStatus(STATUS_KEY, JSON.stringify(account));
+      } finally { ctx.shutdown(); }
+    });
+    return;
+  }
   pi.on('after_provider_response', async (event, ctx) => {
     if (!ctx.hasUI) return;
     const account = accountOf(event?.headers);

@@ -15,7 +15,7 @@ async function clientBundle() {
  const nodePaths = [dirname(dirname(require.resolve('react/package.json'))), dirname(dirname(require.resolve('react-dom/package.json')))];
  const source = await readFile('src/client.tsx', 'utf8');
  const bundle = await build({
-  stdin: { contents: `${source}\nexport { QuotaChip, styles, zh };\nexport { createRoot } from 'react-dom/client';\nexport { createElement, useSyncExternalStore } from 'react';`, resolveDir: resolve('src'), loader: 'tsx' },
+  stdin: { contents: `${source}\nexport { QuotaChip, styles, zh, en };\nexport { createRoot } from 'react-dom/client';\nexport { createElement, useSyncExternalStore } from 'react';`, resolveDir: resolve('src'), loader: 'tsx' },
   bundle: true, write: false, platform: 'browser', format: 'iife', globalName: 'HarnessProvider', jsx: 'automatic', nodePaths, logLevel: 'warning', external: ['@deepseek-ai/dsh-client-ui-primitives'],
  });
  return 'window.require = () => ({});\n' + bundle.outputFiles[0].text;
@@ -198,6 +198,64 @@ test('only the visible main-view Harness session reports itself viewed', async (
 });
 
 // Opening a menu reloads its directory; picking from it must still land the answer and free the control.
+test('Pi 模型菜单保留完整服务商名称，仅输入栏按钮精简，DSH 名称不截断', async () => {
+ const script = await clientBundle(), browser = await chromium.launch({ headless: true });
+ try {
+  const page = await browser.newPage({ viewport: { width: 390, height: 420 } });
+  page.setDefaultTimeout(3000);
+  await page.setContent('<style>body{margin:24px;font:14px sans-serif}#root{position:fixed;left:24px;right:24px;bottom:24px;display:flex;justify-content:flex-end}</style><div id="root"></div>');
+  await page.addScriptTag({ content: script });
+  await page.evaluate(() => {
+   const { createElement, createRoot, HarnessModel, styles, zh, en } = window.HarnessProvider;
+   document.head.append(Object.assign(document.createElement('style'), { textContent: styles }));
+   const entries = [{ id: 'native', label: 'openai-codex/GPT-6.1 Sol' }, { id: 'other', label: 'openai/GPT-6.1 Sol' }, { id: 'dsh~fixture', label: '团队/私有模型' }].map(model => ({ ...model, resolved: null, thinkingOptionIds: ['high'] }));
+   const state = { harness: 'pi', model: null, thinking: 'high', configs: {}, recoveryRequired: false };
+   const view = { state, locale: 'zh', selected: [], render() {
+    const words = view.locale === 'zh' ? zh : en;
+    root.render(createElement(HarnessModel, { sessionId: 's1', locked: false, useSessions: pick => pick({ byId: {} }), subscribe: () => () => {}, t: key => words[key] ?? key,
+     read: async () => ({ ...state }), models: async () => ({ models: entries, defaultModel: entries[0], thinkingOptions: [{ id: 'high', label: 'High' }], defaultThinkingOptionId: 'high', configOptions: [] }),
+     selectModel: async (_id, model) => { state.model = model; view.selected.push(model); return { ...state }; }, selectThinking: async () => ({ ...state }), selectConfig: async () => ({ ...state }),
+    }));
+   } };
+   const root = createRoot(document.getElementById('root'));
+   window.__piMenu = view; view.render();
+  });
+  const trigger = page.locator('.hp-model-seat > .hp-anchor > button');
+  await page.waitForFunction(() => document.querySelector('.hp-chip-label')?.textContent === 'GPT-6.1 Sol');
+  assert.match(await trigger.getAttribute('title'), /openai-codex\/GPT-6.1 Sol/);
+  await trigger.click();
+  await page.getByRole('menuitem', { name: '模型', exact: false }).click();
+  const native = page.getByRole('menuitemradio', { name: 'openai-codex/GPT-6.1 Sol', exact: true });
+  assert.equal(await native.getAttribute('aria-checked'), 'true');
+  await page.getByRole('menuitemradio', { name: 'openai/GPT-6.1 Sol', exact: true }).waitFor();
+  await mkdir('.cache', { recursive: true });
+  for (const locale of ['zh', 'en']) {
+   await page.evaluate(locale => { window.__piMenu.locale = locale; window.__piMenu.render(); }, locale);
+   for (const theme of ['dark', 'light']) {
+    await page.evaluate(theme => {
+     const dark = theme === 'dark';
+     const tokens = { '--dsw-alias-label-primary': dark ? '#eee' : '#222', '--dsw-alias-label-secondary': dark ? '#bbb' : '#555', '--dsw-alias-label-tertiary': dark ? '#aaa' : '#666', '--dsw-specific-menu': dark ? '#29292c' : '#f3f3f3', '--dsw-alias-interactive-bg-hover': dark ? '#3b3b3e' : '#ddd' };
+     for (const [key, value] of Object.entries(tokens)) document.documentElement.style.setProperty(key, value);
+     document.body.style.background = dark ? '#1b1b1b' : '#fff'; document.body.style.color = dark ? '#eee' : '#222';
+    }, theme);
+    for (const width of [390, 1000]) {
+     await page.setViewportSize({ width, height: 420 });
+     const box = await page.getByRole('menu').boundingBox();
+     assert.ok(box.x >= 0 && box.x + box.width <= width, '菜单不能超出屏幕');
+     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+     await page.screenshot({ path: resolve(`.cache/pi-model-menu-${locale}-${theme}-${width}.png`) });
+    }
+   }
+  }
+  await page.getByRole('menuitemradio', { name: 'openai/GPT-6.1 Sol', exact: true }).click();
+  assert.deepEqual(await page.evaluate(() => window.__piMenu.selected), ['other']);
+  assert.equal(await trigger.locator('.hp-chip-label').textContent(), 'GPT-6.1 Sol');
+  await trigger.click(); await page.getByRole('menuitem', { name: 'Model', exact: false }).click();
+  await page.getByRole('menuitemradio', { name: '团队/私有模型', exact: true }).click();
+  assert.equal(await trigger.locator('.hp-chip-label').textContent(), '团队/私有模型');
+ } finally { await browser.close(); }
+});
+
 test('picking from the permission menu shows the new mode and leaves the control usable', async () => {
  const script = await clientBundle();
  const browser = await chromium.launch({ headless: true });

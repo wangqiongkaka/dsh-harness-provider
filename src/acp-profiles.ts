@@ -377,7 +377,21 @@ export function piProfile(settings: SettingsSource = defaultSettings, environmen
       currentModeId: discussion ? 'plan' : 'default',
       availableModes: [{ id: 'default', name: '完全访问', _meta: { kind: 'full_access' } }, { id: 'auto-read', name: '只读免问' }, { id: 'ask', name: '逐条确认' }, { id: 'plan', name: '只读讨论' }],
     }),
-    // The windows arrive on `usage_update` after each reply; `inspectAccount` has nothing to read before the first one.
+    // A no-session Pi process owns credential refresh and exits after reading quota; no prompt or model request.
+    inspectAccount: async () => {
+      const env = withNodeOnPath(withUserShellEnvironment({ ...environment }));
+      const { stdout } = await promisify(execFile)(command(env), ['--mode', 'rpc', '--no-session', '--no-extensions', '--no-skills', '--no-prompt-templates', '--extension', bundled('pi-account-usage.mjs')],
+        { env: { ...env, DSH_PI_ACCOUNT_PROBE: '1' }, timeout: settings().requestTimeoutSeconds * 1000, maxBuffer: 1024 * 1024 });
+      for (const line of stdout.split('\n')) {
+        try {
+          const event = JSON.parse(line);
+          if (event.type !== 'extension_ui_request' || event.method !== 'setStatus' || event.statusKey !== 'dsh-account') continue;
+          const account = piAccountSnapshot(JSON.parse(event.statusText));
+          if (account) return account;
+        } catch { /* Ignore Pi startup output and unrelated extension records. */ }
+      }
+      return null;
+    },
     accountUpdate: meta => piAccountSnapshot(meta.dshAccount),
     // The gate is a launch flag, so any change of policy takes a new pi process; the next turn resumes on it.
     permissionRestarts: (from, to) => PI_GATE_POLICY[from] !== PI_GATE_POLICY[to],

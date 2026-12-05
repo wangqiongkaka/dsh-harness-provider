@@ -1415,6 +1415,7 @@ export function HarnessModel({ sessionId, locked, useSessions, read, models, sel
   const shown = modelEntry ?? (state.model ? undefined : catalog?.defaultModel ?? undefined);
   const modelLabel = state.model ? shown?.label ?? state.model : catalog ? shown?.label ?? t('defaultModel') : t('loading');
   const modelTitle = shown?.resolved && shown.resolved !== modelLabel ? `${modelLabel} (${shown.resolved})` : modelLabel;
+  const triggerLabel = state.harness === 'pi' && !shown?.id.startsWith('dsh~') ? modelLabel.replace(/^[^/]+\//u, '') : modelLabel;
   const efforts = (catalog?.thinkingOptions ?? []).filter(option => !modelEntry?.thinkingOptionIds || modelEntry.thinkingOptionIds.includes(option.id));
   const effective = state.thinking ?? catalog?.defaultThinkingOptionId ?? null;
   const effortOption = efforts.find(option => option.id === effective);
@@ -1425,7 +1426,7 @@ export function HarnessModel({ sessionId, locked, useSessions, read, models, sel
     <div className="hp-anchor">
       <button type="button" className="hp-chip" aria-label={t('model')} aria-haspopup="menu" aria-expanded={open} title={effortText ? `${modelTitle} · ${effortText}` : modelTitle}
         disabled={disabled} onClick={() => { if (open) close(); else { setPane('root'); setOpen(true); } }}>
-        <span className="hp-chip-label">{modelLabel}</span>
+        <span className="hp-chip-label">{triggerLabel}</span>
         {effortText && <span className="hp-chip-effort">· {effortText}</span>}
         <Chevron open={open} />
       </button>

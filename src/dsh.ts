@@ -2003,7 +2003,14 @@ export class HarnessService extends TypertRemoteService {
       if (this.usesDshModels(binding.harness) && isDshModel(binding.model)) [provider, selectedModel] = dshModelRoute(binding.model!.id);
       // An external Harness probe spawns a throwaway CLI process, so reads answer the cached snapshot and only a
       // missing or reset snapshot, or a finished turn of a Harness that pushes nothing (in the background), starts a probe.
-      else return this.harnessQuota(binding.harness)?.read() ?? null;
+      else {
+        if (this.kindOf(binding.harness) === 'pi') {
+          const inspection = binding.model ? undefined : await this.inspection(binding);
+          const model = binding.model ?? (inspection && !('error' in inspection) ? inspection.catalog.defaultModel : undefined);
+          if (!model || !modelValue(model).startsWith('openai-codex/')) return null;
+        }
+        return this.harnessQuota(binding.harness)?.read() ?? null;
+      }
     }
     const selection = this.ctx.get('sessionProjections')?.stateOf(agent.session, 'modelSelection');
     provider ??= selection?.pending?.provider ?? selection?.lastUsed?.provider ?? agent.session.requestHeader()?.config.provider

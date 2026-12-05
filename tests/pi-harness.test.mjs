@@ -142,8 +142,8 @@ test('Pi 经内置 pi-acp 运行：DSH 说明进系统提示，思考档位不�
     assert.deepEqual(inspection.permissionModes.modes.map(mode => mode.id), ['default', 'auto-read', 'ask', 'plan']);
     assert.deepEqual(inspection.permissionModes.modes.filter(mode => mode.dangerous).map(mode => mode.id), ['default']);
     assert.deepEqual(inspection.catalog.thinkingOptions.map(option => option.id), ['off', 'low', 'high']);
-    // pi-acp prefixes names with the provider; DSH shows the bare name, the Harness chip already names the provider.
-    assert.deepEqual(inspection.catalog.models.map(model => model.label), ['M1', 'M2']);
+    // The catalog keeps provider names; only the composer trigger shortens them.
+    assert.deepEqual(inspection.catalog.models.map(model => model.label), ['fake/M1', 'fake/M2']);
     assert.equal(session.initialState.effectivePermissionModeId, 'default');
     assert.equal(session.initialState.effectiveThinkingOptionId, 'high');
 
