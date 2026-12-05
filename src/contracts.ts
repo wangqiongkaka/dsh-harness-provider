@@ -48,6 +48,8 @@ export const supportsModelConfig = (harness: string, model: string | undefined, 
 };
 
 export type JsonValue = z.infer<ReturnType<typeof z.json>>;
+export const modelStatusSchema = z.object({ status: z.enum(['green', 'yellow', 'red', 'gray']), updatedAt: z.string().optional() });
+export type ModelStatus = z.infer<typeof modelStatusSchema>;
 export const nativeSessionRefSchema = z.strictObject({
   harnessId: harnessIdSchema, nativeSessionId: opaqueId, locator: z.json().optional(), formatVersion: z.literal(1),
 });

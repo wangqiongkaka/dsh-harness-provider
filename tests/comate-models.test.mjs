@@ -14,6 +14,15 @@ const rows = [
   { model: '双域模型', model_scope: 'both', capability: { capability_set: ['support_codex'] } },
 ];
 
+test('Comate 模型目录保留服务端繁忙度与更新时间', async t => {
+  const { models, home } = await fixture(t);
+  const status = { status: 'yellow', updated_at: '2026-12-05 16:00:00' };
+  rows[0].model_status = status;
+  try {
+    for (const kind of ['codex', 'claude-code']) assert.deepEqual((await models.models(kind, home))[0].model_status, status);
+  } finally { delete rows[0].model_status; }
+});
+
 test('Ducc 与 Ducx 配置档从 Comate 获取目录，独立于原生 CLI 的精简列表', async () => {
   for (const [kind, factory] of [['codex', codexProfile], ['claude-code', claudeProfile]]) {
     const calls = [];
@@ -27,13 +36,21 @@ test('Ducc 与 Ducx 配置档从 Comate 获取目录，独立于原生 CLI 的�
   assert.equal(official.spawn({ DSH_COMATE_MODELS: 'stale', SHELL: '/bin/false' }).env.DSH_COMATE_MODELS, undefined);
 });
 
-async function fixture(t, external = true) {
+async function fixture(t, external = true, daemon = false) {
   const { ComateModels } = await import('../dist/comate-models.js');
   const home = await mkdtemp(join(tmpdir(), 'comate-models-'));
   t.after(() => rm(home, { recursive: true, force: true }));
   const directory = join(home, '.comate/extensions/baiducomate.comate-4.13.4/dist');
   await mkdir(directory, { recursive: true });
-  await writeFile(join(directory, 'setting.js'), `getModelsAllApi=()=>({Authorization:"fixture-catalog"});getTokenApi=()=>({Authorization:"fixture-token"});getAvailableModelsApi=()=>({url:\`http://stack.test/api/rest/v1/model/visible?username=\${n}&repo=\${t}\`,"x-auth-client-token":"fixture-stack"});`);
+  if (daemon) {
+    await mkdir(join(directory, 'agent-daemon'), { recursive: true });
+    await writeFile(join(directory, 'agent-daemon/cli.cjs'), `throw new Error('安装包代码不得执行');
+const modules={12(a,b,c){"use strict";c.d(b,{KEY:()=>value});const value="fixture-daemon-token";},
+13(a,b,c){"use strict";c.d(b,{KEY:()=>decoy});const decoy="wrong-token";},
+14(a,b,c){"use strict";var api=c(12);async function request(){return fetch(base+"/api/claudeCode/openapi/get_token",{headers:{Authorization:api.KEY},body:JSON.stringify({name:user})});}}};`);
+  } else {
+    await writeFile(join(directory, 'setting.js'), `getModelsAllApi=()=>({Authorization:"fixture-catalog"});getTokenApi=()=>({Authorization:"fixture-token"});getAvailableModelsApi=()=>({url:\`http://stack.test/api/rest/v1/model/visible?username=\${n}&repo=\${t}\`,"x-auth-client-token":"fixture-stack"});`);
+  }
   execFileSync('git', ['init', '-q', home]);
   execFileSync('git', ['-C', home, 'remote', 'add', 'origin', 'git@icode.baidu.com:baidu/team/project.git']);
   const calls = [];
@@ -50,6 +67,15 @@ async function fixture(t, external = true) {
   });
   return { models, home, calls, fail: () => { failure = true; }, account: value => { username = value; } };
 }
+
+test('Comate 升级移除 setting.js 后，Ducc 和 Ducx 从 daemon 共享模块读取目录认证', async t => {
+  const { models, home, calls } = await fixture(t, true, true);
+  assert.deepEqual((await models.models('codex', home)).map(row => row.model), ['gpt-6.2-sol', '内部模型', '双域模型']);
+  assert.deepEqual((await models.models('claude-code', home)).map(row => row.model), rows.map(row => row.model));
+  assert.equal(calls[0].options.headers.Authorization, 'fixture-daemon-token');
+  assert.equal(calls[2].options.headers.Authorization, 'fixture-daemon-token');
+  assert.equal(calls[3].options.headers.Authorization, 'fixture-daemon-token');
+});
 
 test('Ducx 与 Comate 设置页一致：全量目录按 support_codex 和当前仓库的外部模型权限筛选', async t => {
   const { models, home, calls } = await fixture(t);

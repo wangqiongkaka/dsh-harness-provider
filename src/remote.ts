@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import type { InvocationDescriptor } from '@deepseek-ai/dsh-typert-protocol';
-import { EXTERNAL_HARNESS_ID_PATTERN, HARNESS_SELECTION_PATTERN } from './contracts.js';
+import { EXTERNAL_HARNESS_ID_PATTERN, HARNESS_SELECTION_PATTERN, modelStatusSchema } from './contracts.js';
 
 /** The profile entry id `cordis.patch.yml` installs this plugin under; DSH Settings addresses its form by it. */
 export const SETTINGS_ENTRY = 'harness-plugin';
@@ -47,7 +47,7 @@ export const directoriesRequest = address.extend({ path: z.string().min(1).max(4
 export const directoriesSchema = z.object({ path: z.string(), parent: z.string().nullable(), entries: z.array(z.object({ name: z.string(), path: z.string() })), truncated: z.boolean() });
 export const modelsSchema = z.object({
   models: z.array(z.object({ id: z.string(), label: z.string(), resolved: z.string().nullable(), thinkingOptionIds: z.array(z.string()).nullable(),
-    billingMultiplier: z.number().finite().nonnegative().nullable().optional() })),
+    billingMultiplier: z.number().finite().nonnegative().nullable().optional(), modelStatus: modelStatusSchema.optional() })),
   /** What the Harness runs when no model is picked here: its own CLI configuration. */
   defaultModel: z.object({ id: z.string(), label: z.string(), resolved: z.string().nullable() }).nullable(),
   thinkingOptions: z.array(z.object({ id: z.string(), label: z.string() })),
@@ -69,8 +69,8 @@ export const quotaWindowSchema = z.object({
 /** Account quota of whatever serves the session's model: rolling windows, a prepaid balance, or nothing known. */
 export const quotaSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('windows'), source: z.string(), plan: z.string().nullable(), windows: z.array(quotaWindowSchema) }),
-  z.object({ kind: z.literal('balance'), source: z.string(), currency: z.string(), total: z.string(), granted: z.string(), toppedUp: z.string(), multipliers: z.record(z.string(), z.number()).optional(), selectedModel: z.string().optional() }),
-  z.object({ kind: z.literal('multipliers'), source: z.string(), multipliers: z.record(z.string(), z.number()), selectedModel: z.string().optional() }),
+  z.object({ kind: z.literal('balance'), source: z.string(), currency: z.string(), total: z.string(), granted: z.string(), toppedUp: z.string(), multipliers: z.record(z.string(), z.number()).optional(), modelStatuses: z.record(z.string(), modelStatusSchema).optional(), selectedModel: z.string().optional() }),
+  z.object({ kind: z.literal('multipliers'), source: z.string(), multipliers: z.record(z.string(), z.number()), modelStatuses: z.record(z.string(), modelStatusSchema).optional(), selectedModel: z.string().optional() }),
 ]).nullable();
 /** Sidebar marks: the Harness of each listed session and whether it was delegated, read from bindings only (no agent load, no remembered-Harness binding). */
 export const harnessesRequest = z.object({ sessionIds: z.array(z.string().min(1)).max(1000) }).strict();
