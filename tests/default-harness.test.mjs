@@ -100,7 +100,7 @@ createRoot(document.querySelector('#root')).render(<App />);
     const choose = async label => { await select.click(); await menu.getByRole('menuitemradio', {name: label}).click(); await expect(menu).toHaveCount(0); };
     await expect(select).toHaveText('沿用上次选择');
     await select.click();
-    assert.deepEqual(await menu.getByRole('menuitemradio').allTextContents(), ['沿用上次选择', 'DSH 原生', 'Codex', 'Claude Code', 'Antigravity']);
+    assert.deepEqual(await menu.getByRole('menuitemradio').allTextContents(), ['沿用上次选择', 'DSH 原生', 'Codex', 'Claude Code', 'Antigravity', 'Pi']);
     await expect(menu.getByRole('menuitemradio', {checked: true})).toHaveText('沿用上次选择');
     const [button, list] = [await select.boundingBox(), await menu.boundingBox()];
     assert.ok(list.y >= button.y + button.height, '菜单应在按钮下方展开');
@@ -111,17 +111,34 @@ createRoot(document.querySelector('#root')).render(<App />);
       const [box, hint, group] = await Promise.all([row, row.locator('.hp-set-title'), row.getByRole('group')].map(item => item.boundingBox()));
       assert.ok(group.y >= hint.y + hint.height && Math.abs(group.x - box.x) < 1, title + ' 的多选控件应在标题下方左对齐');
     }
-    const help = page.getByRole('button', {name: '空闲回收（秒） 说明'});
-    const tip = page.getByRole('tooltip');
-    await expect(page.getByText('会话不在屏幕上且空闲超过该时长')).toHaveCount(0);
-    await help.hover();
-    await expect(tip).toContainText('会话不在屏幕上且空闲超过该时长');
-    await page.mouse.move(0, 0);
-    await expect(tip).toHaveCount(0);
-    await help.click();
-    await expect(tip).toBeVisible();
-    await page.keyboard.press('Escape');
-    await expect(tip).toHaveCount(0);
+    // Explanations stay under each title instead of behind a "?"; numbers carry their unit beside the box.
+    const idle = page.locator('.hp-set-row').filter({hasText: '空闲回收'});
+    await expect(idle.locator('.hp-set-hint')).toContainText('会话不在屏幕上且空闲超过该时长');
+    await expect(page.getByRole('tooltip')).toHaveCount(0);
+    await expect(idle.getByRole('textbox', {name: '空闲回收（秒）', exact: true})).toHaveValue(String(defaultSettings().idleCloseSeconds));
+    await expect(idle.locator('.hp-set-unit')).toContainText('秒');
+    await expect(page.locator('.hp-set-saved')).toHaveText('已自动保存');
+    // Settings a native process reads only at start say so where they are, not in the intro.
+    await expect(page.locator('.hp-set-row').filter({hasText: '进展反馈说明'}).last().locator('.hp-set-badge')).toHaveText('下次启动生效');
+    await expect(page.locator('.hp-set-intro').first()).not.toContainText('下次启动');
+    // Advanced starts folded; opening it shows the eleven numbers and the debug-output callout.
+    const fold = page.getByRole('button', {name: /超时、缓存与上限/});
+    await expect(fold).toHaveAttribute('aria-expanded', 'false');
+    await expect(fold).toContainText('11 项');
+    await expect(page.getByRole('textbox', {name: 'ACP 请求超时（秒）'})).toHaveCount(0);
+    await fold.click();
+    await expect(fold).toHaveAttribute('aria-expanded', 'true');
+    await expect(page.locator('.hp-set-field')).toHaveCount(11);
+    await expect(page.getByRole('textbox', {name: '讨论等待上限（分钟）'})).toBeVisible();
+    await expect(page.locator('.hp-set-field').filter({hasText: '讨论等待上限'}).locator('.hp-set-badge')).toHaveText('下次启动生效');
+    await expect(page.locator('.hp-set-warn').filter({hasText: 'ACP 调试输出'}).getByRole('switch', {name: 'ACP 调试输出'})).toBeVisible();
+    // The group buttons scroll to their section without touching the location hash.
+    const nav = page.getByRole('navigation', {name: '设置分组'});
+    assert.deepEqual(await nav.getByRole('button').allTextContents(), ['会话', '委派与讨论', '进展反馈', '高级']);
+    await nav.getByRole('button', {name: '高级'}).click();
+    await expect.poll(() => page.evaluate(() => scrollY)).toBeGreaterThan(0);
+    assert.equal(await page.evaluate(() => location.hash), '');
+    await page.evaluate(() => scrollTo(0, 0));
     for (const width of [390, 1280]) {
       await page.setViewportSize({width, height: 850});
       await choose('Antigravity');
@@ -132,8 +149,11 @@ createRoot(document.querySelector('#root')).render(<App />);
       await page.screenshot({path: resolve('.cache/default-harness-' + (width === 390 ? 'mobile' : 'desktop') + '.png')});
       await page.keyboard.press('Escape');
       const reset = page.locator('.hp-set-row').filter({has: select}).getByRole('button', {name: '恢复默认'});
-      await expect(reset).toHaveText('');
-      assert.ok((await reset.boundingBox()).width <= 20, '恢复默认应为图标按钮');
+      await expect(reset).toHaveText('恢复默认');
+      // A switch stays beside its title even on a phone.
+      const report = page.locator('.hp-set-row').filter({hasText: '委派默认回传'});
+      const [copy, toggle] = await Promise.all([report.locator('.hp-set-copy'), report.getByRole('switch')].map(item => item.boundingBox()));
+      assert.ok(toggle.y < copy.y + copy.height && toggle.x >= copy.x + copy.width, width + 'px 下开关应与标题同行');
       await reset.click();
       await expect(select).toHaveText('沿用上次选择');
     }
@@ -141,5 +161,7 @@ createRoot(document.querySelector('#root')).render(<App />);
     assert.deepEqual(await page.evaluate(() => window.writes.at(-1)), ['defaultHarness', 'claude-code']);
     await page.evaluate(() => window.readonly());
     await expect(select).toBeDisabled();
+    await expect(page.locator('.hp-set-saved')).toHaveCount(0);
+    await expect(page.getByRole('note')).toHaveText('当前连接不能修改配置，以下内容只读。');
   } finally { await browser.close(); }
 });

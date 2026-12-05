@@ -401,8 +401,8 @@ createRoot(document.querySelector('#root')).render(<App />);`,
 
     const delegateRow = page.locator('.hp-set-row').filter({ hasText: '委派默认目标' });
     const discussRow = page.locator('.hp-set-row').filter({ hasText: '讨论默认参与者' });
-    assert.deepEqual(await delegateRow.getByRole('checkbox').allTextContents(), ['DSH 原生', 'Codex', 'Claude Code', 'Antigravity']);
-    assert.deepEqual(await discussRow.getByRole('checkbox').allTextContents(), ['DSH 原生', 'Codex', 'Claude Code', 'Antigravity']);
+    assert.deepEqual(await delegateRow.getByRole('checkbox').allTextContents(), ['DSH 原生', 'Codex', 'Claude Code', 'Antigravity', 'Pi']);
+    assert.deepEqual(await discussRow.getByRole('checkbox').allTextContents(), ['DSH 原生', 'Codex', 'Claude Code', 'Antigravity', 'Pi']);
     await expect(discussRow.getByRole('checkbox', { name: 'DSH 原生' })).toBeDisabled();
     await expect(discussRow.getByRole('checkbox', { name: 'Antigravity' })).toBeEnabled();
 
