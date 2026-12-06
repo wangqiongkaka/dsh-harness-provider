@@ -94,7 +94,7 @@ const zh = {
   'sync.poll': '每 60 秒同步', 'sync.turn': '每轮对话后同步',
   'window.five_hour': '5 小时', 'window.seven_day': '本周', 'window.weekly': '本周', 'window.monthly': '本月', 'window.month_total': '月度总额度', 'window.month_code': '月度编程额度', 'window.unknown': '额度',
   'window.5-hour window': '5 小时', 'window.7-day window': '本周', 'window.Opus · 7-day': 'Opus 本周', 'window.Sonnet · 7-day': 'Sonnet 本周',
-  'window.OAuth apps · 7-day': 'OAuth 应用本周',
+  'window.OAuth apps · 7-day': 'OAuth 应用本周', 'window.reclaude_seat': '席位本周',
   'window.Gemini Models · Five Hour Limit': 'Gemini 5 小时', 'window.Gemini Models · Weekly Limit': 'Gemini 本周',
   'window.Claude and GPT models · Five Hour Limit': 'Claude / GPT 5 小时', 'window.Claude and GPT models · Weekly Limit': 'Claude / GPT 本周',
   subagents: '子代理', subagentsDescription: '查看子代理的运行状态和内容',
@@ -169,7 +169,7 @@ const en: Record<keyof typeof zh,string> = {
   balanceTopped:'Topped up', balanceGranted:'Granted', quotaSource:'{source} · {sync}',
   'sync.poll':'synced every 60s', 'sync.turn':'synced per turn',
   'window.five_hour':'5-hour', 'window.seven_day':'Weekly', 'window.weekly':'Weekly', 'window.monthly':'Monthly', 'window.month_total':'Monthly total', 'window.month_code':'Monthly coding', 'window.unknown':'Quota',
-  'window.5-hour window':'5-hour', 'window.7-day window':'Weekly', 'window.Opus · 7-day':'Opus weekly', 'window.Sonnet · 7-day':'Sonnet weekly',
+  'window.5-hour window':'5-hour', 'window.7-day window':'Weekly', 'window.Opus · 7-day':'Opus weekly', 'window.Sonnet · 7-day':'Sonnet weekly', 'window.reclaude_seat':'Seat weekly',
   'window.OAuth apps · 7-day':'OAuth apps weekly',
   'window.Gemini Models · Five Hour Limit':'Gemini 5-hour', 'window.Gemini Models · Weekly Limit':'Gemini weekly',
   'window.Claude and GPT models · Five Hour Limit':'Claude / GPT 5-hour', 'window.Claude and GPT models · Weekly Limit':'Claude / GPT weekly',
@@ -312,7 +312,7 @@ const icons: Record<string, ReactNode> = {
   sparkle: <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden><path d="M8 2l1.4 3.6L13 7l-3.6 1.4L8 12l-1.4-3.6L3 7l3.6-1.4L8 2z" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round"/></svg>,
   wallet: <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden><path d="M2.5 5A1.5 1.5 0 014 3.5h8A1.5 1.5 0 0113.5 5v6A1.5 1.5 0 0112 12.5H4A1.5 1.5 0 012.5 11V5z" stroke="currentColor" strokeWidth="1.4"/><path d="M9.5 8h4" stroke="currentColor" strokeWidth="1.4"/><circle cx="10.5" cy="8" r=".9" fill="currentColor"/></svg>,
 };
-const windowIcon = (id: string) => id === 'five_hour' ? icons.clock : id.startsWith('product:') && !id.includes('7-day window') ? icons.sparkle : icons.calendar;
+const windowIcon = (id: string) => id === 'reclaude_seat' ? icons.wallet : id === 'five_hour' ? icons.clock : id.startsWith('product:') && !id.includes('7-day window') ? icons.sparkle : icons.calendar;
 const windowLabel = (t: T, id: string, label: string) => {
   const named = `window.${label}` as Key;
   if (named in zh) return t(named);
@@ -1091,13 +1091,16 @@ function QuotaChip({ quota, t }: { quota: Quota | undefined; t: T }) {
           strokeDashoffset={CIRCUMFERENCE * shown.usedPercent / 100} transform="rotate(-90 7 7)" />
       </svg>
     </>;
+    // A dollar-metered window (reclaude's seat) reads in dollars; a whole sum drops its cents, like the reclaude dashboard.
+    const usd = (value: number) => `$${Number.isInteger(value) ? value : value.toFixed(2)}`;
     panel = [shown, ...quota.windows.filter(window => window !== shown)].map((window, index) => {
       const reset = clock(window.resetsAt);
+      const used = window.amount && (Number.parseFloat(window.amount.used) || 0), limit = window.amount && (Number.parseFloat(window.amount.limit) || 0);
       return <div key={window.id} className={index ? 'hp-section' : undefined}>
         <div className="hp-panel-head"><span className="hp-panel-icon">{windowIcon(window.id)}</span><span className="hp-panel-title">{windowLabel(t, window.id, window.label)}</span>
-          <span className={`hp-figure${tier(window.usedPercent)}`}>{t('quotaLeft')} {left(window.usedPercent)}%</span></div>
+          <span className={`hp-figure${tier(window.usedPercent)}`}>{t('quotaLeft')} {limit !== undefined ? usd(Math.max(0, limit - used!)) : `${left(window.usedPercent)}%`}</span></div>
         <div className="hp-bar"><span className={`hp-bar-fill${tier(window.usedPercent)}`} style={{ width: `${left(window.usedPercent)}%` }} /></div>
-        <div className="hp-row hp-muted"><span>{t('quotaUsed')} {Math.min(100, Math.round(window.usedPercent))}%</span>{reset && <span>{t('quotaReset', { time: reset })}</span>}</div>
+        <div className="hp-row hp-muted"><span>{t('quotaUsed')} {limit !== undefined ? `${usd(used!)} / ${usd(limit)}` : `${Math.min(100, Math.round(window.usedPercent))}%`}</span>{reset && <span>{t('quotaReset', { time: reset })}</span>}</div>
       </div>;
     });
   }
@@ -1913,6 +1916,7 @@ ${nativeContextColors}
 .hp-bar-messages{background:var(--dsw-static-blue-450)}.hp-bar-messages.hp-warn{background:var(--dsw-alias-state-warn-primary)}.hp-bar-messages.hp-danger{background:var(--dsw-alias-state-error-primary)}
 .hp-rows{margin:6px 0 0}
 .hp-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:2px 0}
+.hp-row.hp-muted>span:last-child:not(:first-child){flex:none;white-space:nowrap}
 .hp-row dt{color:var(--dsw-alias-label-secondary)}
 .hp-row dd{margin:0;font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-primary)}
 .hp-section{margin-top:12px;padding-top:12px;border-top:.5px solid var(--dsw-alias-border-l2)}

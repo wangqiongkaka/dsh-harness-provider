@@ -1,5 +1,5 @@
 /** Claude Code executable discovery, shell environment, and the tool-less SDK query used for account quota. */
-import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { execFile, spawn, spawnSync, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -167,6 +167,17 @@ export function withReclaudeEnvironment(executable: string, environment: NodeJS.
     const key = envKey(environment, 'CLAUDE_CONFIG_DIR') ?? 'CLAUDE_CONFIG_DIR';
     return { ...environment, [key]: path.join(dataDir, 'claude', 'accounts', accountId, 'config') };
   } catch { return environment; }
+}
+
+/** The org of reclaude's current Claude binding (`status --json`), so the seat quota follows the CLI's binding; undefined when unknown. */
+export function reclaudeOrgId(executable: string, environment: NodeJS.ProcessEnv): Promise<number | undefined> {
+  if (!isReclaudeExecutable(executable)) return Promise.resolve(undefined);
+  return new Promise(resolve => execFile(executable, ['status', '--json'], { env: environment, timeout: 3_000, windowsHide: true }, (error, stdout) => {
+    try {
+      const org = error ? undefined : (JSON.parse(stdout) as { claude?: { current?: { org_id?: unknown } } })?.claude?.current?.org_id;
+      resolve(typeof org === 'number' && Number.isSafeInteger(org) ? org : undefined);
+    } catch { resolve(undefined); }
+  }));
 }
 
 /** A `#!/usr/bin/env node` entrypoint needs `node` on PATH, which a GUI-launched host rarely has. */

@@ -21,6 +21,8 @@ const customHarnessSchema = Schema.object({
   dshModels: Schema.boolean().default(false),
   /** The Harness sits in front of a OneAPI gateway (ducc): its account quota is the gateway's yuan balance. */
   oneApiQuota: Schema.boolean().default(false),
+  /** reclaude's read-only personal API key: adds the carpool seat's weekly dollar quota to the account panel. Never passed to the CLI. */
+  reclaudeApiKey: Schema.string(),
 });
 /** A built-in Harness's display name (empty keeps the default) and whether its pickers hide it; bound sessions keep working. */
 const builtinHarnessSchema = Schema.object({ label: Schema.string(), hidden: Schema.boolean() });
@@ -80,6 +82,7 @@ export interface NormalizedCustomHarness {
   env?: Record<string, string>;
   dshModels: boolean;
   oneApiQuota: boolean;
+  reclaudeApiKey?: string;
 }
 /** Deduplicates custom harnesses by `id` (keeping the first) and normalizes optional fields. */
 export function normalizeCustomHarnesses(entries: readonly CustomHarnessEntry[] | undefined): NormalizedCustomHarness[] {
@@ -95,6 +98,7 @@ export function normalizeCustomHarnesses(entries: readonly CustomHarnessEntry[] 
     const configDir = entry.configDir?.trim() || undefined;
     const args = entry.args?.length ? [...entry.args] : undefined;
     const env = entry.env && Object.keys(entry.env).length ? { ...entry.env } : undefined;
+    const reclaudeApiKey = entry.reclaudeApiKey?.trim() || undefined;
     normalized.push({
       id: entry.id,
       label: entry.label?.trim() || entry.id,
@@ -105,6 +109,7 @@ export function normalizeCustomHarnesses(entries: readonly CustomHarnessEntry[] 
       ...(env ? { env } : {}),
       dshModels: entry.dshModels === true,
       oneApiQuota: entry.oneApiQuota === true,
+      ...(reclaudeApiKey ? { reclaudeApiKey } : {}),
     });
   }
   return normalized;

@@ -342,10 +342,10 @@ test('remote pages read and write only the plugin settings namespace through the
   constructor(ctx){super(ctx,'sessionController');}
   async resolveAgent(){return {};} async prompt(){} async fork(){} async selectModel(){} updateQueue(){}
  }
- let revision=3,present=true;const describes=[],mutations=[];
+ let revision=3,present=true,harnesses;const describes=[],mutations=[];
  const settings={writable:true,describe(options){describes.push(options);return [
   {ns:'other',value:{secret:'x'},user:{},revision:9,schema:{}},
-  ...present?[{ns:'harness-plugin',value:{idleCloseSeconds:30},base:{idleCloseSeconds:60},user:{idleCloseSeconds:30},revision,schema:{},secrets:[]}]:[]];},
+  ...present?[{ns:'harness-plugin',value:{idleCloseSeconds:30,...harnesses?{customHarnesses:harnesses}:{}},base:{idleCloseSeconds:60},user:{idleCloseSeconds:30},revision,schema:{},secrets:[]}]:[]];},
   async mutate(ns,ops,expected){mutations.push([ns,ops,expected]);if(expected!==revision)throw Object.assign(new Error('internal /path detail'),{code:'SETTINGS_CONFLICT'});revision++;}};
  const adapter={async inspect(){return {status:'notInstalled',error:{code:'notInstalled',message:'x'}};},async close(){}};
  try{
@@ -357,6 +357,9 @@ test('remote pages read and write only the plugin settings namespace through the
   ctx.provide('settings',settings);
   assert.deepEqual(await h.readSettings({}),{value:{idleCloseSeconds:30},user:{idleCloseSeconds:30},revision:3,writable:true},'only the projected view of this namespace');
   assert.ok(describes.every(options=>options?.redactSecrets===true),'remote reads are always redacted');
+  harnesses=[{id:'reclaude',kind:'claude-code',command:'reclaude',env:{TOKEN:'v'},reclaudeApiKey:'rk'}];
+  assert.deepEqual((await h.readSettings({})).value.customHarnesses,[{id:'reclaude',kind:'claude-code',command:'reclaude'}],'custom Harness env and the reclaude key never reach a remote page');
+  harnesses=undefined;
   const ops=[{op:'set',path:['defaultHarness'],value:'codex'},{op:'set',path:['delegateReportBack'],value:true},{op:'unset',path:['idleCloseSeconds']},
     {op:'set',path:['builtinHarnesses'],value:{antigravity:{hidden:true},'claude-code':{label:'Claude'}}},{op:'set',path:['customHarnessOverrides'],value:{ducx:{label:'内网',hidden:true}}}];
   assert.deepEqual(await h.updateSettings({ops,revision:3}),{value:{idleCloseSeconds:30},user:{idleCloseSeconds:30},revision:4,writable:true});

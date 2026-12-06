@@ -65,6 +65,7 @@ export const usageSchema = z.object({
 }).nullable();
 export const quotaWindowSchema = z.object({
   id: z.string(), label: z.string(), usedPercent: z.number(), resetsAt: z.string().nullable(),
+  amount: z.object({ used: z.string(), limit: z.string() }).optional(),
 });
 /** Account quota of whatever serves the session's model: rolling windows, a prepaid balance, or nothing known. */
 export const quotaSchema = z.discriminatedUnion('kind', [

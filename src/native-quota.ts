@@ -2,7 +2,8 @@ import { z } from 'zod';
 import type { ModelStatus } from './contracts.js';
 
 /** Account quota view shared with the client contract (remote.ts quotaSchema). */
-export type QuotaWindow = { id: string; label: string; usedPercent: number; resetsAt: string | null };
+/** `amount`: a window metered in US dollars (reclaude's carpool seat), as decimal strings. */
+export type QuotaWindow = { id: string; label: string; usedPercent: number; resetsAt: string | null; amount?: { used: string; limit: string } };
 export type Quota =
   | { kind: 'windows'; source: string; plan: string | null; windows: QuotaWindow[] }
   | { kind: 'balance'; source: string; currency: string; total: string; granted: string; toppedUp: string; multipliers?: Record<string, number>; modelStatuses?: Record<string, ModelStatus>; selectedModel?: string }
@@ -132,4 +133,30 @@ export async function fetchNativeQuota(route: NativeRoute, fetchImpl: typeof fet
   if (host === 'api.z.ai') return parseZaiQuota(await get('https://api.z.ai/api/monitor/usage/quota/limit', `Bearer ${route.apiKey}`), route.source);
   if (host === 'api.deepseek.com') return parseDeepSeekBalance(await get('https://api.deepseek.com/user/balance', `Bearer ${route.apiKey}`), route.source);
   return null;
+}
+
+// reclaude 个人只读 API Key：GET https://www.reclaude.ai/api/v1/carpool/quota[?org_id=]，Bearer 认证（网页后台 设置 → API Key）。
+// 金额为美元小数字符串；`status: 'depleted'` 表示席位额度已用完；没有席位的组织返回 `enabled: false`。
+const reclaudeSeat = z.object({
+  enabled: z.boolean(), quota_usd: z.string().optional(), used_usd: z.string().optional(),
+  resets_at_ms: z.number().nullable().optional(), status: z.string().optional(),
+});
+
+/** The carpool seat's weekly dollar quota as one window; null for an org without a seat or a body without a limit. */
+export function parseReclaudeSeat(raw: unknown): QuotaWindow | null {
+  const body = reclaudeSeat.safeParse(raw);
+  if (!body.success || !body.data.enabled || !body.data.quota_usd) return null;
+  const limit = Number.parseFloat(body.data.quota_usd), used = Number.parseFloat(body.data.used_usd ?? '0') || 0;
+  if (!(limit > 0)) return null;
+  const resetsAt = body.data.resets_at_ms ?? null;
+  return { id: 'reclaude_seat', label: 'reclaude_seat', usedPercent: body.data.status === 'depleted' ? 100 : Math.min(100, used / limit * 100),
+    resetsAt: resetsAt === null ? null : new Date(resetsAt).toISOString(), amount: { used: body.data.used_usd ?? '0', limit: body.data.quota_usd } };
+}
+
+export async function fetchReclaudeSeat(apiKey: string, orgId: number | undefined, fetchImpl: typeof fetch = fetch): Promise<QuotaWindow | null> {
+  const query = orgId === undefined ? '' : `?org_id=${orgId}`;
+  const response = await fetchImpl(`https://www.reclaude.ai/api/v1/carpool/quota${query}`, {
+    headers: { Accept: 'application/json', Authorization: `Bearer ${apiKey}` }, redirect: 'error', signal: AbortSignal.timeout(10_000) });
+  if (!response.ok) throw new Error(`reclaude 席位额度查询失败：HTTP ${response.status}`);
+  return parseReclaudeSeat(await response.json());
 }

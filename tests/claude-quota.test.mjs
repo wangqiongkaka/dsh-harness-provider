@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { runInNewContext } from 'node:vm';
 import { HarnessQuotaCache } from '../dist/dsh.js';
 import { claudeProfile } from '../dist/acp-profiles.js';
+import { fetchReclaudeSeat, parseReclaudeSeat } from '../dist/native-quota.js';
 
 const window = (id, usedPercent) => ({ id, label: id, usedPercent, resetsAt: null });
 const pushed = (...windows) => ({ kind: 'windows', source: 'claude-code', plan: null, windows });
@@ -102,4 +103,42 @@ test('Claude 账户切换或完整快照丢弃暂存推送，旧查询不能污�
   assert.deepEqual(percentages(await cache.read()), [8]);
   cache.reset(); const clean = cache.read(); pending[3](probed());
   assert.deepEqual(percentages(await clean), [5, 10, 3]);
+});
+
+test('reclaude 席位额度按美元解析为一个窗口，未开通、无上限或格式不符时不显示', async () => {
+  const body = { account_id: 1, enabled: true, quota_usd: '600.00', used_usd: '206.2695920200', resets_at_ms: 1796605200326, status: 'active', state: 'active' };
+  const seat = parseReclaudeSeat(body);
+  assert.equal(seat.id, 'reclaude_seat'); assert.equal(seat.resetsAt, '2026-12-07T01:00:00.326Z');
+  assert.ok(Math.abs(seat.usedPercent - 34.378) < 0.01); assert.deepEqual(seat.amount, { used: '206.2695920200', limit: '600.00' });
+  assert.equal(parseReclaudeSeat({ ...body, status: 'depleted', used_usd: '590' }).usedPercent, 100, '耗尽按 100% 计');
+  for (const raw of [{ enabled: false, state: 'not_applicable' }, { ...body, quota_usd: '0' }, { ...body, quota_usd: undefined }, null, 'x']) assert.equal(parseReclaudeSeat(raw), null);
+  const calls = [];
+  const fake = async (url, init) => { calls.push([url, init.headers.Authorization]); return new Response(JSON.stringify(body)); };
+  assert.equal((await fetchReclaudeSeat('rk', 423973, fake)).amount.limit, '600.00');
+  await fetchReclaudeSeat('rk', undefined, fake);
+  assert.deepEqual(calls, [['https://www.reclaude.ai/api/v1/carpool/quota?org_id=423973', 'Bearer rk'], ['https://www.reclaude.ai/api/v1/carpool/quota', 'Bearer rk']]);
+  await assert.rejects(fetchReclaudeSeat('bad', undefined, async () => new Response('{}', { status: 401 })), /HTTP 401/);
+});
+
+test('reclaude 席位窗口在 Claude 推送接管后仍每轮刷新，失败保留旧值，过期清零，账户切换清空', async () => {
+  let probes = 0, seat = 30, fail = false, resetsAt = null;
+  const seatWindow = used => ({ id: 'reclaude_seat', label: 'reclaude_seat', usedPercent: used / 6, resetsAt, amount: { used: String(used), limit: '600' } });
+  const cache = new HarnessQuotaCache(async () => { probes++; return probed(); }, undefined,
+    async () => { if (fail) throw new Error('offline'); return seat === null ? null : seatWindow(seat); });
+  await cache.read(); await drain();
+  assert.deepEqual((await cache.read()).windows.map(window => window.id), ['five_hour', 'seven_day', 'product:model', 'reclaude_seat'], '席位排在官方窗口之后');
+  cache.supply(pushed(window('five_hour', 20)));
+  seat = 120; cache.invalidate(); await drain();
+  let value = await cache.read();
+  assert.equal(probes, 1, '推送接管后不再查询 CLI'); assert.equal(value.windows[0].usedPercent, 20);
+  assert.equal(value.windows.at(-1).amount.used, '120', '席位每轮照常刷新');
+  fail = true; cache.invalidate(); await drain();
+  assert.equal((await cache.read()).windows.at(-1).amount.used, '120', '查询失败保留上次席位');
+  fail = false; resetsAt = '2000-01-01T00:00:00.000Z'; cache.invalidate(); await drain();
+  value = await cache.read();
+  assert.deepEqual([value.windows.at(-1).usedPercent, value.windows.at(-1).amount.used, value.windows.at(-1).resetsAt], [0, '0', null], '过了重置时间按未使用显示');
+  seat = null; cache.invalidate(); await drain();
+  assert.ok(!(await cache.read()).windows.some(window => window.id === 'reclaude_seat'), '组织不再有席位时移除');
+  seat = 50; resetsAt = null; cache.reset(); await cache.read(); await drain();
+  assert.equal((await cache.read()).windows.at(-1).amount.used, '50', '账户切换后重新读取席位'); assert.equal(probes, 2);
 });
