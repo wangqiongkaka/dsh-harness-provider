@@ -524,6 +524,34 @@ test('Codex 纯额度更新经 ACP 连接上报账户，保留既有上下文占
   } finally { await adapter.close(); await f.close(); }
 });
 
+test('Claude 早到的额度事件经 ACP 连接抵达插件，后续额度更新不改写上下文', { timeout: 10000 }, async () => {
+  const f = await fixture(), updatesFile = join(f.root, 'claude-quota-updates.json');
+  const source = await readFile('dist/claude-agent-acp.mjs', 'utf8');
+  const start = source.indexOf('          case "rate_limit_event": {'), end = source.indexOf('          case "conversation_reset": {', start);
+  assert.ok(start >= 0 && end > start);
+  const updates = [], info = percent => ({ unifiedWindows: { five_hour: { utilization: percent / 100, resetsAt: 1900000000 } } });
+  const handler = runInNewContext(`(async function(message, lastAssistantTotalUsage) { switch(message.type) { ${source.slice(start, end)} } })`, {
+    params: { sessionId: 'native-session' }, session: { contextWindowSize: 200000 }, attachUsageModel: update => update,
+    sendUpdate: async ({ update }) => updates.push(update),
+  });
+  await handler({ type: 'rate_limit_event', rate_limit_info: info(21) }, null);
+  updates.push({ sessionUpdate: 'usage_update', used: 4200, size: 200000 });
+  await handler({ type: 'rate_limit_event', rate_limit_info: info(22) }, 4200);
+  await writeFile(updatesFile, JSON.stringify(updates));
+  const adapter = new AcpAdapter({ profile: { ...f.profile, harnessId: 'claude-code', kind: 'claude-code', accountUpdate: claudeProfile({ environment: {} }).accountUpdate }, environment: { PEER_UPDATES: updatesFile } });
+  try {
+    const session = value(await adapter.open({ kind: 'create', cwd: f.root }));
+    const output = session.outputs[Symbol.asyncIterator]();
+    value(await session.execute({ type: 'turn.start', turnId: 'claude-quota-turn', input: [{ type: 'text', text: 'wire' }] }));
+    const seen = await until(output, 'turn.completed');
+    assert.deepEqual(events(seen, 'session.account.changed').map(event => event.account.credits.usedPercent), [21, 22]);
+    const usage = events(seen, 'session.usage.changed').at(-1).usage;
+    assert.equal(usage.contextUsedTokens, 4200); assert.equal(usage.contextWindowTokens, 200000);
+    assert.equal(events(seen, 'session.usage.changed').filter(event => event.usage.contextUsedTokens === 0).length, 0);
+    await session.close();
+  } finally { await adapter.close(); await f.close(); }
+});
+
 test('inspection reads catalogs, modes and skills from a throwaway session; quota comes from the profile', { timeout: 20000 }, async () => {
   const f = await fixture();
   const adapter = new AcpAdapter({ profile: f.profile, environment: {} });

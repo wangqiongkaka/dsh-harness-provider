@@ -2306,6 +2306,7 @@ export class HarnessQuotaCache {
   #refreshing?: Promise<Quota>;
   #generation = 0;
   #supplied = false;
+  #pushed?: Extract<Quota, { kind: 'windows' }>;
   readonly #listeners = new Set<() => void>();
   subscribe(listener: () => void): () => void { this.#listeners.add(listener); return () => { this.#listeners.delete(listener); }; }
   #changed(): void { for (const listener of this.#listeners) listener(); }
@@ -2324,7 +2325,7 @@ export class HarnessQuotaCache {
 
   /**
    * Pi and Codex push complete snapshots; they replace the cache and supersede any in-flight probe.
-   * Partial pushes (Claude) only merge into probed windows to preserve the plan and model-scoped windows.
+   * Partial pushes (Claude) wait for the first probe, then merge into its windows to preserve the plan and model-scoped windows.
    * A partial push with an unknown window keeps turn-end probes active.
    */
   // ponytail: the plan and windows a push never carries stay as first probed until the login changes; re-probe on an
@@ -2335,30 +2336,46 @@ export class HarnessQuotaCache {
     if (complete) {
       this.#generation++;
       this.#refreshing = undefined;
+      this.#pushed = undefined;
       this.#entry = { value: { ...quota, plan: quota.plan ?? (cached?.kind === 'windows' ? cached.plan : null) } };
       this.#supplied = true;
       this.#changed();
       return;
     }
+    if (cached && cached.kind !== 'windows') return;
+    if (!cached || this.#refreshing) {
+      const windows = new Map([...(this.#pushed?.windows ?? []), ...quota.windows].map(window => [window.id, window]));
+      this.#pushed = { ...quota, windows: [...windows.values()] };
+    }
     if (cached?.kind !== 'windows') return;
-    const pushed = new Map(quota.windows.map(window => [window.id, window]));
-    this.#entry = { value: { ...cached, windows: cached.windows.map(window => pushed.get(window.id) ?? window) } };
-    this.#supplied ||= quota.windows.every(window => cached.windows.some(known => known.id === window.id));
+    this.#entry = { value: this.#mergePushedWindows(cached, quota) };
     this.#changed();
   }
 
+  #mergePushedWindows(cached: Extract<Quota, { kind: 'windows' }>, quota: Extract<Quota, { kind: 'windows' }>): Extract<Quota, { kind: 'windows' }> {
+    const pushed = new Map(quota.windows.map(window => [window.id, window]));
+    this.#supplied ||= quota.windows.every(window => cached.windows.some(known => known.id === window.id));
+    return { ...cached, windows: cached.windows.map(window => pushed.get(window.id) ?? window) };
+  }
+
   /** An identity change must not serve the previous account or accept its in-flight probe. */
-  reset(): void { this.#generation++; this.#entry = undefined; this.#refreshing = undefined; this.#supplied = false; this.#changed(); }
+  reset(): void { this.#generation++; this.#entry = undefined; this.#refreshing = undefined; this.#supplied = false; this.#pushed = undefined; this.#changed(); }
 
   #refresh(): Promise<Quota> {
     const generation = this.#generation;
     const refreshing = this.probe().then(value => {
       if (generation !== this.#generation) return;
+      if (value?.kind === 'windows' && this.#pushed) value = this.#mergePushedWindows(value, this.#pushed);
+      if (value !== null) this.#pushed = undefined;
       if (value === null && this.#entry?.value?.kind === 'windows') return;
       this.#entry = { value };
       if (value !== null) this.#changed();
     }, () => { if (generation === this.#generation) this.#entry ??= { value: null }; })
-      .then(() => generation === this.#generation ? settleResets(this.#entry!.value, this.now()) : null).finally(() => { if (this.#refreshing === refreshing) this.#refreshing = undefined; });
+      .then(() => generation === this.#generation ? settleResets(this.#entry!.value, this.now()) : null).finally(() => {
+        if (this.#refreshing !== refreshing) return;
+        this.#refreshing = undefined;
+        if (this.#entry?.value?.kind === 'windows') this.#pushed = undefined;
+      });
     return this.#refreshing = refreshing;
   }
 }

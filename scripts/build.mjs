@@ -86,6 +86,10 @@ const quietBypassNotice = {
     });
     pluginBuild.onLoad({ filter: /claude-agent-acp[\\/]dist[\\/]acp-agent\.js$/ }, async ({ path }) => {
       let source = await readFile(path, 'utf8');
+      // Quota is independent of context usage, including before the first token snapshot of a turn.
+      const quotaSeam = '                    case "rate_limit_event": {\n                        if (lastAssistantTotalUsage !== null) {\n                            await sendUpdate({\n                                sessionId: params.sessionId,\n                                update: attachUsageModel({\n                                    sessionUpdate: "usage_update",\n                                    used: lastAssistantTotalUsage,\n                                    size: session.contextWindowSize,\n                                    _meta: { "_claude/rateLimit": message.rate_limit_info },\n                                }),\n                            });\n                        }\n                        break;\n                    }';
+      if (source.split(quotaSeam).length !== 2) throw new Error('claude-agent-acp rate limits notification seam changed');
+      source = source.replace(quotaSeam, '                    case "rate_limit_event": {\n                        await sendUpdate({\n                            sessionId: params.sessionId,\n                            update: attachUsageModel({\n                                sessionUpdate: "usage_update",\n                                used: 0,\n                                size: 0,\n                                _meta: { "_claude/rateLimit": message.rate_limit_info },\n                            }),\n                        });\n                        break;\n                    }');
       const modelsSeam = '            const settingsAvailableModels = settingsManager.getSettings().availableModels;';
       if (source.split(modelsSeam).length !== 2) throw new Error('claude-agent-acp Comate model directory seam changed');
       source = `import { comateClaudeModels } from ${JSON.stringify(resolve('src/comate-models.ts'))};\n` + source.replace(modelsSeam,

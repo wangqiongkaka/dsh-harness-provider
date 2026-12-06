@@ -211,13 +211,15 @@ test('外部 Harness 额度缓存：会话内推送更新对应窗口，此后�
   window('five_hour', five, '2026-10-05T05:40:00.000Z'), window('product:7-day window', 16, '2026-10-06T03:00:00.000Z')] });
  const cache = new HarnessQuotaCache(() => { probes++; return Promise.resolve(probed); }, () => Date.parse('2026-10-05T01:00:00.000Z'));
  const drain = () => new Promise(resolve => setImmediate(() => setImmediate(resolve)));
- // 还没有探测结果时，推送不能充当缓存：它没有套餐名和分模型窗口，首次读取仍要探测。
+ // 首次读取仍探测套餐与分模型窗口，但保留早到的推送；匹配后由推送接管刷新。
  cache.supply(pushed(9));
- assert.deepEqual((await cache.read()).windows.map(w => w.usedPercent), [8, 15, 0]);
+ assert.deepEqual((await cache.read()).windows.map(w => w.usedPercent), [9, 16, 0]);
  assert.equal(probes, 1);
  cache.invalidate();
  await drain();
- assert.equal(probes, 2);
+ assert.equal(probes, 1);
+ // 重新建立尚未由推送接管的完整缓存，保留未知窗口的兼容边界。
+ cache.reset(); await cache.read(); assert.equal(probes, 2);
  // 推送里有探测结果没有的窗口：两边对账户的描述不一致，只更新对得上的，回合结束继续探测。
  cache.supply({ ...pushed(10), windows: [...pushed(10).windows, window('product:Opus · 7-day', 3, null)] });
  assert.deepEqual((await cache.read()).windows.map(w => w.usedPercent), [10, 16, 0]);
