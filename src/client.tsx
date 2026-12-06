@@ -62,6 +62,7 @@ type Api = {
   harnesses(request: {sessionIds: string[]}): Promise<RemoteResult<Record<string, {harness: State['harness']; delegated: boolean; running: boolean; cwd?: string}>>>;
   completions(request: {sessionIds: string[]}): Promise<RemoteResult<Record<string, number | null>>>;
   quota(request: {sessionId: string; provider?: string}): Promise<RemoteResult<Quota>>;
+  watchQuota(request: {sessionId: string}, signal?: AbortSignal): AsyncIterable<null>;
   viewing(request: {sessionId: string}): Promise<RemoteResult<null>>;
   subagents(request: {sessionId: string}): Promise<RemoteResult<Subagents>>;
   plugins(request: {sessionId: string}): Promise<RemoteResult<Plugin[]>>;
@@ -141,6 +142,7 @@ const zh = {
   'setting.branchContextChars': '切换或分支携带记录上限', 'setting.branchContextChars.hint': '分支或同一会话切换到另一个 Harness 时，交给它的此前对话记录保留最近的这么多字符，最多 120,000。',
   'setting.catalogCacheSeconds': '模型目录缓存', 'setting.catalogCacheSeconds.hint': '模型、推理强度和权限模式列表的缓存时长；0 表示每次重新读取。',
   'setting.quotaCacheSeconds': '额度缓存', 'setting.quotaCacheSeconds.hint': 'DSH 原生模型账户额度的缓存时长，最少 10 秒。',
+  'setting.antigravityQuotaSeconds': 'Agy 额度刷新间隔', 'setting.antigravityQuotaSeconds.hint': '页面可见且回合运行时查询额度；回合结束立即更新。最少 1 秒。',
   'setting.pluginCacheSeconds': '插件目录缓存', 'setting.pluginCacheSeconds.hint': '@ 菜单中 Harness 插件列表的缓存时长。',
   'setting.recoveryCheckSeconds': '恢复核对间隔', 'setting.recoveryCheckSeconds.hint': '暂停的会话打开时自动核对原生记录的最短间隔。',
   'setting.acpStderr': 'ACP 调试输出', 'setting.acpStderr.hint': '把 Agent 进程的 stderr 输出到 DSH 日志，仅用于排查启动问题；可能包含提示词或凭据。',
@@ -216,6 +218,7 @@ const en: Record<keyof typeof zh,string> = {
   'setting.branchContextChars':'History handoff limit', 'setting.branchContextChars.hint':'When branching or switching Harness in a session, the most recent part of the earlier conversation handed over; at most 120,000.',
   'setting.catalogCacheSeconds':'Model catalog cache', 'setting.catalogCacheSeconds.hint':'Cache for model, effort and permission lists; 0 reads them every time.',
   'setting.quotaCacheSeconds':'Quota cache', 'setting.quotaCacheSeconds.hint':'Cache for native DSH account quota; at least 10 seconds.',
+  'setting.antigravityQuotaSeconds':'Agy quota refresh interval', 'setting.antigravityQuotaSeconds.hint':'Query quota during a running turn on a visible page; refresh immediately at turn end. At least 1 second.',
   'setting.pluginCacheSeconds':'Plugin catalog cache', 'setting.pluginCacheSeconds.hint':'Cache for the Harness plugins in the @ menu.',
   'setting.recoveryCheckSeconds':'Recovery check interval', 'setting.recoveryCheckSeconds.hint':'Minimum gap between automatic native-record checks of a paused session.',
   'setting.acpStderr':'ACP debug output', 'setting.acpStderr.hint':'Sends the agent process stderr to the DSH log, for startup problems only; it may contain prompts or credentials.',
@@ -269,6 +272,7 @@ interface Injected {
   directories(id: string, path?: string): Promise<Directories>;
   usage(id: string): Promise<Usage>;
   quota(id: string): Promise<Quota>;
+  subscribeQuota?(id: string, listener: () => void): () => void;
   /** Reports the session on screen, so the host keeps its Harness process open. */
   viewing(id: string): Promise<null>;
   /**
@@ -1227,7 +1231,7 @@ export function SecretPanel({ sessionId, read, answer }: { sessionId: string; re
 }
 
 // ---- left slot: Harness chip + quota chip ----
-export function HarnessSelect({ sessionId, useSessions, read, select, quota, viewing, modelProvider, changed, subscribe, secretStatus, answerSecret, recover, confirmRewind, t }: LeftProps) {
+export function HarnessSelect({ sessionId, useSessions, read, select, quota, subscribeQuota, viewing, modelProvider, changed, subscribe, secretStatus, answerSecret, recover, confirmRewind, t }: LeftProps) {
   useHarnessCatalog();
   // Choices are global (installed, not hidden): the shared list follows a Settings edit before this session is read again.
   const sharedAvailable = useAvailableHarnesses();
@@ -1269,7 +1273,19 @@ export function HarnessSelect({ sessionId, useSessions, read, select, quota, vie
   const authStatus = usePolled(() => state?.harness && state.harness !== 'dsh' ? read(sessionId).then(next => next.authStatus ?? null) : Promise.resolve(null), 15_000, [sessionId, state?.harness, state?.model]);
   // The login itself, as the host compares it: a status still loading or absent is not another account.
   const account = authStatus ? `${authStatus.kind}\0${authStatus.account?.email ?? authStatus.detail ?? ''}` : '';
-  const quotaView = usePolled(() => quota(sessionId), 60_000, [sessionId, state?.harness, state?.model, summary?.running, route, account], [sessionId, state?.harness, state?.model, route, account]);
+  const [quotaRevision, setQuotaRevision] = useState(0);
+  const viewed = (summary?.retainedBy.mainView ?? 0) > 0;
+  useEffect(() => {
+    if (!subscribeQuota || !viewed || !state || state.harness === 'dsh') return;
+    let off: (() => void) | undefined;
+    const sync = () => {
+      off?.(); off = undefined;
+      if (document.visibilityState === 'visible') off = subscribeQuota(sessionId, () => setQuotaRevision(value => value + 1));
+    };
+    sync(); document.addEventListener('visibilitychange', sync);
+    return () => { off?.(); document.removeEventListener('visibilitychange', sync); };
+  }, [subscribeQuota, sessionId, state?.harness, viewed]);
+  const quotaView = usePolled(() => quota(sessionId), 60_000, [sessionId, state?.harness, state?.model, summary?.running, route, account, quotaRevision], [sessionId, state?.harness, state?.model, route, account]);
   useViewing(viewing, sessionId, state !== undefined && state.harness !== 'dsh' && (summary?.retainedBy.mainView ?? 0) > 0);
   async function choose(next: State['harness']) {
     const version = generation.current; setBusy(true); setError(undefined); setOpen(false);
@@ -1484,7 +1500,7 @@ type SettingField = keyof Settings;
 
 const SETTING_GROUPS = ['settingsGroup.sessions', 'settingsGroup.delegation', 'settingsGroup.feedback', 'settingsGroup.advanced'] as const;
 const ADVANCED_FIELDS = ['requestTimeoutSeconds', 'sessionLoadTimeoutSeconds', 'discussionTimeoutMinutes', 'toolOutputChars', 'peerReviewChars', 'discussionResultChars', 'branchContextChars',
-  'catalogCacheSeconds', 'quotaCacheSeconds', 'pluginCacheSeconds', 'recoveryCheckSeconds'] as const;
+  'catalogCacheSeconds', 'quotaCacheSeconds', 'antigravityQuotaSeconds', 'pluginCacheSeconds', 'recoveryCheckSeconds'] as const;
 /** Read only by a native process when it starts, so an edit waits for the next one. */
 const NEXT_LAUNCH_FIELDS: ReadonlySet<SettingField> = new Set(['progressFeedbackText', 'discussionTimeoutMinutes', 'acpStderr']);
 
@@ -2461,6 +2477,13 @@ export async function apply(ctx: Context): Promise<void> {
       directories:(id,path)=>value(scope.remote.harness.directories({sessionId:id,...(path?{path}:{})})),
       usage:id=>value(scope.remote.harness.usage({sessionId:id})),
       quota:id=>value(scope.remote.harness.quota({sessionId:id})),
+      subscribeQuota:(id, listener)=>{
+        const stream = scope.remote.$stream({ name: 'harness quota',
+          open: signal => scope.remote.harness.watchQuota({ sessionId: id }, signal),
+          ended: () => new Error('额度订阅已结束') });
+        void (async () => { for await (const item of stream) { item.accept(); listener(); } })().catch(() => {});
+        return () => { void stream.dispose(); };
+      },
       viewing:id=>value(scope.remote.harness.viewing({sessionId:id})),
       modelProvider,
       changed:(id,harness)=>{

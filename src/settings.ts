@@ -63,6 +63,7 @@ export const Config = Schema.object({
   catalogCacheSeconds: count(0, 60),
   // Account probes are rate-limited upstream.
   quotaCacheSeconds: count(10, 60),
+  antigravityQuotaSeconds: count(1, 30),
   pluginCacheSeconds: count(0, 30),
   recoveryCheckSeconds: count(5, 30),
   acpStderr: Schema.boolean().default(false).volatile(),

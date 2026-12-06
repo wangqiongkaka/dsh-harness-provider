@@ -352,7 +352,7 @@ export class HarnessService extends TypertRemoteService {
       if (previous ? sameLogin(previous, status) : status.kind !== 'none') return;
       for (const key of this.catalogs.keys()) if (key.startsWith(`${harness}\0`)) this.catalogs.delete(key);
       this.harnessQuotas.get(harness)?.reset();
-    }, (harness, account) => this.harnessQuota(harness)?.supply(accountQuota(account, harness), this.kindOf(harness) === 'pi'),
+    }, (harness, account) => this.harnessQuota(harness)?.supply(accountQuota(account, harness), this.kindOf(harness) === 'pi' || this.kindOf(harness) === 'codex'),
     harness => this.kindOf(harness),
     () => this.availableExternalHarnesses().map(id => ({ id, label: this.labelOf(id) })));
     const queuedTurns = new QueuedTurns(ctx, this.bindings, () => this.stopped);
@@ -1954,6 +1954,40 @@ export class HarnessService extends TypertRemoteService {
     return null;
   }
 
+  /** A visible page watches cache changes; only Antigravity needs periodic native probes while its turn runs. */
+  async *watchQuota(raw: unknown, signal: AbortSignal): AsyncIterable<null> {
+    const { sessionId } = address.parse(raw), agent = await this.agent(sessionId);
+    const binding = await this.bindings.read(sessionId);
+    const cache = binding && this.harnessQuota(binding.harness);
+    if (!cache || signal.aborted) return;
+    let pending = true, closed = false, resume: (() => void) | undefined, timer: NodeJS.Timeout | undefined;
+    const wake = () => { pending = true; resume?.(); };
+    const off = cache.subscribe(wake);
+    signal.addEventListener('abort', wake, { once: true });
+    const schedule = () => {
+      timer = setTimeout(() => { void poll(); }, this.settings().antigravityQuotaSeconds * 1000);
+      timer.unref();
+    };
+    const poll = async () => {
+      try {
+        const current = await this.bindings.read(sessionId);
+        if (!closed && !signal.aborted && !this.stopped && current?.harness === binding.harness && agent.status === 'running') cache.invalidate();
+      } catch { /* The next interval retries; a failed query never discards the cache. */ }
+      finally { if (!closed && !signal.aborted && !this.stopped) schedule(); }
+    };
+    if (this.kindOf(binding.harness) === 'antigravity') schedule();
+    try {
+      while (!signal.aborted) {
+        if (!pending) await new Promise<void>(resolve => { resume = resolve; });
+        if (signal.aborted) break;
+        pending = false;
+        yield null;
+      }
+    } finally {
+      closed = true; off(); clearTimeout(timer); signal.removeEventListener('abort', wake);
+    }
+  }
+
   /** This plugin's settings for a remote page, which gets no Host settings form; secrets redacted, other plugins' namespaces never exposed. */
   async readSettings(raw: unknown) {
     z.object({}).strict().parse(raw);
@@ -2272,6 +2306,9 @@ export class HarnessQuotaCache {
   #refreshing?: Promise<Quota>;
   #generation = 0;
   #supplied = false;
+  readonly #listeners = new Set<() => void>();
+  subscribe(listener: () => void): () => void { this.#listeners.add(listener); return () => { this.#listeners.delete(listener); }; }
+  #changed(): void { for (const listener of this.#listeners) listener(); }
   constructor(private readonly probe: () => Promise<Quota>, private readonly now: () => number = () => Date.now()) {}
 
   /** The cached quota with passed resets applied; with none, waits for one probe that concurrent reads share. */
@@ -2286,7 +2323,7 @@ export class HarnessQuotaCache {
   }
 
   /**
-   * Pi pushes a complete snapshot without an initial probe; it replaces the cache and supersedes any in-flight probe.
+   * Pi and Codex push complete snapshots; they replace the cache and supersede any in-flight probe.
    * Partial pushes (Claude) only merge into probed windows to preserve the plan and model-scoped windows.
    * A partial push with an unknown window keeps turn-end probes active.
    */
@@ -2294,25 +2331,33 @@ export class HarnessQuotaCache {
   // interval in invalidate() if they must follow along.
   supply(quota: Quota, complete = false): void {
     if (quota?.kind !== 'windows') return;
+    const cached = this.#entry?.value;
     if (complete) {
-      this.reset();
-      this.#entry = { value: quota };
+      this.#generation++;
+      this.#refreshing = undefined;
+      this.#entry = { value: { ...quota, plan: quota.plan ?? (cached?.kind === 'windows' ? cached.plan : null) } };
       this.#supplied = true;
+      this.#changed();
       return;
     }
-    const cached = this.#entry?.value;
     if (cached?.kind !== 'windows') return;
     const pushed = new Map(quota.windows.map(window => [window.id, window]));
     this.#entry = { value: { ...cached, windows: cached.windows.map(window => pushed.get(window.id) ?? window) } };
     this.#supplied ||= quota.windows.every(window => cached.windows.some(known => known.id === window.id));
+    this.#changed();
   }
 
   /** An identity change must not serve the previous account or accept its in-flight probe. */
-  reset(): void { this.#generation++; this.#entry = undefined; this.#refreshing = undefined; this.#supplied = false; }
+  reset(): void { this.#generation++; this.#entry = undefined; this.#refreshing = undefined; this.#supplied = false; this.#changed(); }
 
   #refresh(): Promise<Quota> {
     const generation = this.#generation;
-    const refreshing = this.probe().then(value => { if (generation === this.#generation) this.#entry = { value }; }, () => { if (generation === this.#generation) this.#entry ??= { value: null }; })
+    const refreshing = this.probe().then(value => {
+      if (generation !== this.#generation) return;
+      if (value === null && this.#entry?.value?.kind === 'windows') return;
+      this.#entry = { value };
+      if (value !== null) this.#changed();
+    }, () => { if (generation === this.#generation) this.#entry ??= { value: null }; })
       .then(() => generation === this.#generation ? settleResets(this.#entry!.value, this.now()) : null).finally(() => { if (this.#refreshing === refreshing) this.#refreshing = undefined; });
     return this.#refreshing = refreshing;
   }

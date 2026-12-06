@@ -28,6 +28,10 @@ const quietBypassNotice = {
       if (source.split(modelsSeam).length !== 2) throw new Error('codex-acp Comate model directory seam changed');
       source = source.replace(/^(#![^\n]*\n)?/, match => match + `import { comateCodexModels } from ${JSON.stringify(resolve('src/comate-models.ts'))};\n`).replace(modelsSeam,
         '    models.splice(0, models.length, ...comateCodexModels(models, process.env.DSH_COMATE_MODELS));\n' + modelsSeam);
+      // Account quota rides on metadata alone: a zero size leaves the independent context reading untouched.
+      const quotaSeam = '      case "account/rateLimits/updated":\n        this.handleRateLimitsUpdated(notification.params);\n        return null;';
+      if (source.split(quotaSeam).length !== 2) throw new Error('codex-acp rate limits notification seam changed');
+      source = source.replace(quotaSeam, quotaSeam.replace('return null;', 'return (notification.params.rateLimits.limitId ?? "codex") === "codex" ? { sessionUpdate: "usage_update", used: 0, size: 0, _meta: { dshCodexRateLimits: { rateLimits: this.sessionState.rateLimits.get("codex").snapshot } } } : null;'));
       // Codex 0.160 omits the deprecated timer. DSH keeps untimed questions open even in Default mode;
       // isBlocking takes precedence, while an explicit legacy timer still expires.
       const inputWait = '    if (params.autoResolutionMs === null) {';

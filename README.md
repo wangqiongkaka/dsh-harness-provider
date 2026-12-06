@@ -214,6 +214,7 @@ Claude 原生连接丢失或报告会话已结束时，插件会关闭失效连�
 | 高级 | `toolOutputChars` / `peerReviewChars` / `discussionResultChars` 工具输出、讨论互评摘录、讨论结果读取（字符，后者最多 64,000） | 64,000 / 12,000 / 16,000 | 下一次使用 |
 | 高级 | `branchContextChars` 分支切换到其他 Harness 时携带的对话记录上限（字符，最多 120,000） | 60,000 | 原生进程下次启动 |
 | 高级 | `catalogCacheSeconds` / `quotaCacheSeconds` / `pluginCacheSeconds` / `recoveryCheckSeconds` 模型目录、原生额度（最少 10）、插件目录缓存与恢复核对间隔（秒） | 60 / 60 / 30 / 30 | 下一次缓存填充 |
+| 高级 | `antigravityQuotaSeconds` Agy 额度刷新间隔（秒，最少 1） | 30 | 下一次定时安排 |
 | 高级 | `acpStderr` 将 ACP Agent 的 stderr 输出到 DSH，仅用于排查启动问题；输出可能包含提示词或凭据（环境变量 `DSH_HARNESS_ACP_STDERR=1` 同样有效） | 关 | 原生进程下次启动 |
 
 讨论参与者的只读权限、跨 Harness 委派的权限映射和协议上限不开放配置。以下配置项不在设置页展示，只能在 `cordis.patch.yml` 中修改：
@@ -226,6 +227,8 @@ Claude 原生连接丢失或报告会话已结束时，插件会关闭失效连�
 | `claudeConfigDir` | 自动推导 | 显式指定 Claude Code 配置目录（注入为 `CLAUDE_CONFIG_DIR`，支持 `~/` 展开）；优先级高于环境变量与 `reclaude` 自动探测，并可供同环境插件（如 `dsh-agent-packages`）共用；原生进程下次启动时生效 |
 | `customHarnesses` | `[]` | 在保留内置 Harness 的同时并列注册多个自定义 Harness（基于 `codex` 或 `claude-code` 底座，如 `reclaude`、`ducc`、`ducx`）。每项支持字段：`id`（稳定标识，匹配 `^[a-z0-9][a-z0-9_-]{0,63}$` 且不可为 `dsh`/`last`/`harness`/`codex`/`claude-code`/`antigravity`/`pi`，写入会话绑定文件，创建后请勿更改）、`label`（可选显示名称，默认用 `id`）、`kind`（底座：`codex` 或 `claude-code`）、`command`（可执行文件名或路径，不继承全局 `codexCommand`/`claudeCommand`）、`configDir`（可选配置目录，支持 `~/` 展开，映射为 `CODEX_HOME` 或 `CLAUDE_CONFIG_DIR`）、`args`（可选前置启动参数数组）、`env`（可选环境变量键值对）、`dshModels`（可选布尔值，支持 `codex` 与 `claude-code` 底座，默认 `false`；设为 `true` 时接入 `(DSH)` 外部模型；内置 `codex` 与 `claude-code` 默认开启）、`oneApiQuota`（可选布尔值，支持 `codex` 与 `claude-code` 底座，默认 `false`；设为 `true` 时账户额度改为 OneAPI 网关的人民币余额，适用于 ducx 与 ducc，见下方说明）。侧边栏图标与选中高亮沿用同底座内置 Harness 的颜色，不可自定义。除 `label` 与隐藏可在设置页的“自定义 Harness”中覆盖（见 `customHarnessOverrides`）外，其余字段仅在 YAML 中配置，修改后需重新加载插件或重启 DSH 生效；Codex 会话开始后不支持在原生模型与 DSH 外部模型之间切换；若日后从配置中移除某自定义项，已有历史会话仍可只读打开查看记录，继续发送或切换模型时会提示该项未配置而不会回落到内置底座 |
 | `root` | `$DSH_HOME/harness-plugin` | 插件状态目录；未设置 `DSH_HOME` 时为 `~/.dsh/harness-plugin`；修改后插件重新加载 |
+
+Antigravity 在当前页面可见且回合运行时，默认每 30 秒执行 `agy -p /usage` 重新查询额度；可在高级设置调整 `antigravityQuotaSeconds`。隐藏或关闭页面后停止定时查询，空闲时不查询；每个回合结束仍立即后台刷新。并发请求共用同一 Harness 的查询，查询失败保留旧窗口。Codex 原生 `account/rateLimits/updated` 事件经随插件构建的 ACP 桥接更新缓存，首次读取仍可探测；原生推送不覆盖自定义 OneAPI 账户余额。额度缓存成功更新后通过插件订阅流通知当前页面重读，不必等待 60 秒界面轮询。CLI 与服务端自身的统计延迟仍取决于上游。
 
 Antigravity 可执行文件通过启动环境变量配置：`AGY_BIN`（默认 `agy`）指定 Antigravity CLI 路径，或设置 `ANTIGRAVITY_ACP_PATH` 覆盖为自定义 ACP 可执行文件。Pi 可执行文件通过 `PI_ACP_PI_COMMAND`（默认 `pi`）指定。
 

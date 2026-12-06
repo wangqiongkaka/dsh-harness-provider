@@ -158,4 +158,10 @@ export const descriptors: InvocationDescriptor[] = [
   parameters: [{ name: 'request', wire: 'request', source: 'json', codec: codec(request as z.ZodType) }],
   result: codec(result as z.ZodType),
 }));
+descriptors.push({
+  id: 'dsh-harness-provider#harness/watchQuota', service: 'harness', namespace: 'harness', method: 'watchQuota',
+  mode: 'stream', invocation: { kind: 'direct' },
+  parameters: [{ name: 'request', wire: 'request', source: 'json', codec: codec(address) }],
+  cancellation: { parameter: 'signal' }, result: codec(z.null()),
+});
 export const contribution = { package: 'dsh-harness-provider', descriptors };

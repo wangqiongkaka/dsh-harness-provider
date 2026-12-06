@@ -273,6 +273,7 @@ export function codexProfile(options: { harnessId?: string; command?: string; co
     titleCommand: title => `/rename ${title}`,
     // A gateway account is read from the gateway itself; the CLI's rate limits carry none of its yuan balance.
     inspectAccount: async () => options.oneApiQuota ? fetchOneApiQuota(await options.oneApiQuota.credentials(), options.harnessId ?? 'codex') : codexAccount(command(), configuredEnvironment(options.environment), options.args),
+    accountUpdate: meta => options.oneApiQuota || !rateLimits.safeParse(meta.dshCodexRateLimits).success ? null : codexAccountSnapshot(meta.dshCodexRateLimits),
     listPlugins: cwd => codexPlugins(command(), configuredEnvironment(options.environment), cwd, options.args),
     turnOutcomes: threadId => codexTurnOutcomes(command(), configuredEnvironment(options.environment), threadId, options.args),
     limits: limitsOf(settings),

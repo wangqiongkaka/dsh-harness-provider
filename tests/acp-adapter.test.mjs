@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { runInNewContext } from 'node:vm';
 import { AcpAdapter, modelRef, formOf, formContent } from '../dist/acp-adapter.js';
 import { validateHostInteractionResponse } from '../dist/contracts.js';
-import { claudeProfile, codexPlugins, codexTurnOutcomes } from '../dist/acp-profiles.js';
+import { claudeProfile, codexProfile, codexPlugins, codexTurnOutcomes } from '../dist/acp-profiles.js';
 import { Context } from '@deepseek-ai/cordis';
 import Agents from '@deepseek-ai/dsh-agent';
 import Loop from '@deepseek-ai/dsh-agent-loop';
@@ -502,6 +502,26 @@ test('discussion create and resume do not replay pre-open permission states afte
     }
     assert.deepEqual((await f.notes()).filter(note => note.prompt && !note.prompt.startsWith('/rename ')).map(note => note.prompt), ['first', 'resumed']);
   } finally { await ctx.fiber.dispose(); await adapter.close(); await f.close(); }
+});
+
+test('Codex 纯额度更新经 ACP 连接上报账户，保留既有上下文占用', { timeout: 10000 }, async () => {
+  const f = await fixture(), updatesFile = join(f.root, 'quota-updates.json');
+  const limits = { planType: 'plus', primary: { usedPercent: 13, windowDurationMins: 300, resetsAt: null }, secondary: null };
+  await writeFile(updatesFile, JSON.stringify([
+    { sessionUpdate: 'usage_update', used: 4200, size: 200000 },
+    { sessionUpdate: 'usage_update', used: 0, size: 0, _meta: { dshCodexRateLimits: { rateLimits: limits } } },
+  ]));
+  const adapter = new AcpAdapter({ profile: { ...f.profile, accountUpdate: codexProfile({ environment: {} }).accountUpdate }, environment: { PEER_UPDATES: updatesFile } });
+  try {
+    const session = value(await adapter.open({ kind: 'create', cwd: f.root }));
+    const output = session.outputs[Symbol.asyncIterator]();
+    value(await session.execute({ type: 'turn.start', turnId: 'quota-turn', input: [{ type: 'text', text: 'wire' }] }));
+    const seen = await until(output, 'turn.completed');
+    assert.deepEqual(events(seen, 'session.account.changed').map(event => event.account), [{ plan: 'plus', credits: { usedPercent: 13, periodType: 'five_hour' } }]);
+    const usage = events(seen, 'session.usage.changed').at(-1).usage;
+    assert.equal(usage.contextUsedTokens, 4200); assert.equal(usage.contextWindowTokens, 200000);
+    await session.close();
+  } finally { await adapter.close(); await f.close(); }
 });
 
 test('inspection reads catalogs, modes and skills from a throwaway session; quota comes from the profile', { timeout: 20000 }, async () => {

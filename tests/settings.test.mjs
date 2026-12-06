@@ -17,7 +17,7 @@ test('the plugin Config keeps the former built-in defaults, rejects out-of-range
     progressFeedback: true, progressFeedbackText: feedbackInstructions,
     requestTimeoutSeconds: 60, sessionLoadTimeoutSeconds: 120, discussionTimeoutMinutes: 30,
     toolOutputChars: 64_000, peerReviewChars: 12_000, discussionResultChars: 16_000, branchContextChars: 60_000,
-    catalogCacheSeconds: 60, quotaCacheSeconds: 60, pluginCacheSeconds: 30, recoveryCheckSeconds: 30, acpStderr: false,
+    catalogCacheSeconds: 60, quotaCacheSeconds: 60, antigravityQuotaSeconds: 30, pluginCacheSeconds: 30, recoveryCheckSeconds: 30, acpStderr: false,
   });
   // The existing profile entry options still parse; `root` stays an ordinary, non-live field.
   const parsed = Config['~standard'].validate({ root: '/state', codexCommand: '/bin/codex', claudeConfigDir: '/custom/claude-config' }).value;

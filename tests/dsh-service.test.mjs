@@ -300,10 +300,14 @@ test('a finished turn re-probes the harness account in the background while quot
   await ctx.plugin({inject,apply(scope){new HarnessService(scope,root,{codex:adapter,'claude-code':adapter});}});
   const h=ctx.harness;
   await h.select({sessionId:'bound',harness:'codex'});
+  const abort = new AbortController(), updates = h.watchQuota({sessionId:'bound'},abort.signal);
+  assert.deepEqual(await updates.next(),{value:null,done:false});
+  const firstUpdate = updates.next();
   // A turn ending before any quota read (a delegated session nobody opened) still probes; reads then hit the cache.
   ctx.emit('session/event',{id:'bound'},{type:'turn/end',data:{reason:{kind:'completed'}}});
   await new Promise(resolve=>setTimeout(resolve,25));
   assert.equal(accounts,1);
+  assert.deepEqual(await firstUpdate,{value:null,done:false},'刷新完成主动通知页面');
   assert.equal((await h.quota({sessionId:'bound'})).windows[0].usedPercent,40);
   await h.quota({sessionId:'bound'});
   assert.equal(accounts,1);
@@ -322,6 +326,7 @@ test('a finished turn re-probes the harness account in the background while quot
   assert.equal(accounts,2);
   const pushed=await h.quota({sessionId:'bound'});
   assert.deepEqual([pushed.plan,pushed.windows[0].usedPercent],['pro',61]);
+  abort.abort(); await updates.return();
   // A DSH-native turn never touches the harness cache.
   await h.select({sessionId:'bound',harness:'dsh'});
   ctx.emit('session/event',{id:'bound'},{type:'turn/end',data:{reason:{kind:'completed'}}});
