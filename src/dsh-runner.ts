@@ -251,7 +251,7 @@ export class DshRunner {
       agent.session.append('step/start', { turn, step });
       for (const message of messages) agent.session.append('user/message', message, { surfaceOp: 'append' });
       agent.session.append('step/end', { turn, step });
-      await agentEvents(this.ctx, agent).serial('agent/turn-stopping', { turn, signal });
+      await this.turnStopping(agent, turn, signal, binding);
       return;
     }
     if (!live) {
@@ -434,7 +434,15 @@ export class DshRunner {
       }
     }
     // The intercepted pre-step returns no Host messages, so its loop skips the usual turn-stopping event.
-    await agentEvents(this.ctx, agent).serial('agent/turn-stopping', { turn, signal });
+    await this.turnStopping(agent, turn, signal, binding);
+  }
+
+  /** A Harness turn's stop boundary. `externalHarness` names the CLI that ran it, so a memory plugin can leave the
+   *  write-back to that CLI's own integration instead of saving the same conversation twice. Passed as a variable:
+   *  the field is outside dsh's declared payload, which `agentEvents` forwards as is. */
+  private async turnStopping(agent: Agent, turn: number, signal: AbortSignal, binding: Binding): Promise<void> {
+    const payload = { turn, signal, externalHarness: binding.harness };
+    await agentEvents(this.ctx, agent).serial('agent/turn-stopping', payload);
   }
 
   private async saveBinding(binding: Binding): Promise<void> {
