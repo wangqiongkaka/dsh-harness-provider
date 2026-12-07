@@ -737,3 +737,50 @@ test('受控工单的系统说明、环境和工具在冷恢复时重建，不�
   await adapter.close();
  }finally{await ctx.fiber.dispose();await rm(root,{recursive:true,force:true});}
 });
+
+test('原生轮次已结束而拒绝插入时，消息改在下一轮发送，只记录一次，会话不暂停',{timeout:10000},async()=>{
+ const root=await mkdtemp(join(tmpdir(),'dsh-steer-refused-')),ctx=new Context();
+ const bindings=new Bindings(join(root,'bindings')),id=SessionId('steer-refused');
+ try{
+  for(const plugin of [Llm,Sessions,Projections,Prompt,Tools]) await ctx.plugin(plugin);
+  // Newer hosts pick their tool registry in the composition; older ones have none to pick.
+  const registry=await import('@deepseek-ai/dsh-tool-registry-native').catch(()=>undefined);
+  if(registry) await ctx.plugin(registry.default??{name:registry.name,apply:registry.apply,inject:registry.inject,Config:registry.Config});
+  await ctx.plugin(Agents);
+  await ctx.plugin(Persistence,{root:join(root,'sessions'),compression:'none'});
+  const commands=[];let finish;
+  const adapter={async open(){
+   const channel=new HarnessOutputChannel(),emit=event=>channel.emit({kind:'event',event});
+   return {ok:true,value:{initialState:{nativeRef:{harnessId:'claude-code',nativeSessionId:'native-steer',formatVersion:1}},initialUsage:null,outputs:channel.outputs,
+    // The native turn is already over: nothing was taken, and it says so.
+    async steer(){setTimeout(()=>finish(),0);return {ok:false,error:{code:'invalidState',message:'原生轮次已结束，插入未被接收',retryable:false}};},
+    async execute(command){
+     if(command.type!=='turn.start') return {ok:true,value:{}};
+     commands.push(command);const turnId=command.turnId,n=commands.length;
+     const ref={harnessId:'claude-code',nativeSessionId:'native-steer',nativeTurnKey:`prompt.${n}`,formatVersion:1};
+     emit({type:'turn.started',turnId,nativeTurnRef:ref});
+     finish=()=>emit({type:'turn.completed',turnId,nativeTurnRef:ref,outcome:{status:'succeeded'}});
+     if(n>1) finish();
+     return {ok:true,value:{turnId}};
+    },async close(){channel.end();}}};
+  }};
+  const runner=new DshRunner(ctx,bindings,{'claude-code':adapter});
+  ctx.on('agent/pre-step',async payload=>{await runner.run(payload,await bindings.read(id));return {kind:'enter',messages:[]};});
+  ctx.on('agent/inbox/inserted',({agent})=>{runner.drainSteering(agent);});
+  await ctx.plugin(Loop,{agents:[]});
+  await bindings.write({version:1,sessionId:id,harness:'claude-code',cwd:root,locked:true});
+  const {agent}=await ctx.agents.create({agentOptions:{provider:'fixture',model:'fixture'},sessionId:id,meta:{cwd:root}});
+  agent.followup(createUserMessage({content:[{type:'text',text:'go'}],source:{kind:'user'}}));
+  const deadline=Date.now()+5000;
+  while(commands.length<1){assert.ok(Date.now()<deadline,'第一轮没有开始');await new Promise(resolve=>setTimeout(resolve,5));}
+  agent.steer(createUserMessage({content:[{type:'text',text:'late message'}],source:{kind:'user'}}));
+  while(commands.length<2){assert.ok(Date.now()<deadline,'被拒绝的插入没有改在下一轮发送');await new Promise(resolve=>setTimeout(resolve,5));}
+  await agent.whenIdle();
+  assert.match(JSON.stringify(commands[1].input),/late message/);
+  const events=agent.session.snapshotEvents();
+  assert.equal(events.filter(e=>e.type==='user/message'&&JSON.stringify(e.data.content).includes('late message')).length,1,'消息只记录一次');
+  assert.deepEqual(events.filter(e=>e.type==='turn/end').map(e=>e.data.reason.kind),['completed','completed']);
+  assert.equal((await bindings.read(id)).pending,undefined,'会话没有暂停');
+  validateStoredEvents(agent.session.header,structuredClone(events));
+ }finally{await ctx.fiber.dispose();await rm(root,{recursive:true,force:true});}
+});

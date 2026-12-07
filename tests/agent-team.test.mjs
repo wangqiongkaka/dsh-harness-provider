@@ -32,9 +32,11 @@ const textOf = input => input.filter(part => part.type === 'text').map(part => p
 
 class WorkingDirectory extends Service {
   constructor(ctx) { super(ctx, 'workingDirectory'); }
-  get(session) { return session?.header.cwd ?? process.cwd(); }
+  // Like the host's: a directory set for a session (the subagent manager sets each child's) wins over its header.
+  dirs = new Map();
+  get(session) { return this.dirs.get(session?.id) ?? session?.header.cwd ?? process.cwd(); }
   async ensure(agent) { return this.get(agent.session); }
-  async set(agent) { return this.get(agent.session); }
+  async set(agent, path) { if (path) this.dirs.set(agent.session.id, path); return this.get(agent.session); }
 }
 class SessionQuery extends SessionQueryEngine {
   searchSessions() { return Promise.reject(new Error('unused')); }
@@ -121,7 +123,7 @@ test('an external Harness Lead runs a Team of external and native teammates thro
     } }); ctx.provide('fileUploads', {}); ctx.provide('workspaceRegistry', { list: () => [] });
     ctx.provide('permissionPresets', { names: ['read-only', 'workspace-write'], current: () => 'read-only', resolve: name => ({ sandbox: name }), set: (session, name) => presetSets.push([session.id, name]) });
     await ctx.plugin({ inject, apply(scope) { new HarnessService(scope, join(root, 'bindings'), { codex: adapter('codex', ['read-only', 'agent', 'agent-full-access']),
-      'claude-code': adapter('claude-code', ['default', 'plan', 'auto', 'bypassPermissions']) }, () => ({ ...defaultSettings(), dispatchModels })); } });
+      'claude-code': adapter('claude-code', ['default', 'plan', 'auto', 'bypassPermissions']), antigravity: adapter('antigravity', ['default', 'plan']) }, () => ({ ...defaultSettings(), dispatchModels })); } });
     // Native members never reach a model in this test.
     const nativeInputs = [];
     ctx.on('agent/pre-step', async (payload, next) => {
@@ -131,7 +133,8 @@ test('an external Harness Lead runs a Team of external and native teammates thro
     });
     ctx.on('agent/created', ({ agent }) => { if (agent.session.header.origin === 'subagent') subagentIds.add(agent.id); });
     await ctx.plugin(Loop, { agents: [] });
-    await ctx.plugin(plugin(SubagentService));
+    // Depth 2: a worktree teammate starts a teammate of its own.
+    await ctx.plugin(plugin(SubagentService), { maxDepth: 2 });
     await ctx.plugin(plugin(SubagentSpawn), { providerName: 'spawn' });
     await ctx.plugin(plugin(TeamService));
     await ctx.plugin(plugin(TeamTools));
@@ -173,6 +176,8 @@ test('an external Harness Lead runs a Team of external and native teammates thro
     await waitFor(() => turns.find(turn => turn.open !== coderTurn.open && turn.text.includes('parser fixed')), 'the result delivered to the Lead');
     // Settled idle, the host unloads the teammate; its page still reads its Harness, and the next message restores it.
     await waitFor(() => !ctx.agents.get(coder.sessionId), 'the idle teammate unloaded');
+    // Its process closed with it, and so did the credential that process held.
+    assert.match(await failure(coderTurn.open.env, { tool: 'team_task_list' }), /Forbidden/);
     assert.equal((await h.state({ sessionId: coder.sessionId })).harness, 'codex');
     assert.equal(await h.quota({ sessionId: coder.sessionId }), null);
     assert.ok(Array.isArray(await h.workspaces({ sessionId: coder.sessionId })));
@@ -256,6 +261,8 @@ test('an external Harness Lead runs a Team of external and native teammates thro
     assert.equal((await h.harnesses({ sessionIds: [reviewer.sessionId] }))[reviewer.sessionId].delegated, false, 'a teammate is not marked as a delegation');
     assert.match(await failure(leadEnv, { tool: 'harness_teammate', arguments: { harness: 'codex', task: 'x', readOnly: true, worktree: true } }), /不能同时/);
     assert.match(await failure(leadEnv, { tool: 'harness_teammate', arguments: { harness: 'dsh', task: 'x', readOnly: true } }), /仅支持外部 Harness/);
+    // agy aborts the whole turn once a confirmation is refused, so a read-only Antigravity teammate could never report.
+    assert.match(await failure(leadEnv, { tool: 'harness_teammate', arguments: { harness: 'antigravity', task: 'x', readOnly: true } }), /Antigravity 不支持只读队友/);
 
     // A worktree teammate edits its own checkout; the merge question goes to the Team's Lead, and a merge lands in the repository.
     const repo = join(root, 'repo');
@@ -265,7 +272,8 @@ test('an external Harness Lead runs a Team of external and native teammates thro
     await h.bindings.write({ version: 1, sessionId: 'repo-lead', harness: 'codex', cwd: repo, locked: true, permission: 'agent' });
     await ctx.agentTeams.setEnabled(repoLead, true);
     const repoEnv = await h.delegation.environment('repo-lead');
-    scripts.push({ when: 'Add the feature', run: async (_env, _text, open) => { await writeFile(join(open.input.cwd, 'feature.txt'), 'done\n'); return 'feature added'; } });
+    await writeFile(join(repo, '.gitignore'), '*.log\n');
+    scripts.push({ when: 'Add the feature', run: async (_env, _text, open) => { await writeFile(join(open.input.cwd, 'feature.txt'), 'done\n'); await writeFile(join(open.input.cwd, 'build.log'), 'x\n'); return 'feature added'; } });
     answerWith = '合并并删除 worktree';
     scripts.push({ when: 'keep going', run: async () => { await new Promise(r => setTimeout(r, 400)); return 'kept going'; } });
     // The first answer comes after the Lead has already set the builder to work again: nothing is merged mid-turn.
@@ -285,10 +293,37 @@ test('an external Harness Lead runs a Team of external and native teammates thro
     // After that turn it is asked again, and this answer merges.
     await waitFor(() => asked().length >= 2, 'the merge question after the second turn');
     assert.equal(question.agent.id, repoLead.id);
+    assert.match(question.questions[0].detail, /被 git 忽略的新文件不会合并[\s\S]*- build\.log/, 'ignored new files are named before they are deleted');
     for (let i = 0; i < 200 && !(await h.bindings.read(builder.sessionId)).delegation.worktree.removed; i++) await new Promise(r => setTimeout(r, 25));
     assert.equal(await readFile(join(repo, 'feature.txt'), 'utf8').catch(() => ''), 'done\n');
     assert.equal((await h.bindings.read(builder.sessionId)).delegation.worktree.removed, true);
     assert.match(await failure(leadEnv, { tool: 'harness_teammate', arguments: { harness: 'dsh', task: 'x', worktree: true } }), /仅支持外部 Harness/);
+
+    // A worktree teammate stays in its checkout: it cannot move its working directory, and a teammate it starts works there too.
+    answerWith = '暂不处理';
+    let moved, helperCwd, nested;
+    scripts.push({ when: 'Design the module', run: async env => {
+      moved = await exec(process.execPath, [resolve('dist/delegate-cli.mjs'), 'directory', JSON.stringify({ path: repo })], { env: { ...process.env, ...env } })
+        .then(() => 'moved', error => JSON.parse(error.stdout).error);
+      nested = await cli(env, { tool: 'harness_teammate', arguments: { harness: 'codex', task: 'x', worktree: true } }).then(() => 'started', error => JSON.parse(error.stdout).error);
+      await cli(env, { tool: 'harness_teammate', arguments: { harness: 'codex', task: 'Draft the helper' } });
+      return 'designed';
+    } });
+    scripts.push({ when: 'Draft the helper', run: async (_env, _text, open) => { helperCwd = open.input.cwd; return 'drafted'; } });
+    const architect = await cli(repoEnv, { tool: 'harness_teammate', arguments: { harness: 'codex', task: 'Design the module', worktree: true, name: 'architect' } });
+    await waitFor(() => helperCwd, 'the helper turn');
+    assert.match(moved, /独立 worktree 会话不能切换工作目录/);
+    assert.match(nested, /不能再派出独立 worktree 队友/);
+    assert.equal(helperCwd, (await h.bindings.read(architect.sessionId)).cwd, 'the helper works in the checkout, not the source repository');
+
+    // While its checkout is being merged or removed, a worktree teammate starts no turn that would write to it.
+    h.runner.closingWorktrees.add(architect.sessionId);
+    const refusedAt = turns.length;
+    await cli(repoEnv, { tool: 'send_message', arguments: { agent: 'architect', message: 'Rename the module' } });
+    const architectAgent = await waitFor(() => ctx.agents.get(architect.sessionId), 'the architect restored');
+    await waitFor(() => architectAgent.session.snapshotEvents().some(event => event.type === 'turn/end' && JSON.stringify(event.data).includes('正在合并或删除')), 'the refused turn');
+    assert.ok(!turns.slice(refusedAt).some(turn => turn.text.includes('Rename the module')), 'nothing reaches the Harness');
+    h.runner.closingWorktrees.delete(architect.sessionId);
     answerWith = '暂不处理';
 
     // Dispatch models: an unset Harness keeps its last pick; a set one starts on its setting, which an explicit pick overrides
@@ -318,6 +353,11 @@ test('an external Harness Lead runs a Team of external and native teammates thro
     const offer = (await waitFor(() => opens.slice(opened).find(open => open.harness === 'claude-code'), 'the teammate opens')).input.instructions;
     assert.match(offer, /Claude Code（claude-code）/); assert.doesNotMatch(offer, /Codex（codex）/);
     dispatchModels = {};
+
+    // A host guard on a Team tool refuses an external member's call as it would a DSH member's.
+    const unguard = ctx.tools.guard(exec => exec.name === 'team_task_create' ? 'blocked by policy' : undefined);
+    assert.match(await failure(leadEnv, { tool: 'team_task_create', arguments: { subject: 'x', description: 'y' } }), /blocked by policy/);
+    unguard();
 
     await ctx.agentTeams.setEnabled(lead, false);
     assert.match(await failure(leadEnv, { tool: 'team_task_list' }), /未开启/);

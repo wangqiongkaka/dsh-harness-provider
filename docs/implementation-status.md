@@ -1,5 +1,21 @@
 # Harness 能力补齐
 
+## 团队协作评审修复（2026-12-08）
+
+- 来源：多 Harness 团队协作代码评审（由 Lead 加 Antigravity、Pi 两名只读队友完成），用户要求按建议实现其中三项。
+- worktree 队友不再写到主目录：`harness_teammate` 的 Lead 若处在独立 worktree 中，派出时把检出目录作为 `cwd` 传给宿主。宿主会用 `workingDirectory.set` 设置子会话目录，否则子会话继承父会话的 DSH 目录，也就是主目录。会话 CLI 的 `directory` 拒绝 worktree 会话。宿主默认 `maxDepth` 为 1，只有用户调高深度后，worktree 队友才可能再派出队友。
+- Antigravity 不支持只读队友：实测只读的 Antigravity 队友在 `plan` 加 `--sandbox` 下发起 `git show` 时需要确认，只读会话按规则拒绝；agy 随即取消整个调用（`~/.gemini/antigravity-cli/log/acp-server-*.log` 中出现 `approved=false` 后紧跟 `CancelCascadeInvocation` / `ForceStopCascadeTree`），并行的 `read` 一起失败，这一轮没有输出就结束了。打印模式下 `plan --sandbox` 读文件正常，所以问题出在“拒绝即中止”。现在派出时直接报错，工具描述和会话能力说明中也已注明。
+- worktree 合并收尾：选择合并或放弃后，从作答到检出目录删除完毕，该会话处于“正在关闭”状态（`DshRunner.closingWorktrees`），这期间新一轮会被拒绝，不会把改动写进将被删除的目录。队友忙碌的判断加上了 Harness 后台任务。
+- 验证：`tests/agent-team.test.mjs` 通过，并新增四条断言：Antigravity 只读被拒、worktree 队友不能切换目录、它派出的队友在检出目录中工作、合并期间新一轮被拒。已在源码上逐项去掉对应修复，确认每条断言都会失败。全部测试与 HEAD 一样是 401 过、61 失败，失败名单完全一致。类型检查的错误数与 HEAD 相同，都来自链接的宿主源码版本较新。
+- 未验证：后台任务这一项的判断没有测试覆盖。测试宿主在 turn 结束后会立即卸载空闲队友，live 会话随之关闭；真实宿主中，后台 job 能否让队友保持加载，没有核实。
+- 第二批（用户要求继续处理评审遗留问题）：
+  - 外部成员的 Team 工具调用改走宿主的 `tools.execute`，`tools/pre-execute`、审批和 guards 都会生效。准入仍由步骤时的工具视图判断（团队关闭时没有这些工具）。成功时返回工具的 `value`，失败时以宿主给出的原因报错。桌面版 app.asar 中存在 `setExecutor` 和 `ToolBatchExecutionError`，说明它的工具执行已是批量接口。
+  - 嵌套 worktree（用户选择“禁止嵌套”）：独立 worktree 队友派出的队友不能再设 `worktree`。不设 `worktree` 派出的队友会在同一检出目录中工作。
+  - 被忽略的新文件（用户选择“在询问中列出”）：合并询问的说明中列出检出目录里被 git 忽略的新文件（`git ls-files --others --ignored --exclude-standard --directory`，最多显示 5 项并附总数），并说明它们不会合并，删除 worktree 时会一并删除。合并行为本身不变。
+  - 会话 CLI 凭据：每个原生进程的 token 在该会话关闭时撤销（runner 包装 `session.close`，打开失败时也撤销），会话卸载、空闲回收、切换 Harness 等路径都会经过这里。
+  - 插入被拒：ACP 适配器在 `_session/steering` 返回非 `injected` 时给出 `invalidState`，表示确定没有送达。runner 遇到这种情况不再暂停会话，而是等 agent 空闲后用 `followup` 改在下一轮发送，并且不重复写入日志。之所以要等空闲：宿主循环在轮次即将结束时（`turn()` 已判定没有待处理消息、但还没切到空闲状态）收到的唤醒会被丢弃，测试实测复现了这种情况。其他错误（送达结果不确定）仍然暂停会话，等待用户核对。
+  - 验证：`tests/agent-team.test.mjs` 新增断言：宿主 guard 拒绝外部成员的调用、嵌套 worktree 被拒、合并询问列出 `build.log`、卸载后旧 token 返回 Forbidden；`tests/dsh-runner.test.mjs` 新增插入被拒用例。新用例需要加载 `dsh-tool-registry-native` 才能驱动 agent 循环；同一文件里其他靠循环驱动的旧用例没有加载它，目前在 HEAD 上也失败。五项都已在源码上去掉对应修复，确认测试会失败。全部测试 464 个，402 通过，61 个失败与 HEAD 完全一致。
+
 ## 进展反馈并入“会话”分组（2026-12-07）
 
 - 进展反馈仍然有效：Codex、Claude Code、Antigravity、Pi、OpenCode 启动时都会注入（`src/acp-profiles.ts` 的 `feedbackOf`）。原说明只写了 Codex / Claude Code，已改为列出全部五个外部 Harness。

@@ -50,7 +50,7 @@ import { DelegationBridge, renameRequest, directoryRequest } from './delegation.
 import { completionProjection } from './completion-projection.js';
 import { TEAMMATE_REQUEST_PREFIX, TEAMMATE_TOOL, runTeamTool, teamEnabled, teamRequest, teammateRequest } from './team.js';
 import { workingDirectory } from './working-directory.js';
-import { createWorktree, mergeWorktree, removeWorktree, worktreeChanged } from './worktree.js';
+import { createWorktree, ignoredFiles, mergeWorktree, removeWorktree, worktreeChanged } from './worktree.js';
 import { Config, defaultSettings, normalizeCustomHarnesses, settingsOf, type SettingsSource } from './settings.js';
 import { applyRestore, previewRestore, repository, restoreDiff, restorePosition, type RestorePlan } from './checkpoints.js';
 import { confirmRewindRequest, rewindRequest } from './remote.js';
@@ -300,6 +300,8 @@ export class HarnessService extends TypertRemoteService {
       const binding = await this.bindings.read(source);
       if (binding?.fileRewind) throw new Error('请先完成文件与对话恢复，再切换工作目录');
       if (binding?.delegation?.discussion) throw new Error('只读会话不能切换工作目录');
+      // It works in its checkout; moving it elsewhere would write past the merge question.
+      if (binding?.delegation?.worktree) throw new Error('独立 worktree 会话不能切换工作目录');
       if (this.runner.live.get(source)?.session.hasBackgroundTasks?.()) throw new Error('当前会话有后台任务，请等待任务结束后再切换工作目录');
       const previous = directory.get(agent.session);
       const cwd = await directory.set(agent, target);
@@ -403,7 +405,7 @@ export class HarnessService extends TypertRemoteService {
     ctx.inject(['tools'], scope => {
       // Hosts with step-time conditions show it only while Team mode is on; older ones ignore the option, and execute still checks.
       (scope.tools.register as (tool: unknown, options?: unknown) => () => void)(defineTool({
-        name: TEAMMATE_TOOL, description: '智能体团队协作开启时，派出一名可继续的队友加入当前团队。harness 可选 dsh（DSH 原生）或已安装的外部 Harness；外部队友能修改代码，权限沿用当前会话，与团队共用同一工作目录。返回的 name 用于 send_message、list_agents 和任务负责人。队友完成后结果会自动送回；需要它继续时用 send_message。可按分工复杂度填写 model 与 thinking（先用 harness_models 查询），DSH 原生队友不能指定。只做调研、评审时设 readOnly：外部队友只读，不能使用任务板、消息或派出队友，结果自动送回，由你代为更新任务板。改动可能与其他人冲突时设 worktree：外部队友在独立 worktree 中修改，每轮结束后由用户在你的会话中决定是否合并，合并或放弃后该队友不能继续。二者不能同时设置。',
+        name: TEAMMATE_TOOL, description: '智能体团队协作开启时，派出一名可继续的队友加入当前团队。harness 可选 dsh（DSH 原生）或已安装的外部 Harness；外部队友能修改代码，权限沿用当前会话，与团队共用同一工作目录。返回的 name 用于 send_message、list_agents 和任务负责人。队友完成后结果会自动送回；需要它继续时用 send_message。可按分工复杂度填写 model 与 thinking（先用 harness_models 查询），DSH 原生队友不能指定。只做调研、评审时设 readOnly（Antigravity 不支持）：外部队友只读，不能使用任务板、消息或派出队友，结果自动送回，由你代为更新任务板。改动可能与其他人冲突时设 worktree：外部队友在独立 worktree 中修改，每轮结束后由用户在你的会话中决定是否合并，合并或放弃后该队友不能继续。二者不能同时设置。',
         parameters: { harness: { type: 'string', required: true, enum: ['dsh', ...this.registeredExternalHarnesses()] }, task: { type: 'string', required: true },
           name: { type: 'string' }, model: { type: 'string' }, thinking: { type: 'string' }, readOnly: { type: 'boolean' }, worktree: { type: 'boolean' } },
         output: { schema: { type: 'string' }, render: (_args, text) => [{ type: 'text', text }] },
@@ -911,6 +913,10 @@ export class HarnessService extends TypertRemoteService {
       if (!this.adapters[request.harness]) throw new Error(this.missingAdapterMessage(request.harness));
       if (!this.isHarnessInstalled(request.harness)) throw new Error(`${this.labelOf(request.harness)} 未安装，请先安装对应 CLI`);
       if (this.settings().dispatchModels?.[request.harness]?.disabled) throw new Error(`${this.labelOf(request.harness)} 已在设置中关闭派发，不能作为队友；请换用其他 Harness，或请用户在设置的“派发默认模型”中开启`);
+      // agy cancels the whole turn when a tool confirmation is refused, and a read-only session refuses every one.
+      if (request.readOnly && this.kindOf(request.harness) === 'antigravity') throw new Error('Antigravity 不支持只读队友：它在工具确认被拒绝时会中止整轮，评审无法完成；请换用其他 Harness，或不设 readOnly');
+      // A nested checkout merges into its parent's, which may already be merged and gone.
+      if (request.worktree && parentBinding?.delegation?.worktree) throw new Error('独立 worktree 队友不能再派出独立 worktree 队友；不设 worktree 派出的队友会在同一检出目录中工作');
       const inspection = await this.inspection({ version: 1, sessionId: childId, harness: request.harness, cwd, locked: false });
       if ('error' in inspection) throw new Error(inspection.error);
       // The model starts this child, not the user: an external Lead's mode maps as a Harness switch does, never to a wider automatic one.
@@ -934,6 +940,8 @@ export class HarnessService extends TypertRemoteService {
     try {
       const started = await subagents.startActivation({ provider: 'spawn', childId, label: `${this.labelOf(request.harness)} · ${request.task.split('\n').find(line => line.trim())!.trim().slice(0, 40)}`,
         ...(request.name ? { name: request.name } : {}), prompt: [{ type: 'text', text: request.task }], parent, signal, delivery: 'parent',
+        // The host starts a child in its parent's DSH directory, which for a worktree Lead is the source checkout, not where it works.
+        ...(parentBinding?.delegation?.worktree ? { cwd } : {}),
         ...(() => { const maxDepth = subagents.resolveMaxDepth(undefined); return maxDepth === undefined ? {} : { maxDepth }; })() });
       return { name: started.name, sessionId: childId, harness: request.harness };
     } catch (error) {
@@ -975,42 +983,53 @@ export class HarnessService extends TypertRemoteService {
       if (!delegation || !worktree || worktree.removed || !await worktreeChanged(worktree)) return;
       const teammate = delegation.requestHash.startsWith(TEAMMATE_REQUEST_PREFIX);
       // A teammate the Lead has already set to work again is asked after that turn instead of merged mid-turn.
-      const busy = () => { const member = this.ctx.agents.get(SessionId(id)); return !!member && (member.status === 'running' || member.inbox.nextTurn.length > 0 || member.inbox.nextStep.length > 0); };
+      const busy = () => {
+        const member = this.ctx.agents.get(SessionId(id));
+        // A Harness background task can still write to the checkout after the turn ends.
+        return !!member && (member.status === 'running' || member.inbox.nextTurn.length > 0 || member.inbox.nextStep.length > 0)
+          || !!this.runner.live.get(id)?.session.hasBackgroundTasks?.();
+      };
       if (teammate && busy()) return;
       const asker = teammate ? this.ctx.agents.get(SessionId(delegation.parentSessionId)) : await this.agent(id);
       if (!asker) return; // A Lead not loaded is asked after the teammate's next turn.
       const [merge, discard, later] = ['合并并删除 worktree', '放弃改动并删除 worktree', '暂不处理'];
       const subject = teammate ? `队友 ${name} ` : '委派任务';
+      const ignored = await ignoredFiles(worktree).catch(() => []);
+      const ignoredNote = ignored.length ? `\n以下被 git 忽略的新文件不会合并，删除 worktree 时会一并删除：\n${ignored.slice(0, 5).map(path => `- ${path}`).join('\n')}${ignored.length > 5 ? `\n…共 ${ignored.length} 项` : ''}` : '';
       const answer = await this.bindings.serial(`worktree-question:${asker.id}`, () => this.ctx.userQuestions.ask({ agent: asker, questions: [{ id: 'worktree', question: `${subject}在独立 worktree 中有未合并的改动，如何处理？`,
-        detail: `worktree：${worktree.path}\n合并会把改动作为未提交修改应用到 ${worktree.repo}，不会创建提交；有冲突时不应用任何改动。${teammate ? '\n合并或放弃后，该队友不能再继续工作。' : ''}`,
+        detail: `worktree：${worktree.path}\n合并会把改动作为未提交修改应用到 ${worktree.repo}，不会创建提交；有冲突时不应用任何改动。${teammate ? '\n合并或放弃后，该队友不能再继续工作。' : ''}${ignoredNote}`,
         options: [{ label: merge, description: '三方合并到主目录后删除 worktree' }, { label: discard, description: '丢弃全部改动' }, { label: later, description: '保留 worktree，下一轮结束时再问' }] }] }));
       const choice = answer.answers.find(entry => entry.id === 'worktree')?.selected[0];
       if (choice !== merge && choice !== discard) return;
       // Outcomes go where the question was answered, and a Lead hears them once its running turn is over.
       const notice = (summary: string, text: string) => teammate
         ? void asker.whenIdle().then(() => this.notice(asker, summary, text)).catch(() => {}) : this.notice(asker, summary, text);
-      if (teammate && busy()) {
-        await notice('worktree 暂未处理', `队友 ${name} 已开始新一轮，worktree 改动暂未${choice === merge ? '合并' : '放弃'}；该轮结束后会再次询问。`);
-        return;
-      }
-      if (choice === merge) {
-        const conflicts = await mergeWorktree(worktree);
-        if (conflicts.length) {
-          await notice('worktree 合并冲突', `合并冲突，未应用任何改动，worktree 已保留：\n${conflicts.map(path => `- ${path}`).join('\n')}\n请处理冲突后在下一轮结束时再合并，或选择放弃。`);
+      // From here until the checkout is gone, a turn that would write to it is refused (the busy check below sees one already started).
+      this.runner.closingWorktrees.add(id);
+      try {
+        if (teammate && busy()) {
+          await notice('worktree 暂未处理', `队友 ${name} 已开始新一轮，worktree 改动暂未${choice === merge ? '合并' : '放弃'}；该轮结束后会再次询问。`);
           return;
         }
-      }
-      const live = this.runner.live.get(id);
-      if (live) { await live.session.close(); this.runner.live.delete(id); }
-      await removeWorktree(worktree);
-      await this.bindings.serial(id, async () => {
-        const binding = await this.bindings.read(id);
-        if (!binding?.delegation?.worktree) return;
-        binding.delegation.worktree.removed = true;
-        await this.bindings.write(binding);
-      });
-      await notice(choice === merge ? 'worktree 已合并' : 'worktree 已删除', choice === merge
-        ? `改动已作为未提交修改应用到 ${worktree.repo}，worktree 已删除。` : '已放弃 worktree 中的改动并删除 worktree。');
+        if (choice === merge) {
+          const conflicts = await mergeWorktree(worktree);
+          if (conflicts.length) {
+            await notice('worktree 合并冲突', `合并冲突，未应用任何改动，worktree 已保留：\n${conflicts.map(path => `- ${path}`).join('\n')}\n请处理冲突后在下一轮结束时再合并，或选择放弃。`);
+            return;
+          }
+        }
+        const live = this.runner.live.get(id);
+        if (live) { await live.session.close(); this.runner.live.delete(id); }
+        await removeWorktree(worktree);
+        await this.bindings.serial(id, async () => {
+          const binding = await this.bindings.read(id);
+          if (!binding?.delegation?.worktree) return;
+          binding.delegation.worktree.removed = true;
+          await this.bindings.write(binding);
+        });
+        await notice(choice === merge ? 'worktree 已合并' : 'worktree 已删除', choice === merge
+          ? `改动已作为未提交修改应用到 ${worktree.repo}，worktree 已删除。` : '已放弃 worktree 中的改动并删除 worktree。');
+      } finally { this.runner.closingWorktrees.delete(id); }
     });
   }
 

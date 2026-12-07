@@ -1182,7 +1182,8 @@ class AcpSession implements HarnessSession {
     if (!this.#active || this.#fault) return failed('invalidState', '当前没有可插入的原生轮次');
     try {
       const result = record(await request(this.#process, '_session/steering', { sessionId: this.#sessionId, prompt: blocksOf(input, this.#profile.kind === 'opencode') }));
-      if (result.outcome !== 'injected') throw new Error('原生轮次已结束，插入未被接收');
+      // A definite refusal: nothing reached the native turn, so the caller may send it again.
+      if (result.outcome !== 'injected') return failed('invalidState', '原生轮次已结束，插入未被接收');
       return { ok: true, value: { accepted: true } };
     } catch (cause) { return { ok: false, error: toError(cause, '插入未被接收') }; }
   }

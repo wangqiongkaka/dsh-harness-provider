@@ -3,7 +3,7 @@ import { z } from 'zod';
 import type { Context } from '@deepseek-ai/cordis';
 import type { Agent } from '@deepseek-ai/dsh-agent';
 import { ToolCallId } from '@deepseek-ai/dsh-llm';
-import type { ToolDefinition, ToolRunContext } from '@deepseek-ai/dsh-tools';
+import type { ToolDefinition } from '@deepseek-ai/dsh-tools';
 import type {} from '@deepseek-ai/dsh-agent-team';
 import { modelPick, selection } from './remote.js';
 
@@ -31,7 +31,7 @@ export const TEAM_HINT = '\n\n[DSH 智能体团队协作已开启：可按 DSH �
 
 /**
  * Run one Team tool for an external Harness member exactly as its DSH model step would: the step-time admission decides
- * (Team tools exist only while the root's Team mode is on), and the tool authorizes the caller itself.
+ * (Team tools exist only while the root's Team mode is on), then the host's dispatch runs it with its policy and guards.
  */
 export async function runTeamTool(ctx: Context, agent: Agent, name: (typeof TEAM_TOOLS)[number], args: unknown, signal: AbortSignal): Promise<unknown> {
   const tools = agent.ctx.get('tools');
@@ -43,9 +43,10 @@ export async function runTeamTool(ctx: Context, agent: Agent, name: (typeof TEAM
   try {
     const tool = toolSet ? toolSet.view(agent).get(name) : tools.get(name, agent);
     if (!tool) throw new Error(teamEnabled(agent) ? `当前会话不能使用 ${name}` : '智能体团队协作未开启；请让用户在模型菜单中开启后再试');
-    const callId = ToolCallId(`harness-team-${randomUUID()}`);
-    const exec = { callId, rootCallId: callId, name, arguments: args, agent, toolSet, signal, token: callId,
-      deferContext() {}, concludeTurn() {} } as unknown as ToolRunContext;
-    return await tool.execute(args, exec);
+    // Through the host's own dispatch, so pre-execute policy, approval and guards apply as they do to a DSH member's call.
+    const batch = await tools.execute({ calls: [{ type: 'tool-call', id: ToolCallId(`harness-team-${randomUUID()}`), name, arguments: JSON.stringify(args) }], signal, agent });
+    const result = batch.results[0]!.result;
+    if (result.isError) throw new Error(result.error.message);
+    return result.value;
   } finally { toolSet?.dispose(); }
 }

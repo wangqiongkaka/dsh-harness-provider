@@ -72,6 +72,11 @@ export async function mergeWorktree(worktree: Worktree): Promise<string[]> {
   return [];
 }
 
+/** New files the ignore rules keep out of the checkout's snapshot, which removing it deletes; a fresh checkout has none of its own. */
+export async function ignoredFiles(worktree: Worktree): Promise<string[]> {
+  return (await git(worktree.path, ['ls-files', '--others', '--ignored', '--exclude-standard', '--directory'])).split('\n').filter(Boolean);
+}
+
 export async function removeWorktree(worktree: Worktree): Promise<void> {
   await git(worktree.repo, ['worktree', 'remove', '--force', worktree.path]).catch(() => {});
   await rm(worktree.path, { recursive: true, force: true });

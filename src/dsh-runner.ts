@@ -92,6 +92,10 @@ async function take(live: Live): Promise<HarnessOutput | undefined> {
 }
 export class DshRunner {
   readonly live = new Map<string, Live>();
+  /** Worktree sessions whose checkout is being merged or removed; a new turn there would write past the merge. */
+  readonly closingWorktrees = new Set<string>();
+  /** Steered messages the native turn refused, already in the log, that the next turn sends without logging again. */
+  private readonly resent = new Set<string>();
   readonly managed = new Map<string, ManagedSession>();
   readonly fileTurns = new Map<string, string>();
   /** Subagents of sessions whose process was reclaimed, so the card keeps showing them until the session resumes. */
@@ -182,7 +186,16 @@ export class DshRunner {
         const input = await harnessInput(this.ctx, [message], new AbortController().signal);
         agent.session.append('user/message', message, { surfaceOp: 'append' });
         await this.ctx.sessions.flush(agent.session);
-        unwrap(await live.session.steer!(input));
+        const result = await live.session.steer!(input);
+        if (!result.ok && result.error.code === 'invalidState') {
+          // The native turn had already ended and took nothing; the message starts the next turn instead of pausing this one.
+          this.resent.add(message.id);
+          live.steerMessages = live.steerMessages?.filter(entry => entry !== message);
+          // Once idle: a wake sent while the ending turn is settling would be dropped by the host loop.
+          void agent.whenIdle().then(() => { if (this.ctx.agents.get(agent.id) === agent) agent.followup(message); else this.resent.delete(message.id); });
+          return;
+        }
+        unwrap(result);
       }).catch(async error => {
         live.steerError = error;
         agent.cancel({ kind: 'user' }, { keepInbox: true });
@@ -211,6 +224,7 @@ export class DshRunner {
     const managedKey = managed ? JSON.stringify(managed) : undefined;
     const worktree = binding.delegation?.worktree;
     if (worktree?.removed) throw new Error('该会话的独立 worktree 已合并或删除，无法继续对话；如需继续，请派出新的队友。');
+    if (worktree && this.closingWorktrees.has(binding.sessionId)) throw new Error('该会话的独立 worktree 正在合并或删除，本轮未执行；请稍后再试。');
     // A worktree delegation keeps its DSH session in the source workspace while the Harness works in the checkout.
     const directory = workingDirectory(agent);
     if (directory && !worktree) binding.cwd = directory.get(agent.session);
@@ -252,7 +266,7 @@ export class DshRunner {
     if (!live && continuation) {
       // The process that was writing is gone, and so is what it had not shown yet; nothing is opened to show nothing.
       agent.session.append('step/start', { turn, step });
-      for (const message of messages) agent.session.append('user/message', message, { surfaceOp: 'append' });
+      for (const message of messages) if (!this.resent.delete(message.id)) agent.session.append('user/message', message, { surfaceOp: 'append' });
       agent.session.append('step/end', { turn, step });
       await this.turnStopping(agent, turn, signal, binding);
       return;
@@ -264,17 +278,24 @@ export class DshRunner {
       // Named for the model as well: the directories alone do not say which project each one is.
       const linked = discussion ? [] : linkedDirectories(this.ctx, binding);
       const linkedNote = linked.length ? `\n\n[DSH 关联项目]\n本会话除工作目录外还关联了以下项目，可按当前权限直接访问其目录：\n${linked.map(workspace => `- ${workspace.title}：${workspace.path}`).join('\n')}\n[/DSH 关联项目]` : '';
+      const access = !managed && !discussion && delegation ? await delegation.environment(agent.id) : undefined;
       const hints = { ...(managed ? { ...managed, instructions: managed.instructions + carried + linkedNote }
         : discussion ? { discussion, instructions: '当前是只读会话。只分析和提出建议；不能修改文件、执行有副作用的操作、创建子会话或请求用户授权。' }
-        : delegation ? { environment: { ...process.env, ...await delegation.environment(agent.id) }, instructions: delegationInstructions(this.discussionHarnesses?.()) + carried + linkedNote }
+        : delegation ? { environment: { ...process.env, ...access }, instructions: delegationInstructions(this.discussionHarnesses?.()) + carried + linkedNote }
         : carried || linkedNote ? { instructions: carried + linkedNote } : {}),
         ...(linked.length ? { additionalDirectories: linked.map(workspace => workspace.path) } : {}),
         ...(binding.model ? { model: binding.model } : {}), ...(binding.thinking ? { thinkingOptionId: binding.thinking } : {}),
         ...(binding.permission ? { permissionModeId: binding.permission } : {}), ...(!discussion && binding.configs ? { configValues: binding.configs } : {}),
         ...(binding.usage ? { usage: binding.usage } : {}) };
-      const session = unwrap(await adapter.open(binding.nativeRef
-        ? { kind: 'resume', cwd: binding.cwd, nativeRef: binding.nativeRef, ...hints }
-        : { kind: 'create', cwd: binding.cwd, ...hints }));
+      const revoke = () => { if (access) delegation!.revoke(access.DSH_DELEGATE_TOKEN!); };
+      let session: HarnessSession;
+      try {
+        session = unwrap(await adapter.open(binding.nativeRef
+          ? { kind: 'resume', cwd: binding.cwd, nativeRef: binding.nativeRef, ...hints }
+          : { kind: 'create', cwd: binding.cwd, ...hints }));
+      } catch (error) { revoke(); throw error; }
+      // Every path that ends this process closes the session; its credential ends with it.
+      if (access) { const close = session.close.bind(session); session.close = async () => { try { await close(); } finally { revoke(); } }; }
       live = { session, cwd: binding.cwd, revision: 0, usage: session.initialUsage, managedKey, queue: [], ended: false, wake: () => {}, activeAt: Date.now(),
         ...(session.initialState.resolvedModelLabel ? { modelLabel: session.initialState.resolvedModelLabel } : {}) };
       const opened = live;
@@ -334,7 +355,7 @@ export class DshRunner {
       })().catch(error => { interactionError ??= error; });
     };
     agent.session.append('step/start', { turn, step });
-    for (const message of messages) agent.session.append('user/message', message, { surfaceOp: 'append' });
+    for (const message of messages) if (!this.resent.delete(message.id)) agent.session.append('user/message', message, { surfaceOp: 'append' });
     live.activeAt = Date.now();
     try {
       current.held = [];
