@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, readdir, readFile, rename, writeFile, unlink } from 'node:fs/promises';
+import { mkdir, readFile, rename, writeFile, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { z } from 'zod';
 import {
@@ -153,16 +153,6 @@ export class Bindings {
     const data = storedBindingSchema.parse(binding);
     if (!data.delegation) throw new Error('Missing delegation metadata');
     await this.save(this.path(data.sessionId), data);
-  }
-  async delegated(): Promise<DelegatedBinding[]> {
-    let names: string[];
-    try { names = await readdir(this.root); } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []; throw error; }
-    const result: DelegatedBinding[] = [];
-    for (const name of names) if (/^[a-f0-9]{64}\.json$/.test(name)) {
-      const binding = storedBindingSchema.parse(JSON.parse(await readFile(join(this.root, name), 'utf8')));
-      if (binding.delegation) result.push(binding as DelegatedBinding);
-    }
-    return result;
   }
   async readDefaults(): Promise<HarnessDefaults> {
     try { return defaultsSchema.parse(JSON.parse(await readFile(join(this.root, 'defaults.json'), 'utf8'))); }

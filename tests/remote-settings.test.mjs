@@ -33,7 +33,7 @@ async function load({ mode, view, update }) {
 }
 
 test('a memory-mode page (phone through the remote proxy) edits the Harness settings through the plugin RPC', async () => {
-  let current = { value: { idleCloseSeconds: 30, delegateReportBack: false }, user: { idleCloseSeconds: 30 }, revision: 3, writable: true };
+  let current = { value: { idleCloseSeconds: 30, progressFeedback: false }, user: { idleCloseSeconds: 30 }, revision: 3, writable: true };
   const page = await load({ mode: 'memory', view: () => current,
     update: ({ ops, revision }) => revision === current.revision ? (current = { ...current, value: { ...current.value, [ops[0].path[0]]: ops[0].value }, revision: revision + 1 }) : null });
   assert.equal(page.served.length, 0, 'the Host form never serves a memory page');
@@ -49,12 +49,12 @@ test('a memory-mode page (phone through the remote proxy) edits the Harness sett
   let notified = 0;
   form.subscribe(() => notified++);
   // Two rapid writes: each carries the revision the previous one produced.
-  const [first, second] = await Promise.all([form.set('delegateReportBack', true), form.set('idleCloseSeconds', 45)]);
+  const [first, second] = await Promise.all([form.set('progressFeedback', true), form.set('idleCloseSeconds', 45)]);
   assert.equal(first, true); assert.equal(second, true);
   assert.deepEqual(page.writes.map(write => write.revision), [3, 4]);
-  assert.deepEqual(JSON.parse(JSON.stringify(page.writes[0].ops)), [{ op: 'set', path: ['delegateReportBack'], value: true }]);
+  assert.deepEqual(JSON.parse(JSON.stringify(page.writes[0].ops)), [{ op: 'set', path: ['progressFeedback'], value: true }]);
   const after = form.getSnapshot();
-  assert.notEqual(after, before); assert.equal(after.value.delegateReportBack, true); assert.equal(after.value.idleCloseSeconds, 45); assert.equal(after.revision, 5);
+  assert.notEqual(after, before); assert.equal(after.value.progressFeedback, true); assert.equal(after.value.idleCloseSeconds, 45); assert.equal(after.revision, 5);
   assert.ok(notified >= 2);
   // A refused write re-reads the Host and reports false.
   const reads = page.reads.length;

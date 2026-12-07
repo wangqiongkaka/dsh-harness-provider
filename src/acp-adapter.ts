@@ -1014,10 +1014,10 @@ class AcpSession implements HarnessSession {
   static async open(options: SessionOptions): Promise<AcpSession> {
     const { profile, input } = options;
     const kind = profile.kind ?? profile.harnessId;
-    if (kind === 'antigravity' && input.discussion && input.permissionModeId !== 'plan') throw new Error('Antigravity 讨论会话需要计划模式');
+    if (kind === 'antigravity' && input.discussion && input.permissionModeId !== 'plan') throw new Error('Antigravity 只读会话需要计划模式');
     if (isFullAccessOnly(kind)) {
       if (input.discussion) {
-        if (input.permissionModeId !== 'plan') throw new Error('讨论会话需要计划模式');
+        if (input.permissionModeId !== 'plan') throw new Error('只读会话需要计划模式');
       } else if (input.permissionModeId !== 'default') {
         throw new Error('请先选择完全访问');
       }

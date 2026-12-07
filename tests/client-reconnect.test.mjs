@@ -44,19 +44,18 @@ test('the Add menu survives Remote replacement without calling the disposed clie
     const plugin = ctx.plugin({ inject: ['remote', 'locale'], apply: scope => client.apply(scope) });
     await plugin;
     const menu = async () => Array.from(await ctx.commandUi.candidates({ sessionId: 's1' }, { query: '' }), row => row.name);
-    assert.deepEqual(await menu(), ['file', 'compact', 'delegate', 'discuss']);
+    assert.deepEqual(await menu(), ['file', 'compact']);
     for (let reconnect = 0; reconnect < 3; reconnect++) {
       await connection.dispose();
       connection = ctx.plugin(Remote);
       await connection;
       await plugin.await();
-      assert.deepEqual(await menu(), ['file', 'compact', 'delegate', 'discuss']);
+      assert.deepEqual(await menu(), ['file', 'compact']);
     }
     await plugin.dispose();
     assert.deepEqual(await menu(), ['file', 'compact']);
     assert.deepEqual(Object.getOwnPropertyDescriptor(ctx.commandUi, 'matchSpace'), originalSpace);
     for (const key of ['candidates', 'dispatch', 'matchEnter']) assert.equal(Object.hasOwn(ctx.commandUi, key), false);
-    assert.equal(Object.hasOwn(ctx.conversation, 'sendSession'), false, 'task submission must also release its disposed scope');
   } finally { await ctx.fiber.dispose(); }
 });
 

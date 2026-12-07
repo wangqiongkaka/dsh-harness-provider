@@ -1,5 +1,30 @@
 # Harness 能力补齐
 
+## 进展反馈并入“会话”分组（2026-12-07）
+
+- 进展反馈仍然有效：Codex、Claude Code、Antigravity、Pi、OpenCode 启动时都会注入（`src/acp-profiles.ts` 的 `feedbackOf`）。原说明只写了 Codex / Claude Code，已改为列出全部五个外部 Harness。
+- 这个分组只有两项，用户同意把它并入“会话”分组，放在“空闲回收”之后；设置页分组现为 会话 / 团队协作 / 高级。设置项与默认值不变。
+- 验证：相关单测通过。桌面宿主探针（英文界面）确认分组导航只剩三项、说明文字已更新，390 px 深色窄屏没有横向溢出。
+
+## 派发默认模型逐行展示与开关（2026-12-07）
+
+- 用户要求按设置页“内置 Harness”列表的样式重做“派发默认模型”，每行加开关；开关含义由用户选定为“是否允许派出该 Harness”。
+- 设置：`dispatchModels` 的每个条目新增 `disabled`，只在关闭时写入。关闭时保留已选的模型与强度，重新开启后恢复；只剩开关的条目在重新开启时删除，回到“沿用上次选择”。
+- 后端：`harness_teammate` 派出已关闭的外部 Harness 时报错，并提示请用户在设置中开启；外部成员启动时拿到的团队说明不再列出已关闭的 Harness。说明在进程启动时注入，所以已在运行的成员要到下次启动才看到变化，派发时的拒绝则立即生效。DSH 原生队友不在此列表中，不受影响。
+- 界面：每行依次是圆点、名称、模型框和开关，模型框只显示“模型 · 强度”，样式与名称输入框一致；关闭后模型框置灰。已选模型的行在页面打开时就读取模型目录，因此显示可读的模型名，而不是 `dsh~…`、`b64.…` 这类编码 ID；未选模型的行仍在第一次打开菜单时读取。下拉菜单需要伸出列表外，所以这个列表不裁切溢出。
+- 验证：`tests/agent-team.test.mjs` 新增断言并通过，覆盖关闭后派发被拒绝，以及之后启动的成员说明中不含该 Harness。构建通过，类型检查没有新增错误。桌面宿主探针（App 内置 CLI，英文界面，无界面浏览器）验证了以下内容：五个外部 Harness 各一行；关闭 Codex 后其开关为关、模型框置灰，配置中写入 `codex: { disabled: true }`；重新开启后能选模型，刷新后仍显示所选模型；390 px 深色窄屏没有横向溢出。
+- 未验证：fixture 模型的名称与 ID 相同，探针不能区分“显示名称”和“显示 ID”，可读名称只经代码确认；相关 UI 单测受 primitives 环境问题影响，未能执行。
+
+## 移除委派与讨论（2026-12-07）
+
+- 决定（用户选择“彻底移除”）：团队协作已能跨 Harness 派出可写、只读和独立 worktree 队友并互相通信，委派和讨论不再需要。移除内容包括 `/delegate`、`/discuss` 入口，输入框上方的委派和讨论面板（含目标项目、回传、worktree 选择），委派和讨论相关设置（`delegateHarnesses`、`delegateReportBack`、`delegateWorktree`、`discussHarnesses`、`discussionTimeoutMinutes`、`peerReviewChars`、`discussionResultChars`），以及 Agent 侧会话 CLI 的 `create`、`read`、`discuss` 命令和 DSH 原生的 `harness_delegate_read`、`harness_discussion_dispatch` 工具。用户同时决定不新增 `/team` 入口，团队仍由模型菜单开关和自然语言触发。
+- 保留：`dispatchModels` 移到设置页新分组“团队协作”，只作用于团队队友；会话 CLI 只剩 `models`、`rename`、`directory`、`team`。旧委派和讨论会话仍可打开查看，继续沿用原来的只读或 Harness 锁定；带 worktree 的旧委派会话每轮结束后照常询问是否合并；侧栏的委派角标保留。只读队友仍复用讨论的只读锁和 `scripts/discussion-sandbox.mjs` 构建补丁。旧配置里残留的已删除设置项会被忽略，加载时不报错。
+- 手机端设置页原先给委派目标按钮的 44px 触控高度，改为作用于“团队协作”分组的派发模型芯片。
+- 测试：删除 `tests/delegation.test.mjs`、`tests/delegation-models.test.mjs`；`tests/delegate-pick.test.mjs` 改名为 `tests/dispatch-pick.test.mjs`，删除项目选择用例；其余文件删除委派和讨论专属用例或断言，按团队协作和派发模型改写混合用例。
+- 验证：构建通过；`npm run typecheck` 没有新增错误。全量 `npm test` 共 463 项，61 项失败，全部与改动前副本的失败一致（主要是参考宿主版本差异，以及打包时把 `@deepseek-ai/dsh-client-ui-primitives` 作为外部依赖导致的“Dynamic require”）。`quota-refresh` 的 “only the visible main-view…” 在全量并发时偶发失败，单独运行三次都通过。设置测试新增断言：带有已删除设置项的旧配置经 Loader 校验没有问题。
+- 桌面宿主探针（App 内置 CLI，Codex 使用 fixture 模型，无界面浏览器，英文界面）：DSH 原生和 Codex 会话的 `/` 菜单都没有委派和讨论；设置页分组为 Sessions / Teamwork / Progress feedback / Advanced，Teamwork 只剩派发默认模型；390 px 深色窄屏没有横向溢出。用真实样式在触屏环境测量，派发芯片高 44 px（非触屏 28 px）。
+- 未验证：改写后的设置页 UI 用例（默认 Harness、自定义 Harness、Antigravity、派发选择器）因上述 primitives 环境问题，在页面加载时就失败，新断言没有实际执行；中文界面；实际打开旧委派或讨论会话，以及旧 worktree 委派会话的合并询问（只读代码确认 `turn/end` 仍触发 `offerWorktreeMerge`，非队友会话在自身会话中提问）。
+
 ## 多 Harness 智能体团队协作（2026-12-07）
 
 - 在根会话的模型菜单中开启宿主的“启用智能体团队协作”后，Lead 可以派外部 Harness 当可写队友。Lead 可以是 DSH 原生会话，也可以是 Codex、Claude Code 等外部 Harness 会话。DSH 原生 Lead 使用 `harness_teammate` 工具；该工具只在团队模式开启的步骤中出现。外部 Lead 通过会话 CLI 执行 `team '{"tool":…,"arguments":…}'`。

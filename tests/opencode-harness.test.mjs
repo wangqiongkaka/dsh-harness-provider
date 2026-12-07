@@ -3,17 +3,6 @@ import { test } from 'node:test';
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Context, Service } from '@deepseek-ai/cordis';
-import Typert from '@deepseek-ai/dsh-typert-registry';
-import Agents from '@deepseek-ai/dsh-agent';
-import Loop from '@deepseek-ai/dsh-agent-loop';
-import Llm from '@deepseek-ai/dsh-llm';
-import Sessions from '@deepseek-ai/dsh-session';
-import Projections from '@deepseek-ai/dsh-session-projection';
-import Prompt from '@deepseek-ai/dsh-system-prompt';
-import Tools from './tools.mjs';
-import Persistence from './session-persistence.mjs';
-import { HarnessService, inject } from '../dist/dsh.js';
 import { AcpAdapter, modelRef } from '../dist/acp-adapter.js';
 import * as profiles from '../dist/acp-profiles.js';
 import { ClaudeDshModels, dshModelId, dshThinkingId } from '../dist/claude-dsh-models.js';
@@ -88,55 +77,7 @@ test('OpenCode 内置安装检测、模型与推理设置、关闭恢复后轮�
   } finally { await adapter.close(); }
 });
 
-async function verifyDelegation(adapter, root, cwd, model, thinkingOptionId) {
-  const ctx = new Context();
-  const created = [];
-  const workspace = { id: 'opencode-workspace', title: '隔离项目', path: cwd, sessionIds: ['source'] };
-  class Commands extends Service {
-    constructor(scope) { super(scope, 'sessionController'); }
-    async resolveAgent(id) { return { agent: ctx.agents.get(id) }; }
-    async create(request) {
-      assert.equal(request.workspaceId, workspace.id);
-      created.push(request.sessionId);
-      await ctx.agents.create({ agentOptions: { provider: 'fixture', model: 'fixture' }, sessionId: request.sessionId, meta: { cwd } });
-      workspace.sessionIds.push(request.sessionId);
-      return { sessionId: request.sessionId };
-    }
-    async prompt() { assert.fail('委派不得发给原生模型'); }
-    async fork() {} async selectModel() {} updateQueue() {}
-  }
-  try {
-    for (const plugin of [Llm, Sessions, Projections, Prompt, Tools, Agents, Typert]) await ctx.plugin(plugin);
-    if (typeof ctx.tools.setRoot === 'function') await ctx.plugin(await import('@deepseek-ai/dsh-tool-registry-native'));
-    await ctx.plugin(Persistence, { root: join(root, 'dsh-sessions'), compression: 'none' });
-    await ctx.plugin(Commands);
-    ctx.provide('userQuestions', {});
-    ctx.provide('attachments', { admitPromptContent: async content => content });
-    ctx.provide('fileUploads', {});
-    ctx.provide('workspaceRegistry', { list: () => [workspace] });
-    await ctx.plugin({ inject, apply(scope) { new HarnessService(scope, join(root, 'dsh-bindings'), { opencode: adapter }); } });
-    await ctx.plugin(Loop, { agents: [] });
-    await ctx.agents.create({ agentOptions: { provider: 'fixture', model: 'fixture' }, sessionId: 'source', meta: { cwd } });
-    const harness = ctx.harness;
-    const request = { sessionId: 'source', requestId: 'delegate-opencode', harness: 'opencode', workspaceId: workspace.id,
-      prompt: '验证 OpenCode 委派', attachments: [], reportBack: false, picks: { opencode: { model: model.id, thinking: thinkingOptionId } } };
-    const result = await harness.delegateFromUser(request);
-    const child = ctx.agents.get(result.sessionId);
-    await child.whenIdle();
-    assert.equal(result.harness, 'opencode');
-    const reply = await harness.readDelegation('source', { sessionId: result.sessionId });
-    assert.deepEqual([reply.status, reply.text], ['completed', '本机模型回复'], JSON.stringify(reply));
-    const binding = await harness.bindings.read(result.sessionId);
-    assert.equal(binding.model.id, model.id);
-    assert.equal(binding.thinking, thinkingOptionId);
-    assert.equal(binding.nativeRef.harnessId, 'opencode');
-    assert.equal((await harness.delegateFromUser(request)).sessionId, result.sessionId);
-    assert.deepEqual(created, [result.sessionId]);
-    assert.equal(child.session.snapshotEvents().filter(event => event.type === 'user/message').length, 1);
-  } finally { await ctx.fiber.dispose(); }
-}
-
-test('真实 OpenCode：委派回读、DSH 网关、只读讨论、审批和会话恢复', {
+test('真实 OpenCode：DSH 网关、只读讨论、审批和会话恢复', {
   timeout: 30_000, skip: !process.env.OPENCODE_TEST_BIN,
 }, async t => {
   const root = await mkdtemp(join(tmpdir(), 'dsh-opencode-real-'));
@@ -227,6 +168,5 @@ test('真实 OpenCode：委派回读、DSH 网关、只读讨论、审批和会�
     await assert.rejects(readFile(writeTarget), { code: 'ENOENT' });
     await manual.close();
     assert.equal(await readFile(userConfig, 'utf8'), existing);
-    await verifyDelegation(adapter, root, cwd, model, thinkingOptionId);
   } finally { await adapter.close(); }
 });

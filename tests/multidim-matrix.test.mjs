@@ -157,11 +157,10 @@ async function createMatrixFixture({
 
   const settings = () => ({
     defaultHarness: 'dsh', idleCloseSeconds: 60, catalogCacheSeconds: 60, recoveryCheckSeconds: 30,
-    branchContextChars: 60_000, quotaCacheSeconds: 60, pluginCacheSeconds: 30, discussionTimeoutMinutes: 30,
-    peerReviewChars: 12_000, discussionResultChars: 16_000, toolOutputChars: 64_000, requestTimeoutSeconds: 60,
+    branchContextChars: 60_000, quotaCacheSeconds: 60, pluginCacheSeconds: 30,
+    toolOutputChars: 64_000, requestTimeoutSeconds: 60,
     sessionLoadTimeoutSeconds: 120, progressFeedback: true, progressFeedbackText: '', acpStderr: false,
     codexCommand: 'codex', customHarnesses: [], builtinHarnesses: {}, customHarnessOverrides: {},
-    delegateHarnesses: ['codex'], delegateReportBack: false, delegateWorktree: false, discussHarnesses: ['codex', 'claude-code'],
   });
 
   let service;

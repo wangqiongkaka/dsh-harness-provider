@@ -4,7 +4,7 @@
  * snapshot on every use, so an edit applies to the next request, cache fill or session without a restart.
  */
 import Schema from '@deepseek-ai/schemastery';
-import { CUSTOM_HARNESS_ID_PATTERN, EXTERNAL_HARNESS_ID_PATTERN, HARNESS_SELECTION_PATTERN } from './contracts.js';
+import { CUSTOM_HARNESS_ID_PATTERN } from './contracts.js';
 import { feedbackInstructions } from './feedback.js';
 
 // No `.max(Infinity)` for an unbounded field: DSH Settings sends the schema as JSON, where Infinity becomes null and the
@@ -31,8 +31,8 @@ const builtinHarnessSchema = Schema.object({ label: Schema.string(), hidden: Sch
  * else (launch fields, DSH models, OneAPI quota) stays YAML-only: a page-editable field is writable by every remote connection.
  */
 const customHarnessOverrideSchema = Schema.object({ label: Schema.string(), hidden: Schema.boolean() });
-/** The model / thinking a dispatched session (Team teammate, delegation, discussion participant) starts on without a pick, keyed by Harness id. */
-const dispatchModelSchema = Schema.object({ model: Schema.string(), thinking: Schema.string() });
+/** The model / thinking a Team teammate starts on without a pick, keyed by Harness id; `disabled` keeps the Harness off the Team. */
+const dispatchModelSchema = Schema.object({ model: Schema.string(), thinking: Schema.string(), disabled: Schema.boolean() });
 export const Config = Schema.object({
   /** Plugin state directory; not live, since sidecars would have to move with it. */
   root: Schema.string(),
@@ -51,19 +51,11 @@ export const Config = Schema.object({
   dispatchModels: Schema.dict(dispatchModelSchema).default({}).volatile(),
   defaultHarness: Schema.string().pattern(/^(?:last|dsh|(?!harness$)[a-z0-9][a-z0-9_-]{0,63})$/).default('last').volatile(),
   idleCloseSeconds: count(5, 60),
-  delegateHarnesses: Schema.array(Schema.string().pattern(HARNESS_SELECTION_PATTERN)).default(['codex']).volatile(),
-  delegateReportBack: Schema.boolean().default(false).volatile(),
-  delegateWorktree: Schema.boolean().default(false).volatile(),
-  discussHarnesses: Schema.array(Schema.string().pattern(EXTERNAL_HARNESS_ID_PATTERN)).default(['codex', 'claude-code']).volatile(),
   progressFeedback: Schema.boolean().default(true).volatile(),
   progressFeedbackText: Schema.string().role('textarea').default(feedbackInstructions).volatile(),
   requestTimeoutSeconds: count(5, 60),
   sessionLoadTimeoutSeconds: count(10, 120),
-  discussionTimeoutMinutes: count(1, 30),
   toolOutputChars: count(1_000, 64_000),
-  peerReviewChars: count(1_000, 12_000),
-  // One page of a delegation read; the read request caps a page at 64,000 characters.
-  discussionResultChars: count(1_000, 16_000, 64_000),
   // A switched branch's history rides in the session instructions (Codex: an environment variable), so it stays bounded.
   branchContextChars: count(1_000, 60_000, 120_000),
   catalogCacheSeconds: count(0, 60),

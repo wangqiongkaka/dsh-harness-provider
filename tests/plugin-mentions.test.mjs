@@ -7,18 +7,10 @@ import { runInNewContext } from 'node:vm';
 import { build } from 'esbuild';
 import { chromium } from '@playwright/test';
 
-test('task mode dock follows the composer card width axis', async () => {
- const source=await readFile('src/client.tsx','utf8');
- const rule=source.match(/\.hp-delegate\{([^}]+)\}/)?.[1]??'';
- assert.match(rule,/width:calc\(100% - var\(--dsh-composer-side-clearance\) - var\(--dsh-composer-side-clearance\)\)/);
- assert.match(rule,/max-width:var\(--dsh-composer-card-max-width\)/);
- assert.match(rule,/margin:0 auto/);
-});
-
 // Runs the real client entry with only the `@` source's services present.
 test('the @ plugin source lists Harness plugins after files and inserts the native mention text', async () => {
  const require=createRequire(resolve('node_modules/@deepseek-ai/dsh-client-ui-skill/package.json'));
- const bundle=await build({stdin:{contents:await readFile('src/client.tsx','utf8')+'\nexport {taskModes,setTaskMode,delegationClaim,discussionClaim};',resolveDir:resolve('src'),loader:'tsx'},bundle:true,write:false,platform:'node',format:'cjs',jsx:'automatic',external:['react','react/jsx-runtime','react-dom','@deepseek-ai/dsh-client-ui-primitives']});
+ const bundle=await build({stdin:{contents:await readFile('src/client.tsx','utf8'),resolveDir:resolve('src'),loader:'tsx'},bundle:true,write:false,platform:'node',format:'cjs',jsx:'automatic',external:['react','react/jsx-runtime','react-dom','@deepseek-ai/dsh-client-ui-primitives']});
  const module={exports:{}};
  runInNewContext(bundle.outputFiles[0].text,{module,exports:module.exports,require,document:{createElement:()=>({setAttribute(){},remove(){}}),head:{append(){}}}});
  const notion={name:'notion',displayName:'Notion',description:'Notion docs and workflows',mention:'[@notion](plugin://notion@openai-curated)'};
@@ -27,7 +19,7 @@ test('the @ plugin source lists Harness plugins after files and inserts the nati
  const sources=[],requests=[];
  const remote={harness:{async plugins(request){requests.push(request.sessionId);return {ok:true,value:[notion,sentry]};}}};
  const ctx={
-  remote:{...remote,async $mount(){return ()=>{};}},locale:{register(){return ()=>{};},bind:()=>key=>({delegate:'委派',delegateDescription:'创建独立会话执行任务',delegateTask:'任务',delegateCreated:'已创建委派会话'})[key]??key},effect(fn){fn();},
+  remote:{...remote,async $mount(){return ()=>{};}},locale:{register(){return ()=>{};},bind:()=>key=>key},effect(fn){fn();},
   inject(keys,apply){if(keys.includes('inputTriggers')&&!keys.includes('sessions'))apply({inputTriggers:{registerSource(source){sources.push(source);return ()=>{};}},remote,effect(fn){fn();}});},
  };
  await module.exports.apply(ctx);
@@ -45,9 +37,9 @@ test('the @ plugin source lists Harness plugins after files and inserts the nati
  assert.equal(await source.codec.serialize(pick.insert.ref,signal),'[@notion](plugin://notion@openai-curated)');
 });
 
-test('the DSH / command source keeps file, goal, plan, compact and localized clear beside delegate and discuss in Harness sessions', async () => {
+test('the DSH / command source keeps file, goal, plan, compact and localized clear in Harness sessions', async () => {
  const require=createRequire(resolve('node_modules/@deepseek-ai/dsh-client-ui-skill/package.json'));
- const bundle=await build({stdin:{contents:await readFile('src/client.tsx','utf8')+'\nexport {taskModes,setTaskMode,delegationClaim,discussionClaim,linkPanels,linkable};',resolveDir:resolve('src'),loader:'tsx'},bundle:true,write:false,platform:'node',format:'cjs',jsx:'automatic',external:['react','react/jsx-runtime','react-dom','@deepseek-ai/dsh-client-ui-primitives']});
+ const bundle=await build({stdin:{contents:await readFile('src/client.tsx','utf8')+'\nexport {linkPanels,linkable};',resolveDir:resolve('src'),loader:'tsx'},bundle:true,write:false,platform:'node',format:'cjs',jsx:'automatic',external:['react','react/jsx-runtime','react-dom','@deepseek-ai/dsh-client-ui-primitives']});
  const module={exports:{}};
  runInNewContext(bundle.outputFiles[0].text,{module,exports:module.exports,require,document:{createElement:()=>({setAttribute(){},remove(){}}),head:{append(){}},addEventListener(){},removeEventListener(){}}});
  const rows=['file','model','goal','plan','compact','clear','export'];
@@ -64,52 +56,30 @@ test('the DSH / command source keeps file, goal, plan, compact and localized cle
  }
  const commandUi=new CommandUi(), disposers=[], reads=[];
  let failing=true;
- const delegations=[], discussions=[];
  const remote={harness:{
   async state({sessionId}){reads.push(sessionId);if(sessionId==='flaky'&&failing){failing=false;return {ok:false,error:{message:'offline'}};}return {ok:true,value:{harness:sessionId==='codex'?'codex':'dsh'}};},
-  async delegateFromUser(request){delegations.push(request);return {ok:true,value:{sessionId:'delegated',harness:request.harness,accepted:true}};},
-  async startDiscussionFromUser(request){discussions.push(request);return {ok:true,value:{accepted:true}};},
  }};
  const ctx={
-  remote:{...remote,async $mount(){return ()=>{};}},locale:{register(){return ()=>{};},bind:()=>key=>({clear:'清理',clearDescription:'清理上下文',delegate:'委派',delegateDescription:'创建独立会话执行任务',delegateTask:'任务',delegateCreated:'已创建委派会话',discuss:'讨论',discussDescription:'由主 Agent 分配多个会话并汇总',discussTask:'讨论任务',discussStarted:'已开始讨论',commands:'指令',linked:'关联项目',linkedHint:'可直接读写'})[key]??key},effect(fn){fn();},
+  remote:{...remote,async $mount(){return ()=>{};}},locale:{register(){return ()=>{};},bind:()=>key=>({clear:'清理',clearDescription:'清理上下文',commands:'指令',linked:'关联项目',linkedHint:'可直接读写'})[key]??key},effect(fn){fn();},
   inject(keys,apply){if(keys.includes('commandUi')){commandInjectKeys=keys;apply({commandUi,remote,effect(fn){disposers.push(fn());}});}},
  };
  await module.exports.apply(ctx);
  const names=async id=>Array.from(await commandUi.candidates({sessionId:id},{query:''}),row=>row.name);
- assert.deepEqual(await names('codex'),['file','link','goal','plan','compact','delegate','discuss','clear']);
+ assert.deepEqual(await names('codex'),['file','link','goal','plan','compact','clear']);
  const merged=await commandUi.candidates({sessionId:'codex'},{query:''});
  // Linked projects sit under Add, right below the file row.
  assert.equal(merged.find(row=>row.name==='link').section,'添加');
- assert.deepEqual(Array.from(merged.filter(row=>['compact','delegate','discuss','clear'].includes(row.name)),row=>row.section),['指令','指令','指令','指令']);
+ assert.deepEqual(Array.from(merged.filter(row=>['compact','clear'].includes(row.name)),row=>row.section),['指令','指令']);
  const clear=merged.find(row=>row.name==='clear');
  assert.deepEqual(JSON.parse(JSON.stringify(clear)),{name:'clear',session:'codex',section:'指令',label:'清理',description:'清理上下文'});
  assert.equal(typeof clear.icon,'function','clear keeps the command menu icon column');
- const session={sessionId:'codex'},candidate=(await commandUi.candidates(session,{query:'del'}))[0];
- const delegated=commandUi.dispatch({candidate,session,position:'leading',via:'menu',action:'pick',span:{start:0,end:4,draftRev:0}});
- assert.equal(delegated.text,'');const delegation=module.exports.taskModes.get(session.sessionId).task;
- module.exports.setTaskMode(session.sessionId);
- assert.equal(commandUi.matchSpace(session,'/delegate').text,'');
- assert.equal(await commandUi.matchEnter(session,'/delegate task'),undefined);
- const image={type:'image',mediaType:'image/png',data:'AA=='};
- assert.deepEqual(JSON.parse(JSON.stringify(await delegation.submit('处理图片',{},[image]))),{kind:'success',text:'已创建委派会话'});
- const submitted=JSON.parse(JSON.stringify(delegations[0]));delete submitted.requestId;
- assert.deepEqual(submitted,{sessionId:'codex',harnesses:['codex'],prompt:'处理图片',attachments:[image],reportBack:false,worktree:false,picks:{}});
- module.exports.setTaskMode(session.sessionId);
- const discussCandidate=(await commandUi.candidates(session,{query:'dis'}))[0];
- const discussed=commandUi.dispatch({candidate:discussCandidate,session,position:'leading',via:'menu',action:'pick',span:{start:0,end:4,draftRev:0}});
- assert.equal(discussed.text,'');const discussionTask=module.exports.taskModes.get(session.sessionId).task;
- assert.equal(commandUi.matchSpace(session,'/discuss'),undefined,'模式内不重复接管指令');
- assert.equal(await commandUi.matchEnter(session,'/discuss compare'),undefined);
- assert.deepEqual(JSON.parse(JSON.stringify(await discussionTask.submit('比较方案',{},[image]))),{kind:'success',text:'已开始讨论'});
- const discussion=JSON.parse(JSON.stringify(discussions[0]));delete discussion.requestId;
- assert.deepEqual(discussion,{sessionId:'codex',prompt:'比较方案',attachments:[image],harnesses:['codex','claude-code']});
- module.exports.setTaskMode(session.sessionId);
+ assert.equal(commandUi.matchSpace({sessionId:'codex'},'/compact'),'handled:/compact');
  assert.equal(await commandUi.matchEnter({sessionId:'codex'},'/compact'),'handled:/compact','the server runs /compact on Codex');
  assert.equal(await commandUi.matchEnter({sessionId:'codex'},'/model gpt-5'),undefined,'a typed /model is sent to Codex as a prompt');
  assert.equal(await commandUi.matchEnter({sessionId:'native'},'/model'),'handled:/model');
- assert.deepEqual(await names('native'),['file','model','goal','plan','compact','delegate','discuss','clear','export']);
+ assert.deepEqual(await names('native'),['file','model','goal','plan','compact','clear','export']);
  assert.equal(await commandUi.matchEnter({sessionId:'native'},'/compact'),'handled:/compact');
- assert.deepEqual(await names('flaky'),['file','model','goal','plan','compact','delegate','discuss','clear','export'],'an unreadable session keeps the DSH menu');
+ assert.deepEqual(await names('flaky'),['file','model','goal','plan','compact','clear','export'],'an unreadable session keeps the DSH menu');
  await commandUi.candidates({sessionId:'flaky'},{query:''});
  assert.deepEqual(reads,['codex','native','flaky','flaky'],'one read per session; a failed read is retried');
  // The row is an action: it opens the plugin's own panel for that session. The Host's select popup is not used, since it
@@ -130,52 +100,9 @@ test('the DSH / command source keeps file, goal, plan, compact and localized cle
  for(const key of ['candidates','dispatch','matchSpace','matchEnter'])assert.equal(Object.hasOwn(commandUi,key),false);
 });
 
-test('after /delegate the / menu lists only this session\'s skills and the hand-off waits for them', async () => {
+test('the model seat follows the Harness of the main-view session and no task-mode dock sits above the composer', async () => {
  const require=createRequire(resolve('node_modules/@deepseek-ai/dsh-client-ui-skill/package.json'));
- const bundle=await build({stdin:{contents:await readFile('src/client.tsx','utf8')+'\nexport {taskModes,setTaskMode,delegationClaim,discussionClaim};',resolveDir:resolve('src'),loader:'tsx'},bundle:true,write:false,platform:'node',format:'cjs',jsx:'automatic',external:['react','react/jsx-runtime','react-dom','@deepseek-ai/dsh-client-ui-primitives']});
- const module={exports:{}};
- runInNewContext(bundle.outputFiles[0].text,{module,exports:module.exports,require,document:{createElement:()=>({setAttribute(){},remove(){}}),head:{append(){}},addEventListener(){},removeEventListener(){}}});
- class CommandUi {
-  register(){return ()=>{};}
-  async candidates(){return [{name:'compact'}];}
-  dispatch(){return 'handled';} matchSpace(_session,token){return 'handled:'+token;} async matchEnter(){return 'handled';}
- }
- const commandUi=new CommandUi(), disposers=[];
- const remote={harness:{async state(){return {ok:true,value:{harness:'dsh'}};},async delegateFromUser(request){return {ok:true,value:{harness:request.harness,accepted:true}};}}};
- const ctx={
-  remote:{...remote,async $mount(){return ()=>{};}},locale:{register(){return ()=>{};},bind:()=>key=>key},effect(fn){fn();},
-  inject(keys,apply){
-   const scope={commandUi,remote,effect(fn){disposers.push(fn());}};
-   if(keys.includes('commandUi'))apply(scope);
-  },
- };
- await module.exports.apply(ctx);
- const session={sessionId:'s1'};
- commandUi.matchSpace(session,'/delegate');
-
- assert.deepEqual(Array.from(await commandUi.candidates(session,{query:'han',position:'inline'}),row=>row.name),[],'only skills: no command rows');
- assert.equal(commandUi.matchSpace(session,'/plan'),undefined,'a space after a skill does not claim a command');
- module.exports.setTaskMode(session.sessionId);
-
- commandUi.matchSpace(session,'/discuss');
- assert.equal(commandUi.matchSpace(session,'/goal'),undefined,'讨论正文中的空格不能触发宿主指令');
- assert.deepEqual(Array.from(await commandUi.candidates(session,{query:'',position:'leading'})),[],'讨论模式不列出宿主指令');
- assert.equal(commandUi.dispatch({candidate:{name:'goal'},session}),undefined,'过期菜单项不能绕过模式');
- assert.equal(await commandUi.matchEnter(session,'/goal task'),undefined);
- module.exports.setTaskMode(session.sessionId);
-
- assert.deepEqual(Array.from(await commandUi.candidates(session,{query:'',position:'inline'}),row=>row.name),['compact']);
-
- const delegated=commandUi.dispatch({candidate:{name:'delegate'},session,position:'leading',via:'menu',action:'pick',span:{start:0,end:4,draftRev:0}});
- const delegation=module.exports.taskModes.get(session.sessionId).task;
- assert.equal((await delegation.submit('/handoff 实现登录',{},[])).text,'delegatePrepared','no session yet while the skill runs here');
- for(const dispose of disposers)dispose?.();
-
-});
-
-test('the model seat follows the Harness of the main-view session and task modes render above the composer', async () => {
- const require=createRequire(resolve('node_modules/@deepseek-ai/dsh-client-ui-skill/package.json'));
- const bundle=await build({stdin:{contents:await readFile('src/client.tsx','utf8')+'\nexport {taskModes,setTaskMode,delegationClaim,discussionClaim};',resolveDir:resolve('src'),loader:'tsx'},bundle:true,write:false,platform:'node',format:'cjs',jsx:'automatic',external:['react','react/jsx-runtime','react-dom','@deepseek-ai/dsh-client-ui-primitives']});
+ const bundle=await build({stdin:{contents:await readFile('src/client.tsx','utf8'),resolveDir:resolve('src'),loader:'tsx'},bundle:true,write:false,platform:'node',format:'cjs',jsx:'automatic',external:['react','react/jsx-runtime','react-dom','@deepseek-ai/dsh-client-ui-primitives']});
  const module={exports:{}};
  runInNewContext(bundle.outputFiles[0].text,{module,exports:module.exports,require,document:{createElement:()=>({setAttribute(){},remove(){}}),head:{append(){}},body:{},querySelectorAll:()=>[]},
   MutationObserver:class{observe(){}disconnect(){}},requestAnimationFrame:()=>1,cancelAnimationFrame(){},setInterval:()=>1,clearInterval(){}});
@@ -209,17 +136,7 @@ test('the model seat follows the Harness of the main-view session and task modes
  const replacement = () => null; entry.component = replacement; disposeAgain();
  assert.equal(entry.component, replacement, 'unload preserves a later plugin replacement');
  await module.exports.apply(ctx);
- const React=require('react'),{renderToStaticMarkup}=require('react-dom/server'),Dock=components.get('conversation.input.dock');
- assert.ok(Dock);
- const t=key=>({delegate:'委派',delegateMode:'委派模式',native:'DSH 原生',reportBack:'完成后回传到当前会话',reportBackOff:'结果仅保留在新会话，不唤醒当前会话',delegateExit:'退出委派模式',discuss:'讨论',discussHint:'主 Agent 自动选择 1–4 个会话；多个会话完成后互评一轮',discussExit:'退出讨论模式'})[key]??key;
- const common={sessionId:'draft',inputActions:{setDraft(){}},t};
- assert.equal(renderToStaticMarkup(React.createElement(Dock,{...common,input:{phase:'plain',draft:'',attachmentIds:[],draftRev:0,occurrences:[],queue:[]}})),'');
- module.exports.setTaskMode('draft',module.exports.delegationClaim({}, {sessionId:'draft'},t));
- const html=renderToStaticMarkup(React.createElement(Dock,{...common,input:{phase:'claimed',claim:{name:'delegate',token:'/delegate '},draft:'/delegate task',attachmentIds:[],draftRev:1,occurrences:[],queue:[]}}));
- assert.match(html,/委派模式/);assert.match(html,/data-hp-mode="delegate"/);assert.match(html,/DSH 原生/);assert.match(html,/Codex/);assert.match(html,/Claude Code/);assert.match(html,/完成后回传到当前会话/);assert.match(html,/type="checkbox"/);
- module.exports.setTaskMode('draft',module.exports.discussionClaim({}, {sessionId:'draft'},t));
- const discussionHtml=renderToStaticMarkup(React.createElement(Dock,{...common,input:{phase:'claimed',claim:{name:'discuss',token:'/discuss '},draft:'/discuss task',attachmentIds:[],draftRev:1,occurrences:[],queue:[]}}));
- assert.match(discussionHtml,/讨论/);assert.match(discussionHtml,/1–4/);assert.match(discussionHtml,/data-hp-mode="discuss"/);assert.doesNotMatch(discussionHtml,/type="checkbox"/);
+ assert.equal(components.has('conversation.input.dock'),false,'delegation and discussion modes are gone, so nothing docks above the composer');
  api.changed('other','claude-code');
  assert.equal(seats.get('conversation.input.model')??0,0,'a Harness on a background session leaves the DSH model seat');
  api.changed('draft','claude-code');
@@ -230,41 +147,9 @@ test('the model seat follows the Harness of the main-view session and task modes
  assert.equal(seats.get('conversation.composer.dock'),0,'a DSH session keeps the host context meter');
 });
 
-test('the delegation dock offers a model and effort pick per selected Codex / Claude Code target and sends only those picks', async () => {
- const require=createRequire(resolve('node_modules/@deepseek-ai/dsh-client-ui-skill/package.json'));
- const bundle=await build({stdin:{contents:await readFile('src/client.tsx','utf8')+'\nexport {setTaskMode,delegationClaim,delegationOptions};',resolveDir:resolve('src'),loader:'tsx'},bundle:true,write:false,platform:'node',format:'cjs',jsx:'automatic',external:['react','react/jsx-runtime','react-dom','@deepseek-ai/dsh-client-ui-primitives']});
- const module={exports:{}};
- runInNewContext(bundle.outputFiles[0].text,{module,exports:module.exports,require,document:{createElement:()=>({setAttribute(){},remove(){}}),head:{append(){}},body:{},querySelectorAll:()=>[]},
-  MutationObserver:class{observe(){}disconnect(){}},requestAnimationFrame:()=>1,cancelAnimationFrame(){},setInterval:()=>1,clearInterval(){}});
- const components=new Map();
- const slots={inject(_name,register){return register();},register(options,component){components.set(options.name,component);return ()=>{};}};
- await module.exports.apply({remote:{harness:{},async $mount(){return ()=>{};}},locale:{register(){return ()=>{};},bind:()=>key=>key},effect(fn){fn();},
-  inject(keys,apply){if(keys.length===1&&keys[0]==='slots')apply({slots,effect(fn){fn();}});}});
- const React=require('react'),{renderToStaticMarkup}=require('react-dom/server'),Dock=components.get('conversation.input.dock');
- const t=(key,params)=>({pickDefault:'默认',native:'DSH 原生',pickModel:`${params?.harness} 的模型与推理强度`})[key]??key;
- const sent=[],read=[];
- const remote={models:async request=>{read.push(request);return {ok:true,value:{}};},delegateFromUser:async request=>{sent.push(request);return {ok:true,value:{sessionId:'child',harness:'codex',accepted:true}};}};
- const claim=module.exports.delegationClaim(remote,{sessionId:'draft'},t);
- module.exports.setTaskMode('draft',claim);
- const render=()=>renderToStaticMarkup(React.createElement(Dock,{sessionId:'draft',inputActions:{setDraft(){}},t,input:{phase:'claimed',claim:{name:'delegate',token:'/delegate '},draft:'/delegate task',attachmentIds:[],draftRev:1,occurrences:[],queue:[]}}));
- let html=render();
- assert.match(html,/aria-label="Codex 的模型与推理强度"/);assert.match(html,/Codex · 默认/);
- assert.doesNotMatch(html,/Claude Code · /,'only selected targets get a pick');
- assert.equal(read.length,0,'the catalog is read on first open, not on entering delegation mode');
- assert.match(html,/project · projectCurrent/,'a delegation stays in the session\'s own project until another is picked');
- const options=module.exports.delegationOptions;
- options.set('draft',{harnesses:['dsh','claude-code'],reportBack:false,worktree:false,workspaceId:'project',picks:{codex:{model:'fast'},'claude-code':{model:'deep',thinking:'high'}}});
- html=render();
- assert.match(html,/Claude Code · deep/);assert.match(html,/· effort\.high/);assert.doesNotMatch(html,/Codex · /);assert.doesNotMatch(html,/DSH 原生 · /);
- await claim.submit('Plan the migration',{},[]);
- assert.deepEqual(JSON.parse(JSON.stringify(sent[0].picks)),{'claude-code':{model:'deep',thinking:'high'}},'a deselected target keeps its pick in the dock but does not send it');
- assert.deepEqual(sent[0].harnesses,['dsh','claude-code']);
- assert.equal(sent[0].workspaceId,'project','the picked project travels with the delegation');
-});
-
 test('sidebar marks active turns as breathing, completed sessions as static, and closed sessions as gray', async () => {
  const require=createRequire(resolve('node_modules/@deepseek-ai/dsh-client-ui-skill/package.json'));
- const bundle=await build({stdin:{contents:await readFile('src/client.tsx','utf8')+'\nexport {taskModes,setTaskMode,delegationClaim,discussionClaim};',resolveDir:resolve('src'),loader:'tsx'},bundle:true,write:false,platform:'node',format:'cjs',jsx:'automatic',external:['react','react/jsx-runtime','react-dom','@deepseek-ai/dsh-client-ui-primitives']});
+ const bundle=await build({stdin:{contents:await readFile('src/client.tsx','utf8'),resolveDir:resolve('src'),loader:'tsx'},bundle:true,write:false,platform:'node',format:'cjs',jsx:'automatic',external:['react','react/jsx-runtime','react-dom','@deepseek-ai/dsh-client-ui-primitives']});
  const module={exports:{}},row={dataset:{},'__reactFiber$x':{memoizedProps:{node:{id:'s'}}}},styles=[];
  let refresh,processRunning=true;
  runInNewContext(bundle.outputFiles[0].text,{module,exports:module.exports,require,
@@ -512,17 +397,17 @@ test('子代理开始页入口沿用原生卡片，不注册自绘渲染器', as
  assert.deepEqual(cards,[], '交给宿主的默认入口渲染器');
 });
 
-test('the Harness settings page follows Agent presets in Settings, renders the live values, and seeds delegation and discussion defaults', async () => {
+test('the Harness settings page follows Agent presets in Settings and renders the live values', async () => {
  const require=createRequire(resolve('node_modules/@deepseek-ai/dsh-client-ui-skill/package.json'));
- const bundle=await build({stdin:{contents:await readFile('src/client.tsx','utf8')+'\nexport {delegationClaim,discussionClaim,delegationOptions,discussionFor};',resolveDir:resolve('src'),loader:'tsx'},bundle:true,write:false,platform:'node',format:'cjs',jsx:'automatic',external:['react','react/jsx-runtime','react-dom','@deepseek-ai/dsh-client-ui-primitives']});
+ const bundle=await build({stdin:{contents:await readFile('src/client.tsx','utf8'),resolveDir:resolve('src'),loader:'tsx'},bundle:true,write:false,platform:'node',format:'cjs',jsx:'automatic',external:['react','react/jsx-runtime','react-dom','@deepseek-ai/dsh-client-ui-primitives']});
  const module={exports:{}};
  runInNewContext(bundle.outputFiles[0].text,{module,exports:module.exports,require,document:{createElement:()=>({setAttribute(){},remove(){}}),head:{append(){}},body:{},querySelectorAll:()=>[]},
   MutationObserver:class{observe(){}disconnect(){}},requestAnimationFrame:()=>1,cancelAnimationFrame(){},setInterval:()=>1,clearInterval(){}});
  const registered=[],writes=[];
  const slots={inject(_name,register){return register();},register(options,component){registered.push({options,component});return ()=>{};}};
- const value={codexCommand:'/opt/codex',idleCloseSeconds:30,delegateHarnesses:['dsh','claude-code'],delegateReportBack:true,delegateWorktree:true,discussHarnesses:['claude-code'],
-  progressFeedback:false,progressFeedbackText:'[CUSTOM FEEDBACK]',requestTimeoutSeconds:60,sessionLoadTimeoutSeconds:120,discussionTimeoutMinutes:30,toolOutputChars:64000,
-  peerReviewChars:12000,discussionResultChars:16000,catalogCacheSeconds:60,quotaCacheSeconds:60,pluginCacheSeconds:30,recoveryCheckSeconds:30,acpStderr:false};
+ const value={codexCommand:'/opt/codex',idleCloseSeconds:30,
+  progressFeedback:false,progressFeedbackText:'[CUSTOM FEEDBACK]',requestTimeoutSeconds:60,sessionLoadTimeoutSeconds:120,toolOutputChars:64000,
+  catalogCacheSeconds:60,quotaCacheSeconds:60,pluginCacheSeconds:30,recoveryCheckSeconds:30,acpStderr:false};
  const snapshot={status:'ready',value,user:{idleCloseSeconds:30},writable:true,revision:1,base:undefined,mode:'host'};
  const form={getSnapshot:()=>snapshot,subscribe:()=>()=>{},set:async(field,next)=>{writes.push(['set',field,next]);return true;},unset:async field=>{writes.push(['unset',field]);return true;}};
  let served;
@@ -537,23 +422,20 @@ test('the Harness settings page follows Agent presets in Settings, renders the l
  const React=require('react'),{renderToStaticMarkup}=require('react-dom/server');
  const t=key=>key;
  const html=renderToStaticMarkup(React.createElement(section.component,{useHarnessSettings:select=>select(snapshot),form,t}));
- for (const group of ['settingsGroup.sessions','settingsGroup.delegation','settingsGroup.feedback','settingsGroup.advanced']) assert.match(html,new RegExp(`aria-label="${group}"`));
+ for (const group of ['settingsGroup.sessions','settingsGroup.team','settingsGroup.advanced']) assert.match(html,new RegExp(`aria-label="${group}"`));
  // The executables stay configurable in the profile patch but are not shown on the page.
  assert.doesNotMatch(html,/settingsGroup\.programs|codexCommand|claudeCommand|\/opt\/codex/);
  assert.match(html,/<textarea[^>]*disabled=""[^>]*>\[CUSTOM FEEDBACK\]<\/textarea>/,'the text is kept but not editable while the contract is off');
  assert.equal((html.match(/class="hp-set-reset"[^>]*>(<svg.*?<\/svg>)?settingsReset</g)??[]).length,1,'only the overridden field offers a reset');
- assert.match(html,/role="switch" aria-checked="true" aria-label="setting.delegateReportBack"/);
- // Three settings switches (debug output waits in the folded Advanced group) plus one "shown" switch per built-in Harness.
+ assert.match(html,/role="switch" aria-checked="false" aria-label="setting.progressFeedback"/);
+ // One settings switch (debug output waits in the folded Advanced group), one "shown" switch per built-in Harness and one
+ // dispatch switch per external Harness.
  assert.doesNotMatch(html,/setting\.acpStderr/);
- assert.equal((html.match(/role="switch"/g)??[]).length,9);
+ assert.equal((html.match(/role="switch"/g)??[]).length,12);
+ assert.equal((html.match(/aria-label="dispatchEnabled"/g)??[]).length,5);
  assert.match(html,/placeholder="OpenCode"/);
  // Unwritable: every control is disabled and the page says why.
  const readOnly=renderToStaticMarkup(React.createElement(section.component,{useHarnessSettings:select=>select({...snapshot,writable:false}),form,t}));
  assert.match(readOnly,/settingsReadOnly/);assert.doesNotMatch(readOnly,/<input(?![^>]*disabled)/);
  assert.match(renderToStaticMarkup(React.createElement(section.component,{useHarnessSettings:select=>select({...snapshot,status:'unavailable',value:undefined}),form,t})),/settingsUnavailable/);
- // Entering delegation or discussion mode preselects what the settings say; a native DSH target drops the worktree.
- module.exports.delegationClaim({}, {sessionId:'draft'},t);
- assert.deepEqual(JSON.parse(JSON.stringify(module.exports.delegationOptions.get('draft'))),{harnesses:['dsh','claude-code'],reportBack:true,worktree:false,picks:{}});
- module.exports.discussionClaim({}, {sessionId:'draft'},t);
- assert.deepEqual([...module.exports.discussionFor('draft')],['claude-code']);
 });

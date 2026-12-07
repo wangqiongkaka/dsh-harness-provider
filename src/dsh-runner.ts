@@ -210,7 +210,7 @@ export class DshRunner {
     const managed = binding.managedBy ? await this.managed.get(agent.id)!.context() : undefined;
     const managedKey = managed ? JSON.stringify(managed) : undefined;
     const worktree = binding.delegation?.worktree;
-    if (worktree?.removed) throw new Error('该会话的独立 worktree 已合并或删除，无法继续对话；如需继续，请在来源会话重新委派或派出新的队友。');
+    if (worktree?.removed) throw new Error('该会话的独立 worktree 已合并或删除，无法继续对话；如需继续，请派出新的队友。');
     // A worktree delegation keeps its DSH session in the source workspace while the Harness works in the checkout.
     const directory = workingDirectory(agent);
     if (directory && !worktree) binding.cwd = directory.get(agent.session);
@@ -226,7 +226,7 @@ export class DshRunner {
     if (!adapter) throw new Error(`Harness "${binding.harness}" 未配置或已移除，请在 cordis.patch.yml 中恢复后再继续`);
     const kind = this.harnessKind(binding.harness);
     const discussionPermission = kind ? DISCUSSION_PERMISSION[kind] : undefined;
-    if (discussion && !discussionPermission) throw new Error(`Harness "${binding.harness}" 不支持只读讨论`);
+    if (discussion && !discussionPermission) throw new Error(`Harness "${binding.harness}" 不支持只读会话`);
     if (discussion) binding.permission = discussionPermission as Binding['permission'];
     // Only sessions launched with the session CLI instructions can act on the hint.
     if (input.length && delegation && !discussion && !binding.managedBy && teamEnabled(agent)) input.push({ type: 'text', text: TEAM_HINT });

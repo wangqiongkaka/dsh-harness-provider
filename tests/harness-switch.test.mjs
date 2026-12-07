@@ -128,7 +128,7 @@ async function createServiceFixture({
     ducx: { isInstalled: () => true, inspect: async () => inspectReady('codex'), async open() { return { ok: true, value: { async close() {} } }; }, async close() {} },
   };
   const mergedMeta = { ducx: { label: '百度 Codex', kind: 'codex' }, ...metadata };
-  const settings = () => ({ defaultHarness, idleCloseSeconds: 60, catalogCacheSeconds: 60, recoveryCheckSeconds: 30, branchContextChars: 60_000, quotaCacheSeconds: 60, pluginCacheSeconds: 30, discussionTimeoutMinutes: 30, peerReviewChars: 12_000, discussionResultChars: 16_000, toolOutputChars: 64_000, requestTimeoutSeconds: 60, sessionLoadTimeoutSeconds: 120, progressFeedback: true, progressFeedbackText: '', acpStderr: false, codexCommand: 'codex', customHarnesses: [], delegateHarnesses: ['codex'], delegateReportBack: false, delegateWorktree: false, discussHarnesses: ['codex', 'claude-code'] });
+  const settings = () => ({ defaultHarness, idleCloseSeconds: 60, catalogCacheSeconds: 60, recoveryCheckSeconds: 30, branchContextChars: 60_000, quotaCacheSeconds: 60, pluginCacheSeconds: 30, toolOutputChars: 64_000, requestTimeoutSeconds: 60, sessionLoadTimeoutSeconds: 120, progressFeedback: true, progressFeedbackText: '', acpStderr: false, codexCommand: 'codex', customHarnesses: [] });
 
   let service;
   await ctx.plugin({

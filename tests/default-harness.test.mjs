@@ -46,7 +46,7 @@ test('固定默认 Harness 仅初始化新会话，手动选择和冷恢复保�
     h.bindings = new Bindings(root);
     assert.equal(await state('fixed'), 'dsh', '显式 DSH 选择在冷恢复后保留');
     assert.equal(await h.bindings.read('fixed'), undefined, 'DSH 选择不变成外部绑定');
-    assert.deepEqual(await h.bindings.delegated(), [], '普通 DSH 选择不被视为委派');
+    assert.equal(await h.bindings.readDelegated('fixed'), undefined, '普通 DSH 选择不被视为委派');
     assert.equal(await state('next'), 'codex', '单次选择不改变固定默认值');
     await Promise.all([state('racing'), h.select({sessionId: 'racing', harness: 'dsh'})]);
     assert.equal(await state('racing'), 'dsh', '并发初始化不覆盖手动选择');
@@ -107,10 +107,10 @@ createRoot(document.querySelector('#root')).render(<App />);
     assert.ok(list.y >= button.y + button.height, '菜单应在按钮下方展开');
     await page.keyboard.press('Escape');
     await expect(menu).toHaveCount(0);
-    for (const title of ['委派默认目标', '讨论默认参与者']) {
-      const row = page.locator('.hp-set-row').filter({hasText: title});
-      const [box, hint, group] = await Promise.all([row, row.locator('.hp-set-title'), row.getByRole('group')].map(item => item.boundingBox()));
-      assert.ok(group.y >= hint.y + hint.height && Math.abs(group.x - box.x) < 1, title + ' 的多选控件应在标题下方左对齐');
+    {
+      const row = page.locator('.hp-set-row').filter({hasText: '派发默认模型'});
+      const [box, hint, picks] = await Promise.all([row, row.locator('.hp-set-title'), row.locator('.hp-dispatch')].map(item => item.boundingBox()));
+      assert.ok(picks.y >= hint.y + hint.height && Math.abs(picks.x - box.x) < 1, '派发默认模型的选择器应在标题下方左对齐');
     }
     // Explanations stay under each title instead of behind a "?"; numbers carry their unit beside the box.
     const idle = page.locator('.hp-set-row').filter({hasText: '空闲回收'});
@@ -122,20 +122,18 @@ createRoot(document.querySelector('#root')).render(<App />);
     // Settings a native process reads only at start say so where they are, not in the intro.
     await expect(page.locator('.hp-set-row').filter({hasText: '进展反馈说明'}).last().locator('.hp-set-badge')).toHaveText('下次启动生效');
     await expect(page.locator('.hp-set-intro').first()).not.toContainText('下次启动');
-    // Advanced starts folded; opening it shows the eleven numbers and the debug-output callout.
+    // Advanced starts folded; opening it shows the nine numbers and the debug-output callout.
     const fold = page.getByRole('button', {name: /超时、缓存与上限/});
     await expect(fold).toHaveAttribute('aria-expanded', 'false');
-    await expect(fold).toContainText('11 项');
+    await expect(fold).toContainText('9 项');
     await expect(page.getByRole('textbox', {name: 'ACP 请求超时（秒）'})).toHaveCount(0);
     await fold.click();
     await expect(fold).toHaveAttribute('aria-expanded', 'true');
-    await expect(page.locator('.hp-set-field')).toHaveCount(11);
-    await expect(page.getByRole('textbox', {name: '讨论等待上限（分钟）'})).toBeVisible();
-    await expect(page.locator('.hp-set-field').filter({hasText: '讨论等待上限'}).locator('.hp-set-badge')).toHaveText('下次启动生效');
+    await expect(page.locator('.hp-set-field')).toHaveCount(9);
     await expect(page.locator('.hp-set-warn').filter({hasText: 'ACP 调试输出'}).getByRole('switch', {name: 'ACP 调试输出'})).toBeVisible();
     // The group buttons scroll to their section without touching the location hash.
     const nav = page.getByRole('navigation', {name: '设置分组'});
-    assert.deepEqual(await nav.getByRole('button').allTextContents(), ['会话', '委派与讨论', '进展反馈', '高级']);
+    assert.deepEqual(await nav.getByRole('button').allTextContents(), ['会话', '团队协作', '高级']);
     await nav.getByRole('button', {name: '高级'}).click();
     await expect.poll(() => page.evaluate(() => scrollY)).toBeGreaterThan(0);
     assert.equal(await page.evaluate(() => location.hash), '');
@@ -152,7 +150,7 @@ createRoot(document.querySelector('#root')).render(<App />);
       const reset = page.locator('.hp-set-row').filter({has: select}).getByRole('button', {name: '恢复默认'});
       await expect(reset).toHaveText('恢复默认');
       // A switch stays beside its title even on a phone.
-      const report = page.locator('.hp-set-row').filter({hasText: '委派默认回传'});
+      const report = page.locator('.hp-set-row').filter({hasText: '注入进展反馈说明'});
       const [copy, toggle] = await Promise.all([report.locator('.hp-set-copy'), report.getByRole('switch')].map(item => item.boundingBox()));
       assert.ok(toggle.y < copy.y + copy.height && toggle.x >= copy.x + copy.width, width + 'px 下开关应与标题同行');
       await reset.click();
@@ -168,14 +166,14 @@ createRoot(document.querySelector('#root')).render(<App />);
     const phoneSelect = phone.getByRole('button', {name: '新会话默认 Harness', exact: true});
     await phoneSelect.click();
     await phone.getByRole('menu', {name: '新会话默认 Harness'}).getByRole('menuitemradio', {name: 'Codex'}).click();
-    await phone.getByRole('navigation', {name: '设置分组'}).getByRole('button', {name: '委派与讨论'}).click();
+    await phone.getByRole('navigation', {name: '设置分组'}).getByRole('button', {name: '团队协作'}).click();
     await expect.poll(() => phone.evaluate(() => {
       const bar = document.querySelector('.hp-set-nav').getBoundingClientRect();
-      const head = [...document.querySelectorAll('.hp-set-head')].find(item => item.textContent === '委派与讨论').getBoundingClientRect();
+      const head = [...document.querySelectorAll('.hp-set-head')].find(item => item.textContent === '团队协作').getBoundingClientRect();
       return bar.top === 0 && head.top >= bar.bottom && head.top < bar.bottom + 40;
     })).toBe(true);
     await phoneSelect.click();
-    const sizes = await phone.evaluate(() => Object.fromEntries(['.hp-set-nav button', '.hp-set-control .hp-delegate-harness button', '.hp-set-select', '.hp-set-unit', '.hp-set-menu .hp-option']
+    const sizes = await phone.evaluate(() => Object.fromEntries(['.hp-set-nav button', '.hp-set-control .hp-dispatch .hp-chip', '.hp-set-select', '.hp-set-unit', '.hp-set-menu .hp-option']
       .map(selector => [selector, document.querySelector(selector).getBoundingClientRect().height])));
     for (const [selector, height] of Object.entries(sizes)) assert.ok(height >= 44, selector + ' 触屏高度应不低于 44px，实际 ' + height);
     await phone.keyboard.press('Escape');

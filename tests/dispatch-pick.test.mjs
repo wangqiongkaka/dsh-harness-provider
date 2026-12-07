@@ -11,7 +11,7 @@ async function withDock(run, { touch = false } = {}) {
  const require = createRequire(resolve('node_modules/@deepseek-ai/dsh-client-ui-skill/package.json'));
  const nodePaths = [dirname(dirname(require.resolve('react/package.json'))), dirname(dirname(require.resolve('react-dom/package.json')))];
  const bundle = await build({
-  stdin: { contents: `${await readFile('src/client.tsx', 'utf8')}\nexport { DelegatePick, DelegateProject, QuotaChip, setLinkPanel, trackTyping, styles };\nexport { createRoot } from 'react-dom/client';\nexport { createElement } from 'react';`, resolveDir: resolve('src'), loader: 'tsx' },
+  stdin: { contents: `${await readFile('src/client.tsx', 'utf8')}\nexport { DispatchPick, QuotaChip, setLinkPanel, trackTyping, styles };\nexport { createRoot } from 'react-dom/client';\nexport { createElement } from 'react';`, resolveDir: resolve('src'), loader: 'tsx' },
   bundle: true, write: false, platform: 'browser', format: 'iife', globalName: 'HarnessProvider', jsx: 'automatic', nodePaths, logLevel: 'warning', external: ['@deepseek-ai/dsh-client-ui-primitives'],
  });
  const browser = await chromium.launch({ headless: true });
@@ -24,19 +24,19 @@ async function withDock(run, { touch = false } = {}) {
 }
 
 // The delegation dock's chip reads "默认" without loading anything; opening it shows which model and effort that default is.
-test('opening the delegation pick shows the model and effort its default resolves to', () => withDock(async page => {
+test('opening the dispatch model pick shows the model and effort its default resolves to', () => withDock(async page => {
   await page.evaluate(() => {
-   const { createElement, createRoot, DelegatePick } = window.HarnessProvider;
+   const { createElement, createRoot, DispatchPick } = window.HarnessProvider;
    const words = { pickDefault: '默认', menuModel: '模型', menuEffort: '强度', 'effort.low': '低', 'effort.high': '高' };
    // `fast` is the default and offers only low effort.
    const catalog = { models: [{ id: 'fast', label: 'Fast', resolved: null, thinkingOptionIds: ['low'] }, { id: 'deep', label: 'Deep', resolved: null, thinkingOptionIds: null }],
     defaultModel: { id: 'fast', label: 'Fast', resolved: null }, thinkingOptions: [{ id: 'low', label: 'Low' }, { id: 'high', label: 'High' }], defaultThinkingOptionId: 'low',
     permissionModes: [], defaultPermissionModeId: null, configOptions: [], error: null };
-   createRoot(document.getElementById('root')).render(createElement(DelegatePick, { harness: 'codex', pick: {}, load: async () => catalog, disabled: false, onChange() {}, t: key => words[key] ?? key }));
+   createRoot(document.getElementById('root')).render(createElement(DispatchPick, { harness: 'codex', pick: {}, load: async () => catalog, disabled: false, onChange() {}, t: key => words[key] ?? key }));
   });
   const chip = page.getByRole('button', { name: 'pickModel' });
   await chip.waitFor();
-  assert.equal((await chip.textContent()).trim(), 'Codex · 默认');
+  assert.equal((await chip.textContent()).trim(), '默认');
   await chip.click();
   const cells = page.locator('.hp-cell-value');
   await page.waitForFunction(() => document.querySelector('.hp-cell-value')?.textContent === '默认 · Fast', undefined, { timeout: 5_000 });
@@ -51,31 +51,6 @@ test('opening the delegation pick shows the model and effort its default resolve
 }));
 
 // The project chip names the session's own project until another is picked; the list is read only when the menu opens.
-test('the delegation project menu lists the other projects and reports the pick', () => withDock(async page => {
-  await page.evaluate(() => {
-   const { createElement, createRoot, DelegateProject } = window.HarnessProvider;
-   const words = { project: '项目', projectCurrent: '当前项目' };
-   window.reads = 0; window.picked = [];
-   const load = async () => { window.reads++; return [{ id: 'here', title: 'work', path: '/code/work', current: true }, { id: 'there', title: 'dsh-harness-provider', path: '/code/dsh-harness-provider', current: false }]; };
-   const root = createRoot(document.getElementById('root'));
-   const render = workspaceId => root.render(createElement(DelegateProject, { workspaceId, load, disabled: false, onChange(next) { window.picked.push(next); render(next); }, t: key => words[key] ?? key }));
-   render();
-  });
-  const chip = page.getByRole('button', { name: 'pickProject' });
-  await chip.waitFor();
-  assert.equal((await chip.textContent()).trim(), '项目 · 当前项目');
-  assert.equal(await page.evaluate(() => window.reads), 0);
-  await chip.click();
-  await page.locator('.hp-option').first().waitFor();
-  assert.deepEqual(await page.locator('.hp-option-name').allTextContents(), ['当前项目', 'dsh-harness-provider']);
-  assert.deepEqual(await page.locator('.hp-option-hint').allTextContents(), ['work', '/code/dsh-harness-provider']);
-  await page.locator('.hp-option').nth(1).click();
-  assert.deepEqual(await page.evaluate(() => window.picked), ['there']);
-  assert.equal((await chip.textContent()).trim(), '项目 · dsh-harness-provider');
-  assert.equal(await page.locator('.hp-menu').count(), 0);
-}));
-
-// The quota chip is the last control of the left group, so on a phone its panel would open past the right edge.
 test('on a phone-width row the quota panel stays on screen', () => withDock(async page => {
   await page.setViewportSize({ width: 390, height: 800 });
   await page.evaluate(() => {

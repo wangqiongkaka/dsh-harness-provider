@@ -455,7 +455,7 @@ export function piProfile(settings: SettingsSource = defaultSettings, environmen
     // switched locally and enforced by the gate extension each asking mode loads at launch.
     permissionModes: discussion => ({
       currentModeId: discussion ? 'plan' : 'default',
-      availableModes: [{ id: 'default', name: '完全访问', _meta: { kind: 'full_access' } }, { id: 'auto-read', name: '只读免问' }, { id: 'ask', name: '逐条确认' }, { id: 'plan', name: '只读讨论' }],
+      availableModes: [{ id: 'default', name: '完全访问', _meta: { kind: 'full_access' } }, { id: 'auto-read', name: '只读免问' }, { id: 'ask', name: '逐条确认' }, { id: 'plan', name: '只读' }],
     }),
     // A no-session Pi process owns credential refresh and exits after reading quota; no prompt or model request.
     inspectAccount: async () => {

@@ -26,22 +26,18 @@ async function writeFakeCli(dir, name, body) {
   return file;
 }
 
-function executeTool(tools, args) {
-  return tools.get(args.name).execute(args.arguments, { agent: args.agent, signal: args.signal });
-}
-
 test('customHarnesses 配置校验、JSON 往返与归一化去重正确生效', () => {
   assert.deepEqual(defaultSettings().customHarnesses, []);
   const sample = [
     { id: 'ducx', label: '百度 Codex', kind: 'codex', command: 'ducx', configDir: '~/ducx-home', args: ['--profile', 'work'], env: { DUCX_TOKEN: 'secret' } },
     { id: 'ducc', kind: 'claude-code', command: 'ducc', dshModels: true },
   ];
-  const parsed = Config['~standard'].validate({ customHarnesses: sample, defaultHarness: 'ducx', delegateHarnesses: ['dsh', 'ducx'], discussHarnesses: ['ducx', 'ducc'] });
+  const parsed = Config['~standard'].validate({ customHarnesses: sample, defaultHarness: 'ducx' });
   assert.equal(parsed.issues, undefined);
   assert.equal(settingsOf(parsed.value)().defaultHarness, 'ducx');
 
   const rebuilt = new Schema(JSON.parse(JSON.stringify(Config.toJSON())));
-  assert.doesNotThrow(() => rebuilt({ ...defaultSettings(), customHarnesses: sample, defaultHarness: 'ducx', delegateHarnesses: ['ducx'], discussHarnesses: ['ducc'] }));
+  assert.doesNotThrow(() => rebuilt({ ...defaultSettings(), customHarnesses: sample, defaultHarness: 'ducx' }));
 
   for (const badId of ['dsh', 'last', 'harness', 'codex', 'claude-code', 'antigravity', 'BadUpper', 'has space', '-dash']) {
     assert.ok(Config['~standard'].validate({ customHarnesses: [{ id: badId, kind: 'codex', command: 'x' }] }).issues?.length, `应拒绝保留或非法 ID: ${badId}`);
@@ -49,9 +45,7 @@ test('customHarnesses 配置校验、JSON 往返与归一化去重正确生效',
   for (const invalid of [
     { customHarnesses: [{ id: 'ducx', kind: 'antigravity', command: 'agy' }] },
     { customHarnesses: [{ id: 'ducx', kind: 'codex', command: '   ' }] },
-    { discussHarnesses: ['dsh'] },
-    { discussHarnesses: ['last'] },
-    { discussHarnesses: ['harness'] },
+    { defaultHarness: 'harness' },
   ]) {
     assert.ok(Config['~standard'].validate(invalid).issues?.length, JSON.stringify(invalid));
   }
@@ -275,7 +269,7 @@ process.exit(1);
   }
 });
 
-test('HarnessService 全链路支持自定义 Harness 并处理配置隔离、记忆、委派/讨论、脱敏与移除兜底', async () => {
+test('HarnessService 全链路支持自定义 Harness 并处理配置隔离、记忆、团队说明、脱敏与移除兜底', async () => {
   const root = await mkdtemp(join(tmpdir(), 'custom-harness-service-'));
   const ctx = new Context();
   const agents = {};
@@ -402,25 +396,8 @@ test('HarnessService 全链路支持自定义 Harness 并处理配置隔离、�
     await h.select({ sessionId: 's3', harness: 'ducx' });
     assert.equal((await h.state({ sessionId: 's3' })).model, 'ducx-pro', '新 ducx 会话应独立继承 ducx 记忆模型');
 
-    // 3. 委派与讨论（包含动态提示词与工具 enum）
-    const dispatchTool = ctx.tools.get('harness_discussion_dispatch');
-    assert.ok(dispatchTool.parameters.properties.assignments.items.properties.harness.enum.includes('ducx'));
+    // 3. 团队说明以自定义 Harness 的显示名列出可派出的队友
     assert.match(delegationInstructions([{ id: 'ducx', label: '百度 Codex' }]), /百度 Codex（ducx）/);
-
-    const del = await h.delegateFromUser({
-      sessionId: 's1', requestId: 'del-ducx', harness: 'ducx', prompt: '执行自定义任务', attachments: [], picks: { ducx: { model: 'ducx-pro', thinking: 'high' } },
-    });
-    assert.equal(del.harness, 'ducx');
-    assert.equal((await h.bindings.read(del.sessionId)).harness, 'ducx');
-
-    await h.startDiscussionFromUser({ sessionId: 's1', requestId: 'disc-custom', harnesses: ['ducx', 'ducc'], prompt: '对比分析', attachments: [] });
-    h.discussions.set('s1', { requestId: 'disc-custom', content: [{ type: 'text', text: '对比分析' }], harnesses: ['ducx', 'ducc'] });
-    const discResult = await executeTool(ctx.tools, {
-      callId: 'd1', name: 'harness_discussion_dispatch', agent: agent('s1'), signal: new AbortController().signal,
-      arguments: { assignments: [{ harness: 'ducx', task: '视角A' }, { harness: 'ducc', task: '视角B' }] },
-    });
-    const parsedDisc = JSON.parse(discResult);
-    assert.deepEqual(parsedDisc.participants.map(p => p.harness), ['ducx', 'ducc']);
 
     // 4. 受控会话
     await h.manageSession('managed-ducx', { owner: 'ticket-plugin', harness: 'ducx', context: async () => ({ instructions: 'run', mcpServers: [] }) });
@@ -496,7 +473,7 @@ const baseState = {
 };
 let state = { ...baseState };
 const t = (key, params = {}) => Object.entries(params).reduce((text, [name, value]) => text.replaceAll('{' + name + '}', value), zh[key] ?? key);
-const initialSettings = { ...${JSON.stringify(defaultSettings())}, defaultHarness: 'ducx', delegateHarnesses: ['ducx'], discussHarnesses: ['ducx'] };
+const initialSettings = { ...${JSON.stringify(defaultSettings())}, defaultHarness: 'ducx' };
 const quota = { kind: 'windows', source: 'ducx', plan: 'pro', windows: [{ id: 'five_hour', label: '5h', usedPercent: 20, resetsAt: null }] };
 function App() {
   const [snapshot, setSnapshot] = useState({ status: 'ready', value: initialSettings, writable: true, user: {} });
@@ -509,7 +486,6 @@ function App() {
       <HarnessSelect sessionId="s1" useSessions={useSessions} read={async () => state} select={async (_id, harness) => (state = { ...state, harness })}
         quota={async () => quota} viewing={idle} modelProvider={() => null} changed={() => {}} subscribe={() => () => {}} secretStatus={idle} answerSecret={idle} recover={idle} confirmRewind={idle} t={t} />
     </div>
-    <div id="dock-delegate"><DelegationDockActive sessionId="dock-d" t={t} /></div>
     <div id="settings-host">
       <HarnessSettingsSection useHarnessSettings={pick => pick(snapshot)} form={form}
         loadAvailableHarnesses={async () => ['dsh', 'codex', 'ducx']} loadHarnessCatalog={async () => catalog} t={t} />
@@ -541,14 +517,10 @@ createRoot(document.querySelector('#root')).render(<App />);`,
     await quotaBtn.click();
     await expect(page.getByRole('dialog')).toContainText('百度 Codex · pro · 每轮对话后同步');
 
-    // 委派面板显示自定义名称并隐藏未安装项 (ducc 不在 availableHarnesses 中)
-    assert.deepEqual(await page.locator('#dock-delegate [role="checkbox"]').allTextContents(), ['DSH 原生', 'Codex', '百度 Codex']);
-
-    // 设置页默认 Harness 与多选框展示自定义名称
+    // 设置页默认 Harness 与派发模型选择器展示自定义名称，并隐藏未安装项 (ducc 不在 availableHarnesses 中)
     const select = page.locator('#settings-host').getByRole('button', { name: '新会话默认 Harness', exact: true });
     await expect(select).toHaveText('百度 Codex');
-    const delegateRow = page.locator('#settings-host .hp-set-row').filter({ hasText: '委派默认目标' });
-    assert.deepEqual(await delegateRow.getByRole('checkbox').allTextContents(), ['DSH 原生', 'Codex', '百度 Codex']);
+    assert.deepEqual(await page.locator('#settings-host .hp-dispatch .hp-set-builtin-name').allTextContents(), ['Codex', '百度 Codex']);
 
     // 动态侧边栏样式：自定义 Harness 的图标与高亮色沿用同底座内置 Harness
     const css = await page.evaluate(() => window.dynamicStyle());

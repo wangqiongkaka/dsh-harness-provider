@@ -121,7 +121,7 @@ test('ducc 与 ducx 无运行凭据时使用模型配置 Key 补充倍率，共�
       return credentials ? { baseURL: credentials.baseURL + '/v1', apiKey: credentials.token } : null;
     };
     ctx.harness.baiduCredentials = async () => null;
-    const models = harness => ctx.harness.models({ sessionId: 'bound', harness });
+    const models = harness => ctx.harness.dispatchModels({ harness });
     const result = await models('ducx');
     assert.equal(result.models[0].billingMultiplier, 0.2, '截图中的 GLM 模型必须显示网关实际计费倍数');
     assert.equal(result.models[0].resolved, '原模型说明');
@@ -200,7 +200,7 @@ test('百度提供商在原生会话和外部目录复用运行账号，凭据�
   assert.equal((await h.quota({ sessionId: 'native' })).kind, 'multipliers');
   h.agent = async () => ({ session: { header: { cwd: '/tmp' } } });
   h.bindings.readDefaults = async () => ({});
-  const catalog = await h.models({ sessionId: 'native', harness: 'codex' });
+  const catalog = await h.dispatchModels({ harness: 'codex' });
   assert.deepEqual(catalog.models.map(m => m.billingMultiplier), [0.2, undefined]);
   assert.deepEqual(catalog.models.map(m => m.modelStatus?.status), ['yellow', undefined]);
   credentials = null;
@@ -236,7 +236,7 @@ test('百度原生与 Harness 外部模型用完整目录补齐倍率，账号�
   assert.equal(quota.multipliers['Kimi-K2.7-Code'], 1);
   assert.equal(quota.modelStatuses['Kimi-K2.7-Code'].status, 'red');
   assert.equal(quota.multipliers['GLM-5.3-Flash'], 0.2, '不能用全量目录覆盖账号明确返回的倍率');
-  const catalog = await h.models({ sessionId: 'native', harness: 'codex' });
+  const catalog = await h.dispatchModels({ harness: 'codex' });
   assert.deepEqual(catalog.models.map(model => model.billingMultiplier), [0.5, 1, undefined, undefined]);
   assert.equal(supplements, 1); assert.equal(accountRequests, 1, '两个菜单共享倍率缓存');
   h.modelMetadata.clear();

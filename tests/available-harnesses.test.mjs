@@ -60,7 +60,7 @@ test('各 Harness Profile 的 isInstalled 实时反映本机可执行文件安�
   }
 });
 
-test('后端仅暴露已安装的 Harness，跳过未安装默认项并从讨论模型目录排除未安装项', async () => {
+test('后端仅暴露已安装的 Harness，跳过未安装默认项并从派发模型目录排除未安装项', async () => {
   const root = await mkdtemp(join(tmpdir(), 'harness-service-available-'));
   const ctx = new Context();
   const agents = {};
@@ -110,15 +110,13 @@ test('后端仅暴露已安装的 Harness，跳过未安装默认项并从讨论
     const models = await h.delegationModels('fresh');
     assert.deepEqual(Object.keys(models), ['claude-code']);
 
-    await assert.rejects(() => h.startDiscussionFromUser({ sessionId: 'fresh', requestId: 'disc-1', prompt: '分析', harnesses: ['codex'] }), /未安装/);
-    await assert.rejects(() => h.delegate('fresh', { requestId: 'del-1', harness: 'antigravity', prompt: '实现' }), /未安装/);
   } finally {
     await ctx.fiber.dispose();
     await rm(root, { recursive: true, force: true });
   }
 });
 
-test('输入栏菜单、设置页与委派/讨论面板均隐藏未安装的 Harness，并保留已绑定或已保存的当前项', async () => {
+test('输入栏菜单与设置页均隐藏未安装的 Harness，并保留已绑定或已保存的当前项', async () => {
   const require = createRequire(resolve('node_modules/@deepseek-ai/dsh-client-ui-skill/package.json'));
   const nodePaths = [dirname(dirname(require.resolve('react/package.json'))), dirname(dirname(require.resolve('react-dom/package.json')))];
   const bundle = await build({
@@ -137,7 +135,7 @@ const states = {
   legacy: { ...baseState, harness: 'antigravity', availableHarnesses: ['dsh', 'claude-code'] },
 };
 const t = key => zh[key] ?? key;
-const initialSettings = { ...${JSON.stringify(defaultSettings())}, defaultHarness: 'codex', delegateHarnesses: ['codex'], discussHarnesses: ['codex', 'claude-code'] };
+const initialSettings = { ...${JSON.stringify(defaultSettings())}, defaultHarness: 'codex' };
 window.settingsWrites = [];
 function App() {
   const [snapshot, setSnapshot] = useState({ status: 'ready', value: initialSettings, writable: true, user: {} });
@@ -158,18 +156,11 @@ function App() {
       <HarnessSelect sessionId="legacy" useSessions={useSessions} read={async id => states[id]} select={async (id, harness) => (states[id] = { ...states[id], harness })}
         quota={idle} viewing={idle} modelProvider={() => null} changed={() => {}} subscribe={() => () => {}} secretStatus={idle} answerSecret={idle} recover={idle} confirmRewind={idle} t={t} />
     </div>
-    <div id="dock-delegate">
-      <DelegationDockActive sessionId="dock-d" t={t} />
-    </div>
-    <div id="dock-discuss">
-      <DiscussionDockActive sessionId="dock-c" t={t} />
-    </div>
     <div id="settings-host">
       <HarnessSettingsSection useHarnessSettings={pick => pick(snapshot)} form={form} loadAvailableHarnesses={async () => ['dsh', 'claude-code']} t={t} />
     </div>
   </div>;
 }
-window.setOnlyNative = () => setKnownAvailableHarnesses(['dsh']);
 createRoot(document.querySelector('#root')).render(<App />);`,
       resolveDir: resolve('src'), loader: 'tsx',
     },
@@ -198,29 +189,14 @@ createRoot(document.querySelector('#root')).render(<App />);`,
     assert.deepEqual(await page.locator('#composer-legacy [role="menuitemradio"]').allTextContents(), ['DSH 原生', 'Claude Code', 'Antigravity']);
     await legacyChip.click();
 
-    // 3. 委派与讨论面板隐藏未安装项并过滤默认选中值
-    assert.deepEqual(await page.locator('#dock-delegate [role="checkbox"]').allTextContents(), ['DSH 原生', 'Claude Code']);
-    await expect(page.locator('#dock-delegate [role="checkbox"]', { hasText: 'Claude Code' })).toHaveAttribute('aria-checked', 'true');
-    assert.deepEqual(await page.locator('#dock-discuss [role="checkbox"]').allTextContents(), ['DSH 原生', 'Claude Code']);
-    await expect(page.locator('#dock-discuss [role="checkbox"]', { hasText: 'Claude Code' })).toHaveAttribute('aria-checked', 'true');
-
-    // 4. 设置页只展示已安装的选项，但保留已保存的未安装 defaultHarness
+    // 3. 设置页只展示已安装的选项，但保留已保存的未安装 defaultHarness
     const select = page.locator('#settings-host').getByRole('button', { name: '新会话默认 Harness', exact: true });
     await expect(select).toHaveText('Codex');
     await select.click();
     assert.deepEqual(await page.locator('#settings-host').getByRole('menuitemradio').allTextContents(), ['沿用上次选择', 'DSH 原生', 'Claude Code', 'Codex']);
     await page.keyboard.press('Escape');
-    const delegateRow = page.locator('#settings-host .hp-set-row').filter({ hasText: '委派默认目标' });
-    const discussRow = page.locator('#settings-host .hp-set-row').filter({ hasText: '讨论默认参与者' });
-    assert.deepEqual(await delegateRow.getByRole('checkbox').allTextContents(), ['DSH 原生', 'Claude Code']);
-    assert.deepEqual(await discussRow.getByRole('checkbox').allTextContents(), ['DSH 原生', 'Claude Code']);
     await page.locator('#settings-host').screenshot({ path: resolve('.cache/available-harnesses-settings.png') });
 
-    // 5. 当没有任何外部 Harness 安装时，委派回退 DSH 原生，讨论展示提示
-    await page.evaluate(() => window.setOnlyNative());
-    assert.deepEqual(await page.locator('#dock-delegate [role="checkbox"]').allTextContents(), ['DSH 原生']);
-    await expect(page.locator('#dock-delegate [role="checkbox"]', { hasText: 'DSH 原生' })).toHaveAttribute('aria-checked', 'true');
-    await expect(page.locator('#dock-discuss')).toContainText('未检测到已安装的外部 Harness');
   } finally {
     await browser.close();
   }

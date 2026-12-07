@@ -32,10 +32,9 @@ test('rename bridge validates before callbacks, isolates credentials, and preser
   assert.equal((await request(first,'rename',{title:'ok'},{authorization:''})).status,403);
   assert.equal((await fetch(first.DSH_DELEGATE_ENDPOINT+'/rename',{headers:{authorization:'Bearer '+first.DSH_DELEGATE_TOKEN}})).status,404);
   assert.equal((await request(first,'unknown',{})).status,404);
-  assert.equal((await request(first,'create',{})).status,403);
-  for(const method of ['read','discuss','models']) assert.equal((await request(first,method,{})).status,200);
-  assert.equal((await request(await bridge.environment('first',true),'create',{})).status,200);
-  assert.deepEqual(calls.slice(count).map(call=>call.method),['read','discuss','models','create']);
+  for(const method of ['create','read','discuss']) assert.equal((await request(first,method,{})).status,404,`${method} is no longer offered`);
+  for(const method of ['models','team']) assert.equal((await request(first,method,{})).status,200);
+  assert.deepEqual(calls.slice(count).map(call=>call.method),['models','team']);
  } finally {await bridge.close();}
 });
 test('rename service requires an existing binding, returns host acceptance and preserves all sidecars', {timeout:10000}, async()=>{

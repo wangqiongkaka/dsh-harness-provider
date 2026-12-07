@@ -3,7 +3,6 @@ import { test } from 'node:test';
 import { Config, defaultSettings, settingsOf } from '../dist/settings.js';
 import { Config as PluginConfig } from '../dist/dsh.js';
 import { antigravityProfile, claudeProfile, codexProfile } from '../dist/acp-profiles.js';
-import { DelegationBridge } from '../dist/delegation.js';
 
 // The built-in progress contract, as the profiles injected it before it became a setting.
 const feedbackInstructions = defaultSettings().progressFeedbackText;
@@ -13,18 +12,22 @@ test('the plugin Config keeps the former built-in defaults, rejects out-of-range
   assert.deepEqual(defaultSettings(), {
     codexCommand: 'codex', codexConfigDir: undefined, claudeCommand: undefined, claudeConfigDir: undefined, customHarnesses: [],
     builtinHarnesses: { dsh: {}, codex: {}, 'claude-code': {}, antigravity: {}, pi: {}, opencode: {} }, customHarnessOverrides: {}, dispatchModels: {}, defaultHarness: 'last', idleCloseSeconds: 60,
-    delegateHarnesses: ['codex'], delegateReportBack: false, delegateWorktree: false, discussHarnesses: ['codex', 'claude-code'],
     progressFeedback: true, progressFeedbackText: feedbackInstructions,
-    requestTimeoutSeconds: 60, sessionLoadTimeoutSeconds: 120, discussionTimeoutMinutes: 30,
-    toolOutputChars: 64_000, peerReviewChars: 12_000, discussionResultChars: 16_000, branchContextChars: 60_000,
+    requestTimeoutSeconds: 60, sessionLoadTimeoutSeconds: 120,
+    toolOutputChars: 64_000, branchContextChars: 60_000,
     catalogCacheSeconds: 60, quotaCacheSeconds: 60, antigravityQuotaSeconds: 30, pluginCacheSeconds: 30, recoveryCheckSeconds: 30, acpStderr: false,
   });
   // The existing profile entry options still parse; `root` stays an ordinary, non-live field.
   const parsed = Config['~standard'].validate({ root: '/state', codexCommand: '/bin/codex', claudeConfigDir: '/custom/claude-config' }).value;
   assert.equal(parsed.root, '/state');assert.equal(settingsOf(parsed)().codexCommand, '/bin/codex');assert.equal(settingsOf(parsed)().claudeConfigDir, '/custom/claude-config');assert.equal('root' in settingsOf(parsed)(), false);
-  for (const invalid of [{ idleCloseSeconds: 1 }, { discussionResultChars: 64_001 }, { branchContextChars: 120_001 }, { quotaCacheSeconds: 5 }, { delegateHarnesses: ['bad id!'] }, { delegateHarnesses: ['last'] }, { delegateHarnesses: ['harness'] }, { discussHarnesses: ['dsh'] }]) {
+  for (const invalid of [{ idleCloseSeconds: 1 }, { branchContextChars: 120_001 }, { quotaCacheSeconds: 5 }]) {
     assert.ok(Config['~standard'].validate(invalid).issues?.length, JSON.stringify(invalid));
   }
+  // A profile still carrying the removed delegation and discussion settings loads as before.
+  const legacy = Config['~standard'].validate({ delegateHarnesses: ['codex'], delegateReportBack: true, delegateWorktree: true, discussHarnesses: ['codex'],
+    discussionTimeoutMinutes: 30, peerReviewChars: 12_000, discussionResultChars: 16_000, idleCloseSeconds: 30 });
+  assert.equal(legacy.issues, undefined);
+  assert.equal(settingsOf(legacy.value)().idleCloseSeconds, 30);
 });
 
 test('both profiles retain the interaction contract while reading live settings', () => {
@@ -75,16 +78,6 @@ test('both profiles retain the interaction contract while reading live settings'
   assert.doesNotMatch(agy.sessionMeta('resume').antigravity.systemPrompt.append, /\[AGY-FEEDBACK\]/);
 });
 
-test('the delegation CLI waits for a discussion as long as the setting said when its session process started', async () => {
-  let minutes = 30;
-  const bridge = new DelegationBridge(async () => ({}), () => minutes * 60_000);
-  try {
-    assert.equal((await bridge.environment('source')).DSH_DELEGATE_DISCUSS_TIMEOUT_MS, '1800000');
-    minutes = 2;
-    assert.equal((await bridge.environment('source')).DSH_DELEGATE_DISCUSS_TIMEOUT_MS, '120000');
-  } finally { await bridge.close(); }
-});
-
 test('the schema DSH Settings sends to the page still accepts the values after a JSON round trip', async () => {
   const { default: Schema } = await import('@deepseek-ai/schemastery');
   // The Host serializes the form schema with toJSON; the page rebuilds it and validates the section before showing it.
@@ -94,6 +87,8 @@ test('the schema DSH Settings sends to the page still accepts the values after a
   // A volatile field parses to a live reference; its value is behind get().
   assert.deepEqual(rebuilt({ ...defaultSettings(), builtinHarnesses: renamed }).builtinHarnesses.get(), { ...renamed, codex: {}, 'claude-code': {}, pi: {}, opencode: {} });
   assert.throws(() => rebuilt({ ...defaultSettings(), builtinHarnesses: { codex: { hidden: 'yes' } } }));
-  assert.throws(() => rebuilt({ ...defaultSettings(), discussionResultChars: 64_001 }), /64000/);
+  assert.throws(() => rebuilt({ ...defaultSettings(), branchContextChars: 120_001 }), /120000/);
+  // Settings of the removed delegation and discussion modes, left in an older config, still load.
+  assert.doesNotThrow(() => rebuilt({ ...defaultSettings(), delegateHarnesses: ['codex'], discussionTimeoutMinutes: 30 }));
   assert.throws(() => rebuilt({ ...defaultSettings(), idleCloseSeconds: 1 }));
 });

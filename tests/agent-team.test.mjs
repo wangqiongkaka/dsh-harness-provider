@@ -307,10 +307,17 @@ test('an external Harness Lead runs a Team of external and native teammates thro
     assert.deepEqual(await started({}, 'Use the Harness default'), [undefined, 'low']);
     dispatchModels = { codex: { model: 'gone' } };
     assert.deepEqual(await started({}, 'Use a removed model'), [undefined, 'low']);
-    // The delegation pick shows what a dispatch without a pick starts on; the Settings pick shows the Harness's own default.
+    // The Settings pick shows the Harness's own default.
     dispatchModels = { codex: { model: 'm2' } };
-    assert.equal((await h.models({ sessionId: 'lead', harness: 'codex' })).defaultModel.id, 'm2');
     assert.equal((await h.dispatchModels({ harness: 'codex' })).defaultModel.id, 'm1');
+    // A Harness switched off in Settings cannot join the Team, and a member started meanwhile is not offered it.
+    dispatchModels = { codex: { model: 'm1', disabled: true } };
+    assert.match(await failure(leadEnv, { tool: 'harness_teammate', arguments: { harness: 'codex', task: 'x' } }), /已在设置中关闭派发/);
+    const opened = opens.length;
+    await cli(leadEnv, { tool: 'harness_teammate', arguments: { harness: 'claude-code', task: 'Check the offer' } });
+    const offer = (await waitFor(() => opens.slice(opened).find(open => open.harness === 'claude-code'), 'the teammate opens')).input.instructions;
+    assert.match(offer, /Claude Code（claude-code）/); assert.doesNotMatch(offer, /Codex（codex）/);
+    dispatchModels = {};
 
     await ctx.agentTeams.setEnabled(lead, false);
     assert.match(await failure(leadEnv, { tool: 'team_task_list' }), /未开启/);

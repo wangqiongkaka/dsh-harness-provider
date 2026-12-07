@@ -32,9 +32,8 @@ export const stateSchema = z.object({
 });
 export const selectRequest = address.extend({ harness: selection });
 export const modelRequest = address.extend({ model: z.string().min(1) });
-/** Without `harness`, the session's own Harness; with it, that Harness in the session's workspace, or in `workspaceId` (delegation picks). */
 export const dispatchModelsRequest = z.object({ harness: externalHarness }).strict();
-export const modelsRequest = address.extend({ harness: externalHarness.optional(), workspaceId: z.string().min(1).optional() });
+export const modelsRequest = address;
 export const thinkingRequest = address.extend({ thinking: z.string().min(1) });
 export const permissionRequest = address.extend({ permission: z.string().min(1) });
 export const configRequest = address.extend({ configId: z.string().min(1), value: z.union([z.string(), z.boolean()]) });
@@ -79,35 +78,9 @@ export const harnessesRequest = z.object({ sessionIds: z.array(z.string().min(1)
 /** Agent card: each Session's last own task end (null: none yet), read on the computer so a slow link pays one round trip. */
 export const completionsSchema = z.record(z.string(), z.number().finite().nonnegative().nullable());
 export const harnessesSchema = z.record(z.string(), z.object({ harness: selection, delegated: z.boolean(), running: z.boolean(), cwd: z.string().optional() }));
-const delegationAttachmentSchema = z.discriminatedUnion('type', [
-  z.object({ type: z.literal('image'), mediaType: z.enum(['image/png', 'image/jpeg', 'image/webp', 'image/gif']), data: z.string().min(1), name: z.string().min(1).max(255).optional() }).strict(),
-  z.object({ type: z.literal('file'), receiptId: z.string().min(1) }).strict(),
-]);
-/** A model / thinking picked for one delegated session; omitted fields keep the Harness's last pick. */
+/** A model / thinking picked for one dispatched teammate; omitted fields follow the dispatch setting. */
 export const modelPick = z.object({ model: z.string().min(1).max(200).optional(), thinking: z.string().min(1).max(100).optional() }).strict();
-export const delegateFromUserRequest = address.extend({
-  requestId: z.string().min(1).max(128), harness: selection.optional(),
-  harnesses: z.array(selection).min(1, '至少选择一个 Harness').max(16).refine(values => new Set(values).size === values.length, '不能重复选择 Harness').optional(),
-  prompt: z.string().max(64_000), title: z.string().trim().min(1).max(80).optional(),
-  reportBack: z.boolean().default(false), worktree: z.boolean().default(false), attachments: z.array(delegationAttachmentSchema).max(20).default([]),
-  picks: z.partialRecord(externalHarness, modelPick).default({}),
-  /** The project the delegated sessions run in; omitted keeps the source session's project. */
-  workspaceId: z.string().min(1).optional(),
-}).refine(request => request.harnesses || request.harness, { message: '至少选择一个 Harness' })
-  .refine(request => !request.harnesses || !request.harness, { message: '不能同时指定 harness 和 harnesses' })
-  .transform(({ harness, harnesses, ...request }) => ({ ...request, harnesses: harnesses ?? [harness!] }))
-  .refine(request => request.prompt.trim() || request.attachments.length, { message: '请输入任务或上传附件' })
-  .refine(request => !request.worktree || !request.harnesses.includes('dsh'), { message: '独立 worktree 仅支持 Codex / Claude Code / Antigravity / Pi 及自定义外部 Harness' });
-export const startDiscussionFromUserRequest = address.extend({
-  requestId: z.string().min(1).max(128), prompt: z.string().max(64_000), attachments: z.array(delegationAttachmentSchema).max(20).default([]),
-  harnesses: z.array(externalHarness).min(1, '至少选择一个 Harness').max(4)
-    .refine(values => new Set(values).size === values.length, '不能重复选择 Harness').optional(),
-}).refine(request => request.prompt.trim() || request.attachments.length, { message: '请输入讨论任务或上传附件' });
-// No sessionId yet when a leading skill of the source session runs first; the delegation starts after that turn.
-export const delegationAcceptedSchema = z.object({ sessionId: z.string().optional(), harness: selection, accepted: z.literal(true),
-  sessions: z.array(z.object({ sessionId: z.string(), harness: selection })).optional() });
-export const discussionAcceptedSchema = z.object({ accepted: z.literal(true) });
-/** The Host's registered projects a delegation can target; `current` marks the one holding the session. */
+/** The Host's registered projects a session can link; `current` marks the one holding the session. */
 export const workspacesSchema = z.array(z.object({ id: z.string(), title: z.string(), path: z.string(), current: z.boolean() }));
 /** Harness-internal subagents of the native session, oldest first: live, else as last seen before its idle process was reclaimed. */
 export const subagentsSchema = z.array(z.object({
@@ -150,8 +123,7 @@ export const descriptors: InvocationDescriptor[] = [
   ['models', modelsRequest, modelsSchema], ['dispatchModels', dispatchModelsRequest, modelsSchema], ['selectModel', modelRequest, stateSchema],
   ['selectThinking', thinkingRequest, stateSchema], ['selectPermission', permissionRequest, stateSchema], ['selectConfig', configRequest, stateSchema], ['linkProjects', linkRequest, stateSchema], ['directories', directoriesRequest, directoriesSchema],
   ['usage', address, usageSchema], ['harnesses', harnessesRequest, harnessesSchema], ['completions', harnessesRequest, completionsSchema], ['quota', quotaRequest, quotaSchema],
-  ['delegateFromUser', delegateFromUserRequest, delegationAcceptedSchema],
-  ['startDiscussionFromUser', startDiscussionFromUserRequest, discussionAcceptedSchema], ['workspaces', address, workspacesSchema],
+  ['workspaces', address, workspacesSchema],
   ['subagents', address, subagentsSchema], ['plugins', address, pluginsSchema], ['viewing', address, z.null()],
   ['readSettings', z.object({}).strict(), settingsViewSchema], ['updateSettings', updateSettingsRequest, settingsViewSchema],
 ].map(([method, request, result]) => ({

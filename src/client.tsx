@@ -9,7 +9,6 @@ import type {} from '@deepseek-ai/dsh-api-session-controller/client';
 import type {} from '@deepseek-ai/dsh-client-locale/client';
 import type { ConfigForm, ConfigFormSnapshot } from '@deepseek-ai/dsh-client-ui-settings/client';
 import type {} from '@deepseek-ai/dsh-settings/types';
-import type { DraftAttachmentId, SubmitOutcome } from '@deepseek-ai/dsh-client-ui-conversation/client';
 import type {} from '@deepseek-ai/dsh-api-workspace-controller/client';
 import type { SessionReference } from '@deepseek-ai/dsh-api-session-controller/client';
 import type { SessionId } from '@deepseek-ai/dsh-session';
@@ -17,7 +16,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-model-selection/client';
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client';
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar-right/client';
 import type {} from '@deepseek-ai/dsh-client-ui-input-trigger/client';
-import type { ClientSessionContext, CommandClaim, InputTriggerCandidate, InputTriggerPick, PickOutcome, SubmitAttachment, SubmitEnvelope } from '@deepseek-ai/dsh-client-ui-input-trigger/client';
+import type { ClientSessionContext, InputTriggerCandidate, InputTriggerPick, PickOutcome, SubmitEnvelope } from '@deepseek-ai/dsh-client-ui-input-trigger/client';
 import type {} from '@deepseek-ai/dsh-client-ui-commands/client';
 import type { PropsRuntime, PropsLocale, InjectFace } from '@deepseek-ai/dsh-client-ui-slots';
 import type { ChatNodeViewProps } from '@deepseek-ai/dsh-client-ui-chat/client';
@@ -72,13 +71,11 @@ type Api = {
   edit(request: {sessionId: string; seq: number; text: string; requestId: string}): Promise<RemoteResult<State>>;
   previewRewind(request: {sessionId: string; turn: number}): Promise<RemoteResult<RewindPreview>>;
   confirmRewind(request: {sessionId: string; token: string}): Promise<RemoteResult<State>>;
-  delegateFromUser(request: {sessionId: string; requestId: string; harnesses: State['harness'][]; prompt: string; reportBack: boolean; worktree: boolean; picks: Picks; workspaceId?: string; attachments: readonly SubmitAttachment[]}): Promise<RemoteResult<{sessionId?: string; harness: State['harness']; accepted: true}>>;
-  startDiscussionFromUser(request: {sessionId: string; requestId: string; harnesses: State['harness'][]; prompt: string; attachments: readonly SubmitAttachment[]}): Promise<RemoteResult<{accepted: true}>>;
 };
 const zh = {
   workingDirectory: '工作目录', noWorkingDirectory: '未连接工作目录', collapseAllProjects: '折叠所有项目',
   harness: '选择 Harness', model: '选择 Harness 模型', native: 'DSH 原生', defaultModel: '默认模型',
-  retry: '重试', locked: '委派、讨论或受控会话不支持切换 Harness', switchBusy: '请先等待当前请求或恢复完成后再切换 Harness',
+  retry: '重试', locked: '团队只读或 worktree 队友、旧版委派或受控会话不支持切换 Harness', switchBusy: '请先等待当前请求或恢复完成后再切换 Harness',
   recovery: '上次请求结果未确认，已暂停发送以避免重复执行。', loading: '加载中',
   teamMode: '启用智能体团队协作', teamModeInfo: '关于智能体团队协作', teamModeHint: '通过共享任务板协调多个智能体的分工与进度，复杂任务表现更佳，token 开销也相应更高。', teamModeFailed: '无法确认智能体团队协作设置已保存，请重试：{message}',
   menuModel: '模型', menuEffort: '强度', effortDefault: '默认', emptyModels: '没有可用模型', emptyEfforts: '当前模型不支持调整强度',
@@ -110,38 +107,28 @@ const zh = {
   rewindConcurrent: '同一轮期间的手动修改或其他会话修改也可能包含在内；请核对下方差异。后续不冲突的修改会保留。',
   rewindConflicts: '存在冲突，未执行恢复：', rewindDiff: '查看文件差异', rewindTruncated: '差异过长，预览已截断', rewindEmpty: '没有需要恢复的文件，将仅恢复对话', rewindResume: '继续完成文件与对话恢复',
   clear: '清理', clearDescription: '清理上下文',
-  delegate: '委派', delegateMode: '委派模式', delegateDescription: '创建独立会话执行任务', delegateTask: '当前处于委派模式：描述任务，将交给所选 Harness 在新的独立会话中执行；输入 / 可先用当前会话的 skill（如交接）', delegateCreated: '已创建委派会话', delegatePrepared: '正在当前会话执行 skill，完成后自动创建委派会话', commands: '指令',
-  reportBack: '完成后回传到当前会话', reportBackOff: '结果仅保留在新会话，不唤醒当前会话', delegateExit: '退出委派模式',
-  project: '项目', projectCurrent: '当前项目', pickProject: '选择委派的目标项目',
+  commands: '指令',
   linkBrowse: '选择其他目录…', linkHere: '关联此目录', linkUp: '上一级', linkNoFolders: '没有子文件夹', linkTruncated: '文件夹过多，仅显示前 500 个',
   linked: '关联项目', pickLinked: '选择本会话关联的项目', linkedNone: '没有其他已添加的项目', linkedHint: 'Harness 可按当前权限直接读写关联项目的目录，下一轮生效',
-  worktree: '独立 worktree', worktreeHint: '在当前改动的快照上隔离开发，每轮结束后询问是否合并', worktreeNative: '独立 worktree 仅支持 Codex / Claude Code / Antigravity / Pi',
   pickModel: '{harness} 的模型与推理强度', pickDefault: '默认',
   settingsNav: 'Harness', settingsIntro: '接入 Codex / Claude Code / Antigravity / Pi 的默认行为。修改立即保存到当前 Profile 的配置文件。',
   settingsReadOnly: '当前连接不能修改配置，以下内容只读。', settingsUnavailable: '当前 Profile 没有提供本插件的配置。', settingsReset: '恢复默认', settingsSaved: '已自动保存', settingsSections: '设置分组', settingsNextLaunch: '下次启动生效', settingsWithUnit: '{name}（{unit}）',
   settingsAdvancedTitle: '超时、缓存与上限', settingsAdvancedMeta: '{count} 项 · 一般无需修改', 'unit.Seconds': '秒', 'unit.Minutes': '分钟', 'unit.Chars': '字符', customBase: '{name} 底座',
   settingsRejected: '未保存：取值无效或超出范围。',
-  'settingsGroup.sessions': '会话', 'settingsGroup.delegation': '委派与讨论', 'settingsGroup.feedback': '进展反馈', 'settingsGroup.advanced': '高级',
+  'settingsGroup.sessions': '会话', 'settingsGroup.team': '团队协作', 'settingsGroup.advanced': '高级',
   lastHarness: '沿用上次选择',
   'setting.defaultHarness': '新会话默认 Harness', 'setting.defaultHarness.hint': '新会话首次打开时使用此 Harness；可随时手动切换，已有会话保持原选择。',
-  'setting.builtinHarnesses': '内置 Harness', 'setting.builtinHarnesses.hint': '修改内置 Harness 的显示名称（留空使用默认名称），或关闭开关在切换、默认 Harness、委派和讨论的选择列表中隐藏它；已在使用它的会话不受影响。默认 Harness 被隐藏时，新会话使用第一个可见项。',
+  'setting.builtinHarnesses': '内置 Harness', 'setting.builtinHarnesses.hint': '修改内置 Harness 的显示名称（留空使用默认名称），或关闭开关在切换、默认 Harness 和派发默认模型的选择列表中隐藏它；已在使用它的会话不受影响。默认 Harness 被隐藏时，新会话使用第一个可见项。',
   builtinName: '{name} 显示名称', builtinShown: '在选择列表中显示 {name}',
   'setting.customHarnessOverrides': '自定义 Harness', 'setting.customHarnessOverrides.hint': '修改 customHarnesses 中各项的显示名称和是否在选择列表中显示，保存后立即生效；留空即沿用 YAML。颜色跟随同底座的内置 Harness。',
   customHarnessYaml: '新增、删除，以及启动命令、参数、环境变量、配置目录、DSH 外部模型和 OneAPI 额度只能在 YAML 中修改。',
   'setting.idleCloseSeconds': '空闲回收', 'setting.idleCloseSeconds.hint': '会话不在屏幕上且空闲超过该时长后关闭原生进程，下一轮按原生会话恢复；仍有后台任务时保留。',
-  'setting.delegateHarnesses': '委派默认目标', 'setting.delegateHarnesses.hint': '进入委派模式时预选的 Harness。',
-  'setting.delegateReportBack': '委派默认回传', 'setting.delegateReportBack.hint': '进入委派模式时预选“完成后回传到当前会话”。',
-  'setting.delegateWorktree': '委派默认使用独立 worktree', 'setting.delegateWorktree.hint': '仅对 Codex / Claude Code / Antigravity / Pi 生效；默认目标包含 DSH 原生时不预选。',
-  'setting.dispatchModels': '派发默认模型', 'setting.dispatchModels.hint': '团队队友、委派和讨论未指定模型时使用；未设置的 Harness 沿用上次的选择。', pickLast: '沿用上次选择',
-  'setting.discussHarnesses': '讨论默认参与者', 'setting.discussHarnesses.hint': '进入讨论模式时预选的 Harness。DSH 原生暂不支持只读讨论。',
-  'setting.progressFeedback': '注入进展反馈说明', 'setting.progressFeedback.hint': '要求 Codex / Claude Code 在执行过程中用中文汇报进展。',
+  'setting.dispatchModels': '派发默认模型', 'setting.dispatchModels.hint': '关闭后 Lead 不能派出该 Harness 的队友。开启时，队友未指定模型就使用这里的选择；未设置的沿用上次的选择。', pickLast: '沿用上次选择', dispatchEnabled: '允许派出 {name}',
+  'setting.progressFeedback': '注入进展反馈说明', 'setting.progressFeedback.hint': '要求外部 Harness（Codex、Claude Code、Antigravity、Pi、OpenCode）在执行过程中用中文汇报进展。',
   'setting.progressFeedbackText': '进展反馈说明', 'setting.progressFeedbackText.hint': '作为系统说明交给新启动的原生会话，不进入用户消息。',
   'setting.requestTimeoutSeconds': 'ACP 请求超时', 'setting.requestTimeoutSeconds.hint': '新建会话、切换模型等单次请求的等待上限，不限制对话轮次本身。',
   'setting.sessionLoadTimeoutSeconds': '会话加载超时', 'setting.sessionLoadTimeoutSeconds.hint': '恢复或分支原生会话时回放历史的等待上限。',
-  'setting.discussionTimeoutMinutes': '讨论等待上限', 'setting.discussionTimeoutMinutes.hint': '主 Agent 等待讨论结果的最长时间。',
   'setting.toolOutputChars': '工具输出上限', 'setting.toolOutputChars.hint': '单个工具输出超过该长度时截断显示。',
-  'setting.peerReviewChars': '讨论互评摘录', 'setting.peerReviewChars.hint': '互评时每位参与者的结果交给其他参与者的最大长度。',
-  'setting.discussionResultChars': '讨论结果读取', 'setting.discussionResultChars.hint': '汇总时读取每位参与者结果末尾的长度，最多 64,000。',
   'setting.branchContextChars': '切换或分支携带记录上限', 'setting.branchContextChars.hint': '分支或同一会话切换到另一个 Harness 时，交给它的此前对话记录保留最近的这么多字符，最多 120,000。',
   'setting.catalogCacheSeconds': '模型目录缓存', 'setting.catalogCacheSeconds.hint': '模型、推理强度和权限模式列表的缓存时长；0 表示每次重新读取。',
   'setting.quotaCacheSeconds': '额度缓存', 'setting.quotaCacheSeconds.hint': 'DSH 原生模型账户额度的缓存时长，最少 10 秒。',
@@ -149,14 +136,12 @@ const zh = {
   'setting.pluginCacheSeconds': '插件目录缓存', 'setting.pluginCacheSeconds.hint': '@ 菜单中 Harness 插件列表的缓存时长。',
   'setting.recoveryCheckSeconds': '恢复核对间隔', 'setting.recoveryCheckSeconds.hint': '暂停的会话打开时自动核对原生记录的最短间隔。',
   'setting.acpStderr': 'ACP 调试输出', 'setting.acpStderr.hint': '把 Agent 进程的 stderr 输出到 DSH 日志，仅用于排查启动问题；可能包含提示词或凭据。',
-  discuss: '讨论', discussDescription: '由主 Agent 分配一个或多个会话并汇总', discussTask: '讨论任务', discussStarted: '已开始讨论',
-  discussHint: '可多选；主 Agent 为选中的 Harness 分工并汇总', discussExit: '退出讨论模式', discussNative: 'DSH 原生暂不支持只读讨论', discussNone: '未检测到已安装的外部 Harness',
   ...agentsZh,
 };
 const en: Record<keyof typeof zh,string> = {
   workingDirectory: 'Working directory', noWorkingDirectory: 'No working directory connected', collapseAllProjects: 'Collapse all projects',
   harness:'Select Harness', model:'Select Harness model', native:'Native DSH', defaultModel:'Default model',
-  retry:'Retry', locked:'Delegated, discussion, and managed sessions cannot switch Harness.', switchBusy:'Wait for the current request or recovery to finish before switching Harness.',
+  retry:'Retry', locked:'Read-only and worktree teammates, legacy delegated sessions, and managed sessions cannot switch Harness.', switchBusy:'Wait for the current request or recovery to finish before switching Harness.',
   recovery:'The previous request was not confirmed. Sending is paused to avoid duplicate execution.', loading:'Loading',
   teamMode:'Enable agent teamwork', teamModeInfo:'About agent teamwork', teamModeHint:'Coordinate work and progress across agents with a shared task board for better results on complex tasks, with correspondingly higher token costs.', teamModeFailed:'Could not confirm the agent teamwork setting was saved. Try again: {message}',
   menuModel:'Model', menuEffort:'Effort', effortDefault:'Default', emptyModels:'No models available', emptyEfforts:'This model has no effort levels',
@@ -188,38 +173,28 @@ const en: Record<keyof typeof zh,string> = {
   rewindConcurrent: 'Manual edits or edits from other sessions during the turn may be included. Review the diff below. Later changes that do not conflict are preserved.',
   rewindConflicts: 'Conflicts found; nothing has been restored:', rewindDiff: 'View file diff', rewindTruncated: 'The diff preview was truncated', rewindEmpty: 'No files need restoring; only the conversation will be restored', rewindResume: 'Finish restoring files and conversation',
   clear:'Clear', clearDescription:'Clear context',
-  delegate:'Delegate', delegateMode:'Delegation mode', delegateDescription:'Create an independent session for this task', delegateTask:'Delegation mode: describe the task for the selected Harness to run in a new session; type / to run one of this session\'s skills (such as a hand-off) first', delegateCreated:'Delegation session created', delegatePrepared:'Running the skill in this session; the delegation starts when it finishes', commands:'Commands',
-  reportBack:'Report back to this session when complete', reportBackOff:'Keep the result in the new session without waking this one', delegateExit:'Exit delegation mode',
-  project:'Project', projectCurrent:'Current project', pickProject:'Choose the project to delegate to',
+  commands:'Commands',
   linkBrowse:'Choose another folder…', linkHere:'Link this folder', linkUp:'Parent folder', linkNoFolders:'No subfolders', linkTruncated:'Too many folders; showing the first 500',
   linked:'Linked projects', pickLinked:'Choose the projects linked to this session', linkedNone:'No other projects added', linkedHint:'The Harness can read and write linked project directories under the current permission mode, from the next turn',
-  worktree:'Isolated worktree', worktreeHint:'Work on a snapshot of the current changes; asks to merge after each turn', worktreeNative:'Isolated worktrees are available for Codex, Claude Code, Antigravity, and Pi only',
   pickModel:'{harness} model and effort', pickDefault:'Default',
   settingsNav:'Harness', settingsIntro:'Defaults for Codex, Claude Code, Antigravity, and Pi. Changes save to this profile\'s configuration at once.',
   settingsReadOnly:'This connection cannot change configuration; the values below are read-only.', settingsUnavailable:'This profile does not serve the plugin\'s configuration.', settingsReset:'Reset', settingsSaved:'Saved automatically', settingsSections:'Setting groups', settingsNextLaunch:'Applies on next start', settingsWithUnit:'{name} ({unit})',
   settingsAdvancedTitle:'Timeouts, caches and limits', settingsAdvancedMeta:'{count} settings · rarely changed', 'unit.Seconds':'s', 'unit.Minutes':'min', 'unit.Chars':'chars', customBase:'{name} based',
   settingsRejected:'Not saved: the value is invalid or out of range.',
-  'settingsGroup.sessions':'Sessions', 'settingsGroup.delegation':'Delegation and discussion', 'settingsGroup.feedback':'Progress feedback', 'settingsGroup.advanced':'Advanced',
+  'settingsGroup.sessions':'Sessions', 'settingsGroup.team':'Teamwork', 'settingsGroup.advanced':'Advanced',
   lastHarness: 'Use last selection',
   'setting.defaultHarness':'Default Harness for new sessions', 'setting.defaultHarness.hint':'Used when a new session first opens. You can switch manually; existing sessions keep their selection.',
-  'setting.builtinHarnesses':'Built-in Harnesses', 'setting.builtinHarnesses.hint':'Rename a built-in Harness (empty keeps the default name), or switch it off to hide it from the switcher, default Harness, delegation and discussion choices; sessions already using it are unaffected. A hidden default makes new sessions start on the first visible one.',
+  'setting.builtinHarnesses':'Built-in Harnesses', 'setting.builtinHarnesses.hint':'Rename a built-in Harness (empty keeps the default name), or switch it off to hide it from the switcher, default Harness and dispatch model choices; sessions already using it are unaffected. A hidden default makes new sessions start on the first visible one.',
   builtinName:'{name} display name', builtinShown:'Show {name} in choices',
   'setting.customHarnessOverrides':'Custom Harnesses', 'setting.customHarnessOverrides.hint':'Change the display name and visibility of each customHarnesses entry; changes apply at once, and empty keeps the YAML name. The color follows the built-in Harness of the same kind.',
   customHarnessYaml:'Adding or removing entries, and their command, args, env, config directory, DSH external models and OneAPI quota, stay YAML-only.',
   'setting.idleCloseSeconds':'Idle close', 'setting.idleCloseSeconds.hint':'An off-screen session idle this long closes its native process and resumes on the next turn; background tasks keep it open.',
-  'setting.delegateHarnesses':'Default delegation targets', 'setting.delegateHarnesses.hint':'Harnesses preselected when delegation mode opens.',
-  'setting.delegateReportBack':'Report back by default', 'setting.delegateReportBack.hint':'Preselects "Report back to this session when complete".',
-  'setting.delegateWorktree':'Isolated worktree by default', 'setting.delegateWorktree.hint':'Codex, Claude Code, Antigravity, and Pi only; not preselected while the targets include native DSH.',
-  'setting.dispatchModels':'Dispatch models', 'setting.dispatchModels.hint':'Used by Team teammates, delegations and discussions started without a model pick; a Harness left unset keeps its last pick.', pickLast:'Last pick',
-  'setting.discussHarnesses':'Default discussion participants', 'setting.discussHarnesses.hint':'Harnesses preselected when discussion mode opens. Native DSH cannot join read-only discussions yet.',
-  'setting.progressFeedback':'Progress feedback contract', 'setting.progressFeedback.hint':'Asks Codex and Claude Code to report progress in Chinese while they work.',
+  'setting.dispatchModels':'Dispatch models', 'setting.dispatchModels.hint':'A Lead cannot dispatch a Harness switched off. When on, teammates started without a model pick use this one; a Harness left unset keeps its last pick.', pickLast:'Last pick', dispatchEnabled:'Allow dispatching {name}',
+  'setting.progressFeedback':'Progress feedback contract', 'setting.progressFeedback.hint':'Asks external Harnesses (Codex, Claude Code, Antigravity, Pi, OpenCode) to report progress in Chinese while they work.',
   'setting.progressFeedbackText':'Contract text', 'setting.progressFeedbackText.hint':'Given to newly started native sessions as system instructions, never as a user message.',
   'setting.requestTimeoutSeconds':'ACP request timeout', 'setting.requestTimeoutSeconds.hint':'Limit for one request such as a new session or a model switch; turns themselves are not limited.',
   'setting.sessionLoadTimeoutSeconds':'Session load timeout', 'setting.sessionLoadTimeoutSeconds.hint':'Limit for replaying history when resuming or branching a native session.',
-  'setting.discussionTimeoutMinutes':'Discussion wait', 'setting.discussionTimeoutMinutes.hint':'How long the main agent waits for a discussion result.',
   'setting.toolOutputChars':'Tool output limit', 'setting.toolOutputChars.hint':'Longer tool output is truncated in the transcript.',
-  'setting.peerReviewChars':'Peer review excerpt', 'setting.peerReviewChars.hint':'How much of each participant\'s result the others review.',
-  'setting.discussionResultChars':'Discussion result read', 'setting.discussionResultChars.hint':'How much of the end of each result the synthesis reads; at most 64,000.',
   'setting.branchContextChars':'History handoff limit', 'setting.branchContextChars.hint':'When branching or switching Harness in a session, the most recent part of the earlier conversation handed over; at most 120,000.',
   'setting.catalogCacheSeconds':'Model catalog cache', 'setting.catalogCacheSeconds.hint':'Cache for model, effort and permission lists; 0 reads them every time.',
   'setting.quotaCacheSeconds':'Quota cache', 'setting.quotaCacheSeconds.hint':'Cache for native DSH account quota; at least 10 seconds.',
@@ -227,8 +202,6 @@ const en: Record<keyof typeof zh,string> = {
   'setting.pluginCacheSeconds':'Plugin catalog cache', 'setting.pluginCacheSeconds.hint':'Cache for the Harness plugins in the @ menu.',
   'setting.recoveryCheckSeconds':'Recovery check interval', 'setting.recoveryCheckSeconds.hint':'Minimum gap between automatic native-record checks of a paused session.',
   'setting.acpStderr':'ACP debug output', 'setting.acpStderr.hint':'Sends the agent process stderr to the DSH log, for startup problems only; it may contain prompts or credentials.',
-  discuss:'Discuss', discussDescription:'Let the main agent assign one or more sessions and synthesize', discussTask:'Discussion task', discussStarted:'Discussion started',
-  discussHint:'Select one or more; the main agent assigns the selected Harnesses and synthesizes', discussExit:'Exit discussion mode', discussNative:'Native DSH does not support read-only discussions yet', discussNone:'No installed external Harness detected',
   ...agentsEn,
 };
 type Key = keyof typeof zh;
@@ -298,7 +271,6 @@ type T = (key: Key, params?: Record<string, unknown>) => string;
 type LeftProps = PropsRuntime<'conversation.input.left'> & PropsLocale<'harness'> & InjectFace<Injected>;
 type ModelProps = PropsRuntime<'conversation.input.model'> & PropsLocale<'harness'> & InjectFace<Injected>;
 type PermissionProps = PropsRuntime<'conversation.input.permission'> & PropsLocale<'harness'> & InjectFace<Injected>;
-type DelegationDockProps = PropsRuntime<'conversation.input.dock'> & PropsLocale<'harness'>;
 type LinkPanelProps = PropsRuntime<'conversation.input.overlay'> & PropsLocale<'harness'> & InjectFace<Pick<Injected, 'projects' | 'linkProjects' | 'directories'>>;
 type ContextDockProps = PropsRuntime<'conversation.composer.dock'> & PropsLocale<'harness'> & InjectFace<Injected>;
 
@@ -543,14 +515,8 @@ function useModelRoute(modelProvider: Injected['modelProvider'], sessionId: stri
 }
 
 type Target = Exclude<State['harness'], 'dsh'>;
-/** Model / thinking picked per delegated Harness; a missing field keeps that Harness's last pick. */
+/** Model / thinking picked per dispatched Harness. */
 type Picks = Partial<Record<Target, { model?: string; thinking?: string }>>;
-/** `workspaceId` is the project the delegation runs in; absent keeps the session's own. */
-type DelegationOptions = { harnesses: State['harness'][]; reportBack: boolean; worktree: boolean; picks: Picks; workspaceId?: string };
-const delegationOptions = new Map<string, DelegationOptions>();
-/** The plugin's live configuration, once the Settings form has a value; delegation and discussion defaults come from it. */
-let settingsForm: ConfigForm<Settings> | undefined;
-const pluginSettings = () => settingsForm?.getSnapshot().value;
 /**
  * Whether the Host keeps this config form process-local. Hosts before browser preferences moved into the Host settings
  * document mark that form with `mode: 'memory'`; newer Hosts persist preferences for every authenticated browser and
@@ -636,100 +602,12 @@ function setKnownAvailableHarnesses(next?: readonly State['harness'][]) {
 const subscribeAvailableHarnesses = (listener: () => void) => { availableListeners.add(listener); return () => { availableListeners.delete(listener); }; };
 const currentAvailableHarnesses = (): readonly State['harness'][] => knownAvailableHarnesses ?? ALL_HARNESSES;
 const useAvailableHarnesses = () => useSyncExternalStore(subscribeAvailableHarnesses, currentAvailableHarnesses, currentAvailableHarnesses);
-function filterDelegationHarnesses(configured: readonly State['harness'][] | undefined, available: readonly State['harness'][]): State['harness'][] {
-  const kept = (configured ?? []).filter(harness => available.includes(harness));
-  if (kept.length) return kept;
-  const external = available.find(harness => harness !== 'dsh');
-  return external ? [external] : ['dsh'];
-}
-function filterDiscussionHarnesses(configured: readonly State['harness'][] | undefined, available: readonly State['harness'][]): State['harness'][] {
-  const external: State['harness'][] = available.filter(harness => harness !== 'dsh');
-  const kept = (configured ?? []).filter(harness => external.includes(harness));
-  return kept.length ? kept : external;
-}
-const freshOptions = (available: readonly State['harness'][] = currentAvailableHarnesses()): DelegationOptions => {
-  const settings = pluginSettings();
-  const harnesses = filterDelegationHarnesses(settings?.delegateHarnesses?.length ? settings.delegateHarnesses : ['codex'], available);
-  return { harnesses, reportBack: settings?.delegateReportBack ?? false, worktree: !harnesses.includes('dsh') && (settings?.delegateWorktree ?? false), picks: {} };
-};
-const freshDiscussion = (available: readonly State['harness'][] = currentAvailableHarnesses()): State['harness'][] => {
-  const harnesses = pluginSettings()?.discussHarnesses;
-  return filterDiscussionHarnesses(harnesses?.length ? harnesses : ['codex', 'claude-code'], available);
-};
-const optionsFor = (sessionId: string): DelegationOptions => delegationOptions.get(sessionId) ?? freshOptions();
-/** Catalog and project readers per session in delegation mode; the dock slot itself has no Remote. */
-const delegationReaders = new Map<string, { models(harness: Target, workspaceId?: string): Promise<Models>; workspaces(): Promise<Workspaces> }>();
-const discussionHarnesses = new Map<string, State['harness'][]>();
-const discussionFor = (sessionId: string): State['harness'][] => discussionHarnesses.get(sessionId) ?? freshDiscussion();
-let delegationRequestSequence = 0;
-const delegationRequestId = () => globalThis.crypto?.randomUUID?.() ?? `delegate-${Date.now()}-${++delegationRequestSequence}`;
 const refreshAvailable = (remote: Api) => {
   if (typeof remote.availableHarnesses === 'function') void value(remote.availableHarnesses({})).then(next => setKnownAvailableHarnesses(next), () => {});
   if (typeof remote.harnessCatalog === 'function') void value(remote.harnessCatalog({})).then(next => setKnownHarnessCatalog(next), () => {});
 };
-const delegationClaim = (remote: Api, session: ClientSessionContext, t: T): CommandClaim => {
-  const requestId = delegationRequestId();
-  delegationOptions.set(session.sessionId, freshOptions());
-  refreshAvailable(remote);
-  delegationReaders.set(session.sessionId, {
-    models: (harness, workspaceId) => value(remote.models({ sessionId: session.sessionId, harness, ...(workspaceId ? { workspaceId } : {}) })),
-    workspaces: () => value(remote.workspaces({ sessionId: session.sessionId })),
-  });
-  return {
-    name: 'delegate', token: '/delegate ', hint: t('delegateTask'), attachments: true,
-    async submit(prompt, _actx, attachments) {
-      const options = optionsFor(session.sessionId);
-      // Only the selected Harnesses' picks travel; a deselected one's pick stays for the dock but is not sent.
-      const picks = Object.fromEntries(Object.entries(options.picks).filter(([harness]) => options.harnesses.includes(harness as Target)));
-      const result = await value(remote.delegateFromUser({ sessionId: session.sessionId, requestId, prompt, attachments, ...options, picks }));
-      delegationOptions.delete(session.sessionId); delegationReaders.delete(session.sessionId);
-      return { kind: 'success', text: t(result.sessionId ? 'delegateCreated' : 'delegatePrepared') };
-    },
-  };
-};
-const discussionClaim = (remote: Api, session: ClientSessionContext, t: T): CommandClaim => {
-  const requestId = delegationRequestId();
-  discussionHarnesses.set(session.sessionId, freshDiscussion());
-  refreshAvailable(remote);
-  return {
-    name: 'discuss', token: '/discuss ', hint: t('discussTask'), attachments: true,
-    async submit(prompt, _actx, attachments) {
-      const harnesses = discussionFor(session.sessionId);
-      if (!harnesses.length) throw new Error(t('discussNone'));
-      await value(remote.startDiscussionFromUser({ sessionId: session.sessionId, requestId, prompt, attachments, harnesses }));
-      discussionHarnesses.delete(session.sessionId);
-      return { kind: 'success', text: t('discussStarted') };
-    },
-  };
-};
-
-// Mode metadata never enters Lexical: the composer keeps an ordinary draft.
-const taskModes = new Map<string, { task: CommandClaim; busy: boolean }>();
-const taskModeListeners = new Set<() => void>();
-const publishTaskMode = () => { for (const listener of taskModeListeners) listener(); };
-const subscribeTaskMode = (listener: () => void) => { taskModeListeners.add(listener); return () => { taskModeListeners.delete(listener); }; };
-function setTaskMode(sessionId: string, task?: CommandClaim) {
-  if (task) taskModes.set(sessionId, { task, busy: false }); else taskModes.delete(sessionId);
-  publishTaskMode();
-}
-
-function TaskHarnessSelector({ selected, onChange, available = ALL_HARNESSES, discussion = false, disabled = false, t }: { selected: State['harness'][]; onChange: (selected: State['harness'][]) => void; available?: readonly State['harness'][]; discussion?: boolean; disabled?: boolean; t: T }) {
-  const catalog = useHarnessCatalog();
-  const order = new Map(catalog.map((item, index) => [item.id, index]));
-  const visible = [...new Set(available)].sort((a, b) => (order.get(a) ?? Number.MAX_SAFE_INTEGER) - (order.get(b) ?? Number.MAX_SAFE_INTEGER));
-  const current = selected.filter(harness => visible.includes(harness));
-  return <div className="hp-delegate-harness" role="group" aria-label={t('harness')}>
-    {visible.map(harness => <button key={harness} type="button" role="checkbox" aria-checked={current.includes(harness)}
-      disabled={disabled || (discussion && harness === 'dsh')} title={discussion && harness === 'dsh' ? t('discussNative') : undefined}
-      onClick={() => { const next = current.includes(harness) ? current.filter(value => value !== harness) : [...current, harness]; if (next.length) onChange(next); }}>
-      {/* The dot shows only on the settings page; the composer keeps its compact segmented look. */}
-      <span className="hp-harness-dot" style={{ background: logos[catalog.find(item => item.id === harness)?.kind ?? 'dsh'].color }} aria-hidden />
-      {current.includes(harness) && <Check />}{harnessLabel(harness, t)}
-    </button>)}
-  </div>;
-}
-/** "Harness · model · effort" chip for one delegation target, with the seat's two-level menu; nothing picked keeps the last pick. */
-function DelegatePick({ harness, pick, load, disabled, onChange, inherit, t }: { harness: Target; pick: NonNullable<Picks[Target]>; load?: (harness: Target) => Promise<Models>; disabled: boolean; inherit?: { active: boolean; select: () => void }; onChange: (pick: NonNullable<Picks[Target]>) => void; t: T }) {
+/** "model · effort" field for one dispatch setting (its row names the Harness), with the seat's two-level menu. */
+function DispatchPick({ harness, pick, load, disabled, onChange, inherit, t }: { harness: Target; pick: NonNullable<Picks[Target]>; load?: (harness: Target) => Promise<Models>; disabled: boolean; inherit?: { active: boolean; select: () => void }; onChange: (pick: NonNullable<Picks[Target]>) => void; t: T }) {
   useHarnessCatalog();
   const [open, setOpen] = useState(false);
   const [pane, setPane] = useState<'root' | 'model' | 'effort'>('root');
@@ -737,9 +615,9 @@ function DelegatePick({ harness, pick, load, disabled, onChange, inherit, t }: {
   const root = useRef<HTMLDivElement>(null);
   const close = useCallback(() => { setOpen(false); setPane('root'); }, []);
   useDismiss(open, close, root);
-  // Read on first open, so entering delegation mode starts no CLI probe; a failed read is shown with a retry.
+  // Read on first open, or at once for a picked model so its name shows instead of its id; a failed read is shown with a retry.
   useEffect(() => {
-    if (!open || catalog || !load) return;
+    if ((!open && !pick.model) || catalog || !load) return;
     let live = true;
     void load(harness).then(next => { if (live) setCatalog(next); }, error => { if (live) setCatalog({ models: [], defaultModel: null, thinkingOptions: [],
       defaultThinkingOptionId: null, permissionModes: [], defaultPermissionModeId: null, configOptions: [], error: error instanceof Error ? error.message : String(error) }); });
@@ -760,7 +638,7 @@ function DelegatePick({ harness, pick, load, disabled, onChange, inherit, t }: {
   return <div ref={root} className="hp-anchor">
     <button type="button" className="hp-chip" aria-label={t('pickModel', { harness: name })} aria-haspopup="menu" aria-expanded={open}
       title={`${name} · ${modelLabel}${effortText ? ` · ${effortText}` : ''}`} disabled={disabled} onClick={() => { if (open) close(); else setOpen(true); }}>
-      <span className="hp-chip-label">{name} · {modelLabel}</span>
+      <span className="hp-chip-label">{modelLabel}</span>
       {effortText && <span className="hp-chip-effort">· {effortText}</span>}
       <Chevron open={open} />
     </button>
@@ -791,50 +669,32 @@ function DelegatePick({ harness, pick, load, disabled, onChange, inherit, t }: {
     </div>}
   </div>;
 }
-/** One dispatch pick per external Harness; a Harness with no entry keeps its last pick. */
+/**
+ * One row per external Harness, shaped like the built-in list: its dispatch pick (no entry keeps its last pick) and whether a
+ * Lead may dispatch it at all. Switching off keeps the pick for when it is switched back on.
+ */
 function DispatchModelEditor({ available, value, load, disabled, onChange, t }: { available: readonly State['harness'][]; value: NonNullable<Settings['dispatchModels']>;
   load?: (harness: Target) => Promise<Models>; disabled: boolean; onChange: (next: NonNullable<Settings['dispatchModels']>) => void; t: T }) {
-  return <div className="hp-dispatch">{available.filter((harness): harness is Target => harness !== 'dsh').map(harness => {
+  useHarnessCatalog();
+  return <div className="hp-set-builtins hp-dispatch">{available.filter((harness): harness is Target => harness !== 'dsh').map(harness => {
     const entry = value[harness];
-    return <DelegatePick key={harness} harness={harness} pick={{ ...(entry?.model ? { model: entry.model } : {}), ...(entry?.thinking ? { thinking: entry.thinking } : {}) }}
-      load={load} disabled={disabled} t={t}
-      inherit={{ active: !entry, select: () => { const { [harness]: _, ...rest } = value; onChange(rest); } }}
-      onChange={pick => onChange({ ...value, [harness]: { ...(pick.model ? { model: pick.model } : {}), ...(pick.thinking ? { thinking: pick.thinking } : {}) } })} />;
+    const { disabled: off, ...picked } = entry ?? {};
+    const pick = { ...(picked.model ? { model: picked.model } : {}), ...(picked.thinking ? { thinking: picked.thinking } : {}) };
+    // An entry holding nothing but the switch keeps the last pick.
+    const inherited = !entry || (!!off && !picked.model && !picked.thinking);
+    const { [harness]: _, ...rest } = value;
+    const name = harnessLabel(harness, t), kind = harnessKind(harness);
+    return <div key={harness} className="hp-set-builtin">
+      <span className="hp-set-builtin-id" title={harness}><span className="hp-set-dot" style={{ background: kind ? logos[kind].color : undefined }} aria-hidden /><span className="hp-set-builtin-name">{name}</span></span>
+      <span className="hp-set-builtin-edit">
+        <DispatchPick harness={harness} pick={pick} load={load} disabled={disabled || !!off} t={t}
+          inherit={{ active: inherited, select: () => onChange(rest) }}
+          onChange={next => onChange({ ...value, [harness]: { ...(next.model ? { model: next.model } : {}), ...(next.thinking ? { thinking: next.thinking } : {}) } })} />
+        <Toggle checked={!off} label={t('dispatchEnabled', { name })} disabled={disabled}
+          onChange={on => onChange(on ? (inherited ? rest : { ...value, [harness]: picked }) : { ...value, [harness]: { ...picked, disabled: true } })} />
+      </span>
+    </div>;
   })}</div>;
-}
-/** The project a delegation runs in; nothing picked keeps the source session's own project. */
-function DelegateProject({ workspaceId, load, disabled, onChange, t }: { workspaceId?: string; load?: () => Promise<Workspaces>; disabled: boolean; onChange: (workspaceId?: string) => void; t: T }) {
-  const [open, setOpen] = useState(false);
-  const [list, setList] = useState<Workspaces | { error: string }>();
-  const root = useRef<HTMLDivElement>(null);
-  const close = useCallback(() => setOpen(false), []);
-  useDismiss(open, close, root);
-  // Read on first open; a project picked before the dock remounted is read at once, so the chip can name it.
-  useEffect(() => {
-    if ((!open && !workspaceId) || list || !load) return;
-    let live = true;
-    void load().then(next => { if (live) setList(next); }, error => { if (live) setList({ error: error instanceof Error ? error.message : String(error) }); });
-    return () => { live = false; };
-  }, [open, workspaceId, list, load]);
-  const workspaces = list && !('error' in list) ? list : [];
-  const title = workspaceId ? workspaces.find(workspace => workspace.id === workspaceId)?.title ?? t('loading') : t('projectCurrent');
-  const choose = (next?: string) => { if (next !== workspaceId) onChange(next); close(); };
-  return <div ref={root} className="hp-anchor">
-    <button type="button" className="hp-chip" aria-label={t('pickProject')} aria-haspopup="menu" aria-expanded={open}
-      title={`${t('project')} · ${title}`} disabled={disabled} onClick={() => setOpen(!open)}>
-      <span className="hp-chip-label">{t('project')} · {title}</span>
-      <Chevron open={open} />
-    </button>
-    {open && <div className="hp-menu hp-menu-left" role="menu" aria-label={t('pickProject')} aria-busy={!list}>
-      {!list && <div className="hp-empty">{t('loading')}</div>}
-      {list && 'error' in list && <div className="hp-error"><span>{list.error}</span><button type="button" className="hp-retry" onClick={() => setList(undefined)}>{t('retry')}</button></div>}
-      {list && !('error' in list) && <>
-        <Option label={t('projectCurrent')} hint={workspaces.find(workspace => workspace.current)?.title} selected={!workspaceId} onClick={() => choose()} />
-        {workspaces.filter(workspace => !workspace.current).map(workspace => <Option key={workspace.id} label={workspace.title} hint={workspace.path}
-          selected={workspace.id === workspaceId} onClick={() => choose(workspace.id)} />)}
-      </>}
-    </div>}
-  </div>;
 }
 /** Rows for directories linked to one session alone, named after their last folder. */
 const customProjects = (paths: string[]): Project[] => paths.map(path => ({ id: `path:${path}`, title: path.split(/[\\/]/u).filter(Boolean).pop() ?? path, path, current: false, linked: true, custom: true }));
@@ -973,75 +833,6 @@ export function LinkedProjectsPanel({ sessionId, projects, linkProjects, directo
     </div>
   </div>;
 }
-function DelegationDockActive({ sessionId, t }: DelegationDockProps) {
-  const available = useAvailableHarnesses();
-  const [options, setOptions] = useState(() => optionsFor(sessionId));
-  const busy = taskModes.get(sessionId)?.busy === true;
-  const update = (next: DelegationOptions) => { delegationOptions.set(sessionId, next); setOptions(next); };
-  useEffect(() => {
-    const filtered = filterDelegationHarnesses(options.harnesses, available);
-    if (filtered.length !== options.harnesses.length || filtered.some((item, index) => item !== options.harnesses[index])) {
-      update({ ...options, harnesses: filtered, worktree: !filtered.includes('dsh') && options.worktree });
-    }
-  }, [available, options]);
-  const readers = delegationReaders.get(sessionId);
-  const loadModels = useCallback((harness: Target) => readers!.models(harness, options.workspaceId), [readers, options.workspaceId]);
-  return <div className="hp-delegate" data-hp-mode="delegate" aria-label={t('delegateMode')}>
-    <strong>{t('delegateMode')}</strong>
-    <TaskHarnessSelector disabled={busy} available={available} selected={options.harnesses} onChange={harnesses => update({ ...options, harnesses, worktree: !harnesses.includes('dsh') && options.worktree })} t={t} />
-    {/* Another project has its own catalog, so picks made for the previous one are dropped and the catalog is read again. */}
-    <DelegateProject workspaceId={options.workspaceId} load={readers?.workspaces} disabled={busy} onChange={workspaceId => update({ ...options, workspaceId, picks: {} })} t={t} />
-    {options.harnesses.filter((harness): harness is Target => harness !== 'dsh').map(harness => <DelegatePick key={`${harness}:${options.workspaceId ?? ''}`} harness={harness} pick={options.picks[harness] ?? {}}
-      load={readers && loadModels} disabled={busy} onChange={pick => update({ ...options, picks: { ...options.picks, [harness]: pick } })} t={t} />)}
-    <label className="hp-delegate-report" title={options.harnesses.includes('dsh') ? t('worktreeNative') : t('worktreeHint')}>
-      <input type="checkbox" checked={options.worktree} disabled={busy || options.harnesses.includes('dsh')} onChange={event => update({ ...options, worktree: event.target.checked })} />
-      <span>{t('worktree')}</span>
-    </label>
-    <label className="hp-delegate-report" title={!options.reportBack ? t('reportBackOff') : undefined}>
-      <input type="checkbox" checked={options.reportBack} disabled={busy} onChange={event => update({ ...options, reportBack: event.target.checked })} />
-      <span>{t('reportBack')}</span>
-    </label>
-    <button type="button" className="hp-delegate-exit" disabled={busy} aria-label={t('delegateExit')} title={t('delegateExit')}
-      onClick={() => { delegationOptions.delete(sessionId); delegationReaders.delete(sessionId); setTaskMode(sessionId); }}>×</button>
-  </div>;
-}
-function DiscussionDockActive({ sessionId, t }: DelegationDockProps) {
-  const available = useAvailableHarnesses();
-  const [selected, setSelected] = useState(() => discussionFor(sessionId));
-  const busy = taskModes.get(sessionId)?.busy === true;
-  useEffect(() => {
-    const filtered = filterDiscussionHarnesses(selected, available);
-    if (filtered.length !== selected.length || filtered.some((item, index) => item !== selected[index])) {
-      discussionHarnesses.set(sessionId, filtered);
-      setSelected(filtered);
-    }
-  }, [available, selected]);
-  const hasExternal = available.some(harness => harness !== 'dsh');
-  return <div className="hp-delegate" data-hp-mode="discuss" aria-label={t('discuss')}>
-    <strong title={t('discussHint')}>{t('discuss')}</strong>
-    <TaskHarnessSelector disabled={busy} available={available} selected={selected} onChange={harnesses => { discussionHarnesses.set(sessionId, harnesses); setSelected(harnesses); }} discussion t={t} />
-    {!hasExternal && <span role="status" className="hp-alert">{t('discussNone')}</span>}
-    <button type="button" className="hp-delegate-exit" disabled={busy} aria-label={t('discussExit')} title={t('discussExit')}
-      onClick={() => { discussionHarnesses.delete(sessionId); setTaskMode(sessionId); }}>×</button>
-  </div>;
-}
-function DelegationDock(props: DelegationDockProps) {
-  const mode = useSyncExternalStore(subscribeTaskMode, () => taskModes.get(props.sessionId), () => taskModes.get(props.sessionId));
-  const dock = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => {
-    const seat = dock.current?.closest<HTMLElement>('[data-composer-seat]');
-    if (!mode?.busy || !seat) return;
-    // Ordinary sends detach their draft; prevent edits until a failed send can restore it.
-    const inert = seat.inert;
-    seat.inert = true;
-    return () => { seat.inert = inert; };
-  }, [mode?.busy, props.sessionId]);
-  if (!mode) return null;
-  return <div ref={dock} style={{ display: 'contents' }}>
-    {mode.task.name === 'delegate' ? <DelegationDockActive key={props.sessionId} {...props} /> : <DiscussionDockActive key={props.sessionId} {...props} />}
-  </div>;
-}
-
 const RADIUS = 5.5, CIRCUMFERENCE = 2 * Math.PI * RADIUS;
 
 export function NativeModelLabel({ sessionId, provider, model, placement, readQuota, resolveText, t }:
@@ -1544,11 +1335,11 @@ type SettingsSectionInjected = { hooks: { harnessSettings: ConfigForm<Settings> 
 type SettingsSectionProps = PropsRuntime<'settings.section'> & PropsLocale<'harness'> & InjectFace<SettingsSectionInjected>;
 type SettingField = keyof Settings;
 
-const SETTING_GROUPS = ['settingsGroup.sessions', 'settingsGroup.delegation', 'settingsGroup.feedback', 'settingsGroup.advanced'] as const;
-const ADVANCED_FIELDS = ['requestTimeoutSeconds', 'sessionLoadTimeoutSeconds', 'discussionTimeoutMinutes', 'toolOutputChars', 'peerReviewChars', 'discussionResultChars', 'branchContextChars',
+const SETTING_GROUPS = ['settingsGroup.sessions', 'settingsGroup.team', 'settingsGroup.advanced'] as const;
+const ADVANCED_FIELDS = ['requestTimeoutSeconds', 'sessionLoadTimeoutSeconds', 'toolOutputChars', 'branchContextChars',
   'catalogCacheSeconds', 'quotaCacheSeconds', 'antigravityQuotaSeconds', 'pluginCacheSeconds', 'recoveryCheckSeconds'] as const;
 /** Read only by a native process when it starts, so an edit waits for the next one. */
-const NEXT_LAUNCH_FIELDS: ReadonlySet<SettingField> = new Set(['progressFeedbackText', 'discussionTimeoutMinutes', 'acpStderr']);
+const NEXT_LAUNCH_FIELDS: ReadonlySet<SettingField> = new Set(['progressFeedbackText', 'acpStderr']);
 
 /** The settings dropdown: the composer's own menu, opening downward, instead of the OS popup a native select draws. */
 function SettingSelect({ value, options, label, disabled, onChange }: { value: string; options: { value: string; label: string }[]; label: string; disabled: boolean; onChange: (value: string) => void }) {
@@ -1704,19 +1495,13 @@ export function HarnessSettingsSection({ useHarnessSettings, form, loadAvailable
         onChange={next => settle('customHarnessOverrides', form.set('customHarnessOverrides', next).then((ok: boolean) => { if (ok) refreshHarnesses(); return ok; }))} />, 'wide',
         <p className="hp-set-note"><Info />{t('customHarnessYaml')}</p>)}
       {row('idleCloseSeconds', number('idleCloseSeconds'))}
-    </>)}
-    {group('settingsGroup.delegation', <>
-      {row('delegateHarnesses', <TaskHarnessSelector available={available} selected={value.delegateHarnesses ?? ['codex']} disabled={disabled} t={t} onChange={next => settle('delegateHarnesses', form.set('delegateHarnesses', next))} />, 'wide')}
-      {row('delegateReportBack', toggle('delegateReportBack'))}
-      {row('delegateWorktree', toggle('delegateWorktree'))}
-      {row('discussHarnesses', <TaskHarnessSelector discussion available={available} selected={value.discussHarnesses ?? ['codex', 'claude-code']} disabled={disabled} t={t} onChange={next => settle('discussHarnesses', form.set('discussHarnesses', next))} />, 'wide')}
-      {row('dispatchModels', <DispatchModelEditor available={available} value={value.dispatchModels ?? {}} load={loadDispatchModels} disabled={disabled} t={t}
-        onChange={next => settle('dispatchModels', form.set('dispatchModels', next))} />, 'wide')}
-    </>)}
-    {group('settingsGroup.feedback', <>
       {row('progressFeedback', toggle('progressFeedback'))}
       {row('progressFeedbackText', <DraftInput multiline value={value.progressFeedbackText ?? ''} label={label('progressFeedbackText')} disabled={disabled || !value.progressFeedback}
         onCommit={draft => settle('progressFeedbackText', form.set('progressFeedbackText', draft))} />, 'wide')}
+    </>)}
+    {group('settingsGroup.team', <>
+      {row('dispatchModels', <DispatchModelEditor available={available} value={value.dispatchModels ?? {}} load={loadDispatchModels} disabled={disabled} t={t}
+        onChange={next => settle('dispatchModels', form.set('dispatchModels', next))} />, 'wide')}
     </>)}
     {group('settingsGroup.advanced', <>
       <button type="button" className="hp-set-fold" aria-expanded={advancedOpen} aria-controls={advancedId} onClick={() => setAdvancedOpen(!advancedOpen)}>
@@ -1903,7 +1688,7 @@ const styles = `
 .hp-cell{box-sizing:border-box;display:flex;align-items:center;gap:8px;width:100%;height:40px;padding:0 10px;border:none;border-radius:10px;background:transparent;color:var(--dsw-alias-label-primary);font:inherit;font-size:14px;line-height:22px;text-align:left;cursor:pointer}
 .hp-cell:hover{background:var(--dsw-alias-interactive-bg-hover)}
 .hp-cell-label{flex:0 0 auto;white-space:nowrap}
-.hp-dispatch{display:flex;flex-wrap:wrap;gap:8px}.hp-cell-switch{position:relative;justify-content:space-between;gap:16px;cursor:default}.hp-cell-switch:hover{background:transparent}.hp-team-label{display:inline-flex;align-items:center;gap:4px;flex:1 1 auto;min-width:0}.hp-team-label>span:first-child{min-width:0;overflow:hidden;text-overflow:ellipsis}.hp-cell-switch .hp-team-info{position:relative;z-index:1;flex:none;width:20px;height:20px;padding:0;color:var(--dsw-alias-label-caption)}.hp-cell-switch .hp-team-switch{position:static;flex:none}.hp-team-switch::after{content:'';position:absolute;inset:0;border-radius:10px}.hp-cell-switch:has(.hp-team-switch:focus-visible){background:var(--dsw-alias-interactive-bg-hover)}@media (hover:hover){.hp-cell-switch:has(.hp-team-switch:not(:disabled)):hover{background:var(--dsw-alias-interactive-bg-hover)}}
+.hp-dispatch.hp-set-builtins{overflow:visible}.hp-dispatch .hp-anchor{display:flex;flex:1 1 auto;min-width:0}.hp-dispatch .hp-chip{flex:1 1 auto;max-width:none;height:36px;padding:0 8px 0 10px;border:.5px solid var(--dsw-alias-border-l4);border-radius:8px;background:var(--dsw-specific-input-major,var(--dsw-alias-bg-layer-3));color:var(--dsw-alias-label-primary);font-size:14px;font-weight:400}.hp-dispatch .hp-chip .hp-chevron{margin-left:auto}.hp-dispatch .hp-chip:hover:not(:disabled),.hp-dispatch .hp-chip[aria-expanded=true]{background:var(--dsw-specific-input-major,var(--dsw-alias-bg-layer-3));border-color:var(--dsw-alias-border-l3)}.hp-dispatch .hp-chip:disabled{color:var(--dsw-alias-label-tertiary)}.hp-cell-switch{position:relative;justify-content:space-between;gap:16px;cursor:default}.hp-cell-switch:hover{background:transparent}.hp-team-label{display:inline-flex;align-items:center;gap:4px;flex:1 1 auto;min-width:0}.hp-team-label>span:first-child{min-width:0;overflow:hidden;text-overflow:ellipsis}.hp-cell-switch .hp-team-info{position:relative;z-index:1;flex:none;width:20px;height:20px;padding:0;color:var(--dsw-alias-label-caption)}.hp-cell-switch .hp-team-switch{position:static;flex:none}.hp-team-switch::after{content:'';position:absolute;inset:0;border-radius:10px}.hp-cell-switch:has(.hp-team-switch:focus-visible){background:var(--dsw-alias-interactive-bg-hover)}@media (hover:hover){.hp-cell-switch:has(.hp-team-switch:not(:disabled)):hover{background:var(--dsw-alias-interactive-bg-hover)}}
 .hp-cell-value{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:right;color:var(--dsw-alias-label-tertiary)}
 .hp-cell-chevron,.hp-cell-back{display:inline-flex;flex:0 0 auto;color:var(--dsw-alias-label-tertiary)}
 .hp-separator{height:.5px;margin:4px 0;background:var(--dsw-alias-border-l2)}
@@ -2024,24 +1809,6 @@ ${nativeContextColors}
 .hp-edit-bar button:disabled{opacity:.5;cursor:default}
 .hp-edit-error{margin:0;font-size:12px;line-height:18px;color:var(--dsw-alias-state-error-primary)}
 [data-composer-seat] [role=status]:has(~ [data-composer-card]){box-sizing:border-box;width:calc(100% - 2*var(--dsw-radius-panel));max-width:calc(var(--dsh-composer-card-max-width) - 2*var(--dsw-radius-panel))}
-.hp-delegate{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;box-sizing:border-box;width:calc(100% - var(--dsh-composer-side-clearance) - var(--dsh-composer-side-clearance));max-width:var(--dsh-composer-card-max-width);margin:0 auto;padding:7px 10px;border-bottom:.5px solid var(--dsw-alias-border-l2);color:var(--dsw-alias-label-secondary);font-size:12px;line-height:20px}
-.hp-delegate>strong{color:var(--dsw-alias-label-primary);font-weight:600}
-.hp-delegate[data-hp-mode=delegate],[data-composer-seat]:has(.hp-delegate[data-hp-mode=delegate]){--hp-mode-color:var(--dsw-alias-state-warn-label)}
-.hp-delegate[data-hp-mode=discuss],[data-composer-seat]:has(.hp-delegate[data-hp-mode=discuss]){--hp-mode-color:var(--dsw-static-blue-450)}
-.hp-delegate[data-hp-mode]>strong{color:var(--hp-mode-color);white-space:nowrap}
-/* Task modes ring the composer card of the same seat in their command color. */
-[data-composer-seat]:has(.hp-delegate[data-hp-mode]) [data-composer-card]{--dsw-elevation-stroke-color:var(--hp-mode-color);box-shadow:0 0 0 1.5px var(--hp-mode-color),var(--dsw-elevation-soft,0 0 #0000)}
-.hp-delegate-harness{display:flex;flex-wrap:wrap;padding:2px;border-radius:9px;background:var(--dsw-alias-interactive-bg-hover)}
-.hp-delegate-harness button{display:inline-flex;align-items:center;gap:4px;height:26px;padding:0 9px;border:0;border-radius:7px;background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;white-space:nowrap;cursor:pointer}
-.hp-delegate-harness button:disabled{opacity:.4;cursor:not-allowed}
-.hp-delegate-harness button svg{width:13px;height:13px;flex:none}
-.hp-delegate-harness button[aria-checked=true]{background:var(--dsw-specific-menu);color:var(--dsw-alias-label-primary)}
-.hp-delegate-harness button:focus-visible,.hp-delegate-exit:focus-visible{outline:2px solid var(--dsw-alias-border-l3);outline-offset:1px}
-.hp-delegate-report{display:flex;align-items:center;gap:6px;margin-left:auto;white-space:nowrap;cursor:pointer}.hp-delegate-report input{margin:0}
-.hp-delegate-report+.hp-delegate-report{margin-left:0}.hp-delegate-report:has(input:disabled){opacity:.5;cursor:not-allowed}
-.hp-delegate[data-hp-mode=discuss] .hp-delegate-exit{margin-left:auto}
-.hp-delegate-exit{display:grid;place-items:center;width:28px;height:28px;padding:0;border:0;border-radius:50%;background:transparent;color:var(--dsw-alias-label-tertiary);font:inherit;font-size:18px;cursor:pointer}.hp-delegate-exit:hover{background:var(--dsw-alias-interactive-bg-hover)}
-@media(max-width:600px){.hp-delegate{flex-wrap:wrap}.hp-delegate-report{margin-left:0}.hp-delegate-exit{margin-left:auto}}
 .hp-set{display:flex;flex-direction:column;gap:12px;max-width:880px;color:var(--dsw-alias-label-primary)}
 .hp-set-page{margin:0;font-size:22px;font-weight:600}
 .hp-set-intro{margin:0;font-size:13px;line-height:1.5;color:var(--dsw-alias-label-tertiary)}
@@ -2065,11 +1832,6 @@ ${nativeContextColors}
 .hp-set-reset:disabled{opacity:.5;cursor:not-allowed}
 .hp-set-error{font-size:12px;line-height:18px;color:var(--dsw-alias-state-error-primary)}
 .hp-set-control{display:flex;justify-content:flex-end;flex:0 0 auto;min-width:0;margin-left:auto}
-.hp-set-control .hp-delegate-harness{gap:8px;padding:0;background:none;font-size:14px;line-height:20px}
-.hp-set-control .hp-delegate-harness button{height:40px;gap:6px;padding:0 12px;border:.5px solid var(--dsw-alias-border-l4);border-radius:10px;color:var(--dsw-alias-label-secondary)}
-.hp-set-control .hp-delegate-harness button[aria-checked=true]{border-color:var(--dsw-static-blue-450);background:color-mix(in srgb,var(--dsw-static-blue-450) 14%,transparent);color:var(--dsw-alias-label-primary)}
-.hp-set-control .hp-delegate-harness button svg{order:1;color:var(--dsw-static-blue-450)}
-.hp-harness-dot{display:none}.hp-set-control .hp-harness-dot{display:block;flex:none;width:8px;height:8px;border-radius:50%}
 .hp-set-control input,.hp-set-control textarea,.hp-set-select{box-sizing:border-box;padding:8px 12px;border:.5px solid var(--dsw-alias-border-l4);border-radius:10px;background:var(--dsw-specific-input-major,var(--dsw-alias-bg-layer-3));color:var(--dsw-alias-label-primary);font:inherit;font-size:14px;line-height:20px}
 .hp-set-select{display:inline-flex;align-items:center;justify-content:space-between;gap:8px;min-width:180px;height:40px;cursor:pointer}
 .hp-set-menu{top:calc(100% + 4px);bottom:auto;right:0;min-width:100%;border-radius:12px}
@@ -2113,7 +1875,7 @@ ${nativeContextColors}
 /* Phone (host settings breakpoint): the group nav sticks to the top of the host's scrolling options pane (bg-layer-2) so jumps stay reachable on the long page. */
 @media(max-width:767px){.hp-set-nav{position:sticky;top:0;z-index:2;margin:-4px 0 -8px;padding:8px 0;background:var(--dsw-alias-bg-layer-2)}.hp-set-group{scroll-margin-top:72px}}
 /* Touch: 44px targets, and 16px fields so iOS does not zoom on focus (host Input does the same). */
-@media(pointer:coarse){.hp-set-nav button,.hp-set-control .hp-delegate-harness button,.hp-set-select,.hp-set-unit,.hp-set-control .hp-set-builtin input{height:44px}.hp-set-menu .hp-option{min-height:44px}.hp-set-control input,.hp-set-control textarea,.hp-set-select{font-size:16px}.hp-set-control textarea{line-height:24px}.hp-set-reset::before{content:'';position:absolute;inset:-12px -6px}}
+@media(pointer:coarse){.hp-set-nav button,.hp-set-control .hp-dispatch .hp-chip,.hp-set-select,.hp-set-unit,.hp-set-control .hp-set-builtin input{height:44px}.hp-set-menu .hp-option{min-height:44px}.hp-set-control input,.hp-set-control textarea,.hp-set-select{font-size:16px}.hp-set-control textarea{line-height:24px}.hp-set-reset::before{content:'';position:absolute;inset:-12px -6px}}
 @media(prefers-reduced-motion:reduce){.hp-switch-thumb{transition:none}}
 `;
 
@@ -2649,11 +2411,6 @@ export async function apply(ctx: Context): Promise<void> {
     };
     const runtime = scope.commandUi as unknown as Source;
     const t = ctx.locale.bind('harness');
-    const enter = (name: 'delegate' | 'discuss', session: ClientSessionContext) => {
-      if (taskModes.get(session.sessionId)?.busy) return 'handled' as const;
-      setTaskMode(session.sessionId, name === 'delegate' ? delegationClaim(scope.remote.harness, session, t) : discussionClaim(scope.remote.harness, session, t));
-      return { text: '' } as const;
-    };
     const external = async (sessionId: string) => (await harnessOf(scope.remote.harness, sessionId).catch(() => 'dsh')) !== 'dsh';
     const candidates = runtime.candidates.bind(runtime), dispatch = runtime.dispatch.bind(runtime);
     const matchSpace = runtime.matchSpace.bind(runtime), matchEnter = runtime.matchEnter.bind(runtime);
@@ -2667,26 +2424,16 @@ export async function apply(ctx: Context): Promise<void> {
     }), 'harness: linked projects command');
     const replacements: Source = {
       candidates: async (session, request, ...rest) => {
-        if (taskModes.has(session.sessionId)) return [];
         const original = await candidates(session, request, ...rest);
         // Linking needs a Harness session. The Host files a contributed row at the end of Commands; it belongs under Add, below the file row.
         const unplaced = await external(session.sessionId) ? original.filter(row => kept.has(row.name)).map(row => row.name === 'clear'
           ? { ...row, label: t('clear'), description: t('clearDescription'), icon: ClearIcon, section: t('commands') } : row) : original.filter(row => row.name !== 'link');
         const link = unplaced.find(row => row.name === 'link'), others = unplaced.filter(row => row !== link), file = others.findIndex(row => row.name === 'file');
-        const rows = link && file >= 0 ? [...others.slice(0, file + 1), { ...link, section: others[file]!.section }, ...others.slice(file + 1)] : unplaced;
-        const query = request.query.toLowerCase();
-        const commands = [
-          { name: 'delegate', label: t('delegate'), description: t('delegateDescription'), icon: PluginIcon, section: t('commands') },
-          { name: 'discuss', label: t('discuss'), description: t('discussDescription'), icon: PluginIcon, section: t('commands') },
-        ].filter(command => command.name.includes(query));
-        if (request.position === 'inline' || !commands.length) return rows;
-        const compact = rows.findIndex(row => row.name === 'compact');
-        return compact < 0 ? [...rows, ...commands] : [...rows.slice(0, compact + 1), ...commands, ...rows.slice(compact + 1)];
+        return link && file >= 0 ? [...others.slice(0, file + 1), { ...link, section: others[file]!.section }, ...others.slice(file + 1)] : unplaced;
       },
-      dispatch: pick => taskModes.has(pick.session.sessionId) ? undefined : pick.candidate.name === 'delegate' || pick.candidate.name === 'discuss' ? enter(pick.candidate.name, pick.session) : dispatch(pick),
-      matchSpace: (session, token) => taskModes.has(session.sessionId) ? undefined : token === '/delegate' ? enter('delegate', session) : token === '/discuss' ? enter('discuss', session) : matchSpace(session, token),
-      matchEnter: async (session, line, ...rest) => taskModes.has(session.sessionId) || /^\/(delegate|discuss)(?:\s|$)/.test(line.trim()) ? undefined
-        : /^\/model(\s|$)/.test(line.trim()) && await external(session.sessionId) ? undefined : matchEnter(session, line, ...rest),
+      dispatch: pick => dispatch(pick),
+      matchSpace: (session, token) => matchSpace(session, token),
+      matchEnter: async (session, line, ...rest) => /^\/model(\s|$)/.test(line.trim()) && await external(session.sessionId) ? undefined : matchEnter(session, line, ...rest),
     };
     const descriptors = Object.getOwnPropertyDescriptors(runtime);
     scope.effect(() => {
@@ -2721,49 +2468,6 @@ export async function apply(ctx: Context): Promise<void> {
       codec: { clipboardText: ref => ref, serialize: ref => Promise.resolve(ref) },
     }), 'harness: plugin mentions');
   });
-  ctx.inject(['conversation', 'remote.harness'], scope => {
-    const service = scope.conversation as unknown as {
-      sendSession(session: ClientSessionContext, text: string, ids: readonly DraftAttachmentId[], mode: 'queue' | 'steer', signal?: AbortSignal): Promise<SubmitOutcome>;
-      serializeDraftAttachments(ids: readonly DraftAttachmentId[]): Promise<{ attachments: readonly SubmitAttachment[] }>;
-      releaseDraftAttachment(id: DraftAttachmentId): void;
-    };
-    const sendSession = service.sendSession.bind(service), descriptor = Object.getOwnPropertyDescriptor(service, 'sendSession');
-    const t = ctx.locale.bind('harness');
-    const replacement: typeof service.sendSession = async (session, text, attachmentIds, mode, signal) => {
-      let active = taskModes.get(session.sessionId);
-      const command = /^\/(delegate|discuss)(?:\s+|$)/.exec(text);
-      if (command && !active) {
-        setTaskMode(session.sessionId, command[1] === 'delegate' ? delegationClaim(scope.remote.harness, session, t) : discussionClaim(scope.remote.harness, session, t));
-        active = taskModes.get(session.sessionId);
-      }
-      if (command && command[1] === active?.task.name) text = text.slice(command[0].length);
-      if (!active) return sendSession(session, text, attachmentIds, mode, signal);
-      if (active.busy) return { kind: 'error', text: t('loading') };
-      if (!text.trim() && !attachmentIds.length) return { kind: 'success' };
-      taskModes.set(session.sessionId, { ...active, busy: true }); publishTaskMode();
-      try {
-        const { attachments } = await service.serializeDraftAttachments(attachmentIds);
-        signal?.throwIfAborted();
-        const outcome = await active.task.submit(text, scope, attachments);
-        if (outcome.kind === 'success') {
-          for (const id of attachmentIds) service.releaseDraftAttachment(id);
-          setTaskMode(session.sessionId);
-        }
-        return outcome;
-      } finally {
-        if (taskModes.has(session.sessionId)) { taskModes.set(session.sessionId, { ...active, busy: false }); publishTaskMode(); }
-      }
-    };
-    scope.effect(() => {
-      service.sendSession = replacement;
-      return () => {
-        if (Object.getOwnPropertyDescriptor(service, 'sendSession')?.value === replacement) {
-          if (descriptor) Object.defineProperty(service, 'sendSession', descriptor); else Reflect.deleteProperty(service, 'sendSession');
-        }
-        taskModes.clear(); publishTaskMode();
-      };
-    }, 'harness: task submission');
-  });
   const availableHarnessesOf = (harness?: Api) => async () => typeof harness?.availableHarnesses === 'function'
     ? value(harness.availableHarnesses({})) : [...ALL_HARNESSES];
   const harnessCatalogOf = (harness?: Api) => async () => typeof harness?.harnessCatalog === 'function'
@@ -2777,10 +2481,8 @@ export async function apply(ctx: Context): Promise<void> {
   ctx.inject(['slots', 'configForms', 'remote.harness'], scope => {
     const t = ctx.locale.bind('harness'), form = scope.configForms.get<Settings>(SETTINGS_ENTRY);
     if (processLocalForm(form)) return;
-    settingsForm = form;
     const loadAvailableHarnesses = availableHarnessesOf(scope.remote?.harness);
     const loadHarnessCatalog = harnessCatalogOf(scope.remote?.harness), loadDispatchModels = dispatchModelsOf(scope.remote?.harness);
-    scope.effect(() => () => { if (settingsForm === form) settingsForm = undefined; }, 'harness: settings form');
     scope.effect(() => scope.configForms.whileServed([SETTINGS_ENTRY], () => scope.slots.inject('settings.section', () => scope.slots.register({
       name: 'settings.section', id: 'harness', order: 25, label: () => t('settingsNav'), locale: 'harness',
       inject: () => ({ hooks: { harnessSettings: form }, form, loadAvailableHarnesses, loadHarnessCatalog, loadDispatchModels }),
@@ -2795,8 +2497,6 @@ export async function apply(ctx: Context): Promise<void> {
     const loadAvailableHarnesses = availableHarnessesOf(scope.remote.harness);
     const loadHarnessCatalog = harnessCatalogOf(scope.remote.harness), loadDispatchModels = dispatchModelsOf(scope.remote.harness);
     const reload = () => { void form.load().catch(() => {}); };
-    settingsForm = form;
-    scope.effect(() => () => { if (settingsForm === form) settingsForm = undefined; }, 'harness: remote settings form');
     scope.effect(() => {
       let off: (() => void) | undefined;
       const sync = () => {
@@ -2812,11 +2512,6 @@ export async function apply(ctx: Context): Promise<void> {
       reload();
       return () => { for (const dispose of disposers) dispose(); off?.(); };
     }, 'harness: remote settings page');
-  });
-  ctx.inject(['slots'], scope => {
-    scope.effect(() => scope.slots.inject('conversation.input.dock', () => scope.slots.register({
-      name: 'conversation.input.dock', id: 'harness-delegation', order: -100, locale: 'harness',
-    }, DelegationDock)), 'harness: delegation composer mode');
   });
   // The sidebar's Agent card. The host row menu's own operations (ui-workspace) and the Session Controller rename are
   // read at call time, so a build without them still shows the card and only that action fails.
