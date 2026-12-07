@@ -17,6 +17,7 @@ import { harnessInput } from './media.js';
 import { DshOutput } from './dsh-output.js';
 import { modelValue } from './acp-adapter.js';
 import { delegationInstructions, type DelegationBridge } from './delegation.js';
+import { TEAM_HINT, teamEnabled } from './team.js';
 import { branchTranscript } from './branch-context.js';
 import { workingDirectory } from './working-directory.js';
 import { BackgroundJobs } from './background-jobs.js';
@@ -227,6 +228,8 @@ export class DshRunner {
     const discussionPermission = kind ? DISCUSSION_PERMISSION[kind] : undefined;
     if (discussion && !discussionPermission) throw new Error(`Harness "${binding.harness}" 不支持只读讨论`);
     if (discussion) binding.permission = discussionPermission as Binding['permission'];
+    // Only sessions launched with the session CLI instructions can act on the hint.
+    if (input.length && delegation && !discussion && !binding.managedBy && teamEnabled(agent)) input.push({ type: 'text', text: TEAM_HINT });
     let live = this.live.get(agent.id);
     // A session the adapter closed on its own (a wedged native turn) is reopened like a reclaimed one.
     if (live?.ended) { this.live.delete(agent.id); live = undefined; }

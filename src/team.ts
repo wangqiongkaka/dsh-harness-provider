@@ -1,0 +1,47 @@
+import { randomUUID } from 'node:crypto';
+import { z } from 'zod';
+import type { Context } from '@deepseek-ai/cordis';
+import type { Agent } from '@deepseek-ai/dsh-agent';
+import { ToolCallId } from '@deepseek-ai/dsh-llm';
+import type { ToolDefinition, ToolRunContext } from '@deepseek-ai/dsh-tools';
+import type {} from '@deepseek-ai/dsh-agent-team';
+import { modelPick, selection } from './remote.js';
+
+/** The plugin's own step tool: start a continuable teammate on any Harness, DSH native included. */
+export const TEAMMATE_TOOL = 'harness_teammate';
+/** What an external Harness member may run on the Team through the session CLI, under its own Agent. */
+export const TEAM_TOOLS = [TEAMMATE_TOOL, 'team_task_create', 'team_task_list', 'team_task_get', 'team_task_update', 'list_agents', 'send_message'] as const;
+export const teamRequest = z.object({ tool: z.enum(TEAM_TOOLS), arguments: z.record(z.string(), z.unknown()).default({}) }).strict();
+export const teammateRequest = z.object({
+  harness: selection, task: z.string().trim().min(1).max(64_000),
+  name: z.string().trim().regex(/^[a-z][a-z0-9_-]{0,31}$/, '名称只能用小写字母、数字、- 和 _，并以字母开头').optional(),
+}).extend(modelPick.shape).strict();
+
+export function teamEnabled(agent: Agent): boolean {
+  // A child resumed without a live root has no Team mode to read.
+  try { return agent.ctx.get('agentTeams')?.isEnabled(agent) ?? false; } catch { return false; }
+}
+
+/** Added after a Team member's turn input; the Team mode can change mid-session, while launch instructions cannot. */
+export const TEAM_HINT = '\n\n[DSH 智能体团队协作已开启：可按 DSH 会话能力中的 team 命令派出队友、使用共享任务板和发送消息]';
+
+/**
+ * Run one Team tool for an external Harness member exactly as its DSH model step would: the step-time admission decides
+ * (Team tools exist only while the root's Team mode is on), and the tool authorizes the caller itself.
+ */
+export async function runTeamTool(ctx: Context, agent: Agent, name: (typeof TEAM_TOOLS)[number], args: unknown, signal: AbortSignal): Promise<unknown> {
+  const tools = agent.ctx.get('tools');
+  if (!tools) throw new Error('DSH 工具服务不可用');
+  // Hosts with step-time conditions admit per step; older ones keep per-Agent registrations that `get` already scopes.
+  const resolver = tools as unknown as { resolve?(context: unknown): Promise<{ view(scope: Agent): ReadonlyMap<string, ToolDefinition>; dispose(): void }> };
+  const selection = ctx.get('sessionProjections')?.stateOf(agent.session, 'modelSelection') ?? ctx.get('agentDefaultModel')?.currentSelection();
+  const toolSet = await resolver.resolve?.({ agent, modelSelection: selection ?? { provider: '', model: '' }, signal });
+  try {
+    const tool = toolSet ? toolSet.view(agent).get(name) : tools.get(name, agent);
+    if (!tool) throw new Error(teamEnabled(agent) ? `当前会话不能使用 ${name}` : '智能体团队协作未开启；请让用户在模型菜单中开启后再试');
+    const callId = ToolCallId(`harness-team-${randomUUID()}`);
+    const exec = { callId, rootCallId: callId, name, arguments: args, agent, toolSet, signal, token: callId,
+      deferContext() {}, concludeTurn() {} } as unknown as ToolRunContext;
+    return await tool.execute(args, exec);
+  } finally { toolSet?.dispose(); }
+}

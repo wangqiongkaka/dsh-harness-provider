@@ -25,7 +25,7 @@ export class DelegationBridge {
   private closed = false;
   private readonly pending = new Set<Promise<unknown>>();
   private readonly tokens = new Map<string, { source: string; create: boolean }>();
-  constructor(private readonly call: (source: string, method: 'create' | 'read' | 'discuss' | 'models' | 'rename' | 'directory', input: unknown) => Promise<unknown>,
+  constructor(private readonly call: (source: string, method: 'create' | 'read' | 'discuss' | 'models' | 'rename' | 'directory' | 'team', input: unknown) => Promise<unknown>,
     private readonly discussTimeoutMs: () => number = () => 1_800_000) {}
 
   async environment(source: string, create = false): Promise<Record<string, string>> {
@@ -44,7 +44,7 @@ export class DelegationBridge {
       const credential = typeof req.headers.authorization === 'string' && req.headers.authorization.startsWith('Bearer ')
         ? this.tokens.get(req.headers.authorization.slice(7)) : undefined;
       if (!credential || req.headers.origin) { res.writeHead(403).end(JSON.stringify({ error: 'Forbidden' })); return; }
-      if (req.method !== 'POST' || !['/create', '/read', '/discuss', '/models', '/rename', '/directory'].includes(req.url ?? '')) {
+      if (req.method !== 'POST' || !['/create', '/read', '/discuss', '/models', '/rename', '/directory', '/team'].includes(req.url ?? '')) {
         res.writeHead(404).end(JSON.stringify({ error: 'Unknown delegation operation' })); return;
       }
       if (req.url === '/create' && !credential.create) { res.writeHead(403).end(JSON.stringify({ error: 'Forbidden' })); return; }
@@ -60,7 +60,7 @@ export class DelegationBridge {
         if (oversized) { res.setHeader('Connection', 'close'); res.writeHead(413).end(JSON.stringify({ error: 'Request too large' })); return; }
         if (this.closed) throw new Error('DSH delegation is closed');
         const input = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-        const work = this.call(credential.source, req.url!.slice(1) as 'create' | 'read' | 'discuss' | 'models' | 'rename' | 'directory', req.url === '/rename' ? renameRequest.parse(input) : req.url === '/directory' ? directoryRequest.parse(input) : input);
+        const work = this.call(credential.source, req.url!.slice(1) as 'create' | 'read' | 'discuss' | 'models' | 'rename' | 'directory' | 'team', req.url === '/rename' ? renameRequest.parse(input) : req.url === '/directory' ? directoryRequest.parse(input) : input);
         this.pending.add(work);
         try { res.end(JSON.stringify(await work)); } finally { this.pending.delete(work); }
       } catch (error) {
@@ -107,6 +107,11 @@ export function delegationInstructions(harnesses?: ReadonlyArray<{ id: string; l
 可按每项分工的复杂度为参与者加上 model 与 thinking：先运行 ${command} models 查询各 Harness 可用的模型与推理强度，简单分工选较轻的模型或较低强度，复杂分工选更强的模型或更高强度；省略时沿用该 Harness 上次的选择。
 仅在收到委派完成通知后，使用 ${command} read '<sessionId>' 读取状态与回复；不要执行 sleep 或定时 read 轮询。结果按字符分页；nextOffset 非空时，用 read '{"sessionId":"目标 ID","offset":下一偏移,"throughSeq":首次返回的 throughSeq}' 继续读取，直到 nextOffset 为 null 才算读完。
 状态为 not-started 或 interrupted 时，提醒用户进入目标会话检查和处理，不要自动重发。
+仅当本轮输入末尾注明“智能体团队协作已开启”时，可用 ${command} team '{"tool":"操作","arguments":{参数}}' 以本会话身份参与团队，每次等待返回后再继续：
+- harness_teammate 派出可继续的队友：{"harness":"${exampleHarness}","task":"分工","name":"可选的小写名称"}；harness 可选 dsh 或上述外部 Harness，外部队友可加 model、thinking。队友能修改代码、权限沿用本会话、与团队共用工作目录，请按互不重叠的文件范围分工。
+- 共享任务板：team_task_create {"subject","description","blocked_by"?,"write_scopes"?}、team_task_list、team_task_get {"task_id"}、team_task_update {"task_id","expected_revision","action":"claim|complete|release|edit|set_dependencies|reopen|reassign|delete"}。先 list/get，再按当前 revision 认领，完成后 complete。
+- list_agents 查看成员名称；send_message {"agent":"成员名称","message":"内容"} 请成员行动。队友完成后结果会作为消息送回本会话，不要轮询。
+调用返回团队未开启时停止使用 team 命令。
 此入口只允许读取由当前会话明确要求回传的结果。环境凭据已注入，不要打印或写入消息。
 [/DSH 会话能力]`;
 }

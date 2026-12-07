@@ -27,6 +27,7 @@ import type { FileUploadReceiptId } from '@deepseek-ai/dsh-client-file-upload/ty
 import type {} from '@deepseek-ai/dsh-session-title';
 import type {} from '@deepseek-ai/dsh-agent-preset-registry/types';
 import type {} from '@deepseek-ai/dsh-subagent';
+import type { Agent } from '@deepseek-ai/dsh-agent';
 import type {} from '@deepseek-ai/dsh-session-query';
 import type {} from '@deepseek-ai/dsh-commands';
 import type { CommandDescriptor, CommandExecution, CommandSubmitAttachment } from '@deepseek-ai/dsh-commands/types';
@@ -48,6 +49,7 @@ import { reclaudeOrgId, resolveClaudeExecutable } from './claude-sdk.js';
 import { address, contribution, quotaRequest, selectRequest, modelPick, modelRequest, modelsRequest, thinkingRequest, permissionRequest, configRequest, linkRequest, directoriesRequest, secretAnswerRequest, recoveryRequest, harnessesRequest, editRequest, delegateFromUserRequest, startDiscussionFromUserRequest, SETTINGS_ENTRY, updateSettingsRequest } from './remote.js';
 import { DelegationBridge, delegationRequest, delegationReadRequest, discussionRequest, renameRequest, directoryRequest } from './delegation.js';
 import { completionProjection } from './completion-projection.js';
+import { TEAMMATE_TOOL, runTeamTool, teamEnabled, teamRequest, teammateRequest } from './team.js';
 import { workingDirectory } from './working-directory.js';
 import { createWorktree, mergeWorktree, removeWorktree, worktreeChanged } from './worktree.js';
 import { Config, defaultSettings, normalizeCustomHarnesses, settingsOf, type SettingsSource } from './settings.js';
@@ -347,6 +349,8 @@ export class HarnessService extends TypertRemoteService {
   // One user-authorized discussion per source turn; retries share the same work instead of spawning more sessions.
   private readonly discussions = new Map<string, { requestId: string; content: ContentBlock[]; harnesses?: Binding['harness'][]; inputHash?: string; work?: Promise<DiscussionResult> }>();
   // ponytail: in memory; a restart while the source runs the skill drops the hand-off, and the user delegates again.
+  // DSH teammates an external Lead started, until their Agent exists: the preset mapped from the Lead's permission.
+  private readonly teammatePresets = new Map<string, string>();
   private readonly handoffs = new Map<string, { request: z.infer<typeof delegateFromUserRequest>; skill: string; content: ContentBlock[] }>();
   private readonly worktrees: string;
   private readonly registryMetadata: Record<string, ExternalHarnessMetadata>;
@@ -357,6 +361,7 @@ export class HarnessService extends TypertRemoteService {
     this.worktrees = resolve(root, 'worktrees');
     this.bindings = new Bindings(root);
     this.delegation = new DelegationBridge((source, method, input) => method === 'create' ? this.delegate(source, input) : method === 'discuss' ? this.discuss(source, input)
+      : method === 'team' ? this.team(source, input)
       : method === 'rename' ? this.renameCurrentSession(source, input) : method === 'directory' ? this.changeWorkingDirectory(source, input) : method === 'models' ? this.delegationModels(source) : this.readDelegation(source, input), () => settings().discussionTimeoutMinutes * 60_000);
     this.runner = new DshRunner(ctx, this.bindings, adapters, this.delegation, undefined, () => settings().idleCloseSeconds * 1000, () => settings().branchContextChars, (harness, status) => {
       const previous = this.accountStatuses.get(harness);
@@ -403,7 +408,12 @@ export class HarnessService extends TypertRemoteService {
         void this.refreshHarnessQuota(session.id).catch(() => {});
       }
     });
-    ctx.on('agent/created', async ({ agent }) => { void agent.whenIdle().then(() => this.notifyDelegation(agent.id)).catch(() => {}); });
+    ctx.on('agent/created', async ({ agent }) => {
+      // A DSH teammate of an external Lead takes the Lead's mapped preset before its first step reads it.
+      const preset = this.teammatePresets.get(agent.id);
+      if (preset) { this.teammatePresets.delete(agent.id); ctx.get('permissionPresets')?.set(agent.session, preset); }
+      void agent.whenIdle().then(() => this.notifyDelegation(agent.id)).catch(() => {});
+    });
     ctx.inject(['tools'], scope => {
       scope.tools.register(defineTool({
         name: 'harness_delegate_read', description: '收到完成通知后，分页读取本会话创建的委派结果；运行中不要定时读取。首次省略 offset/throughSeq；按 nextOffset 和 throughSeq 读到末尾。状态为 not-started 或 interrupted 时提醒用户进入目标会话处理，不要自动重发。',
@@ -420,6 +430,14 @@ export class HarnessService extends TypertRemoteService {
         output: { schema: { type: 'string' }, render: (_args, text) => [{ type: 'text', text }] },
         execute: async (args, exec) => { if (!exec.agent) throw new Error('讨论需要来源会话'); return JSON.stringify(await this.discuss(exec.agent.id, args)); },
       }));
+      // Hosts with step-time conditions show it only while Team mode is on; older ones ignore the option, and execute still checks.
+      (scope.tools.register as (tool: unknown, options?: unknown) => () => void)(defineTool({
+        name: TEAMMATE_TOOL, description: '智能体团队协作开启时，派出一名可继续的队友加入当前团队。harness 可选 dsh（DSH 原生）或已安装的外部 Harness；外部队友能修改代码，权限沿用当前会话，与团队共用同一工作目录。返回的 name 用于 send_message、list_agents 和任务负责人。队友完成后结果会自动送回；需要它继续时用 send_message。可按分工复杂度填写 model 与 thinking（先用 harness_models 查询），DSH 原生队友不能指定。',
+        parameters: { harness: { type: 'string', required: true, enum: ['dsh', ...this.registeredExternalHarnesses()] }, task: { type: 'string', required: true },
+          name: { type: 'string' }, model: { type: 'string' }, thinking: { type: 'string' } },
+        output: { schema: { type: 'string' }, render: (_args, text) => [{ type: 'text', text }] },
+        execute: async (args, exec) => { if (!exec.agent) throw new Error('派出队友需要来源会话'); return JSON.stringify(await this.spawnTeammate(exec.agent, args, exec.signal)); },
+      }), { when: ({ agent }: { agent: Agent }) => teamEnabled(agent) });
       scope.tools.register(defineTool({
         name: 'harness_models', description: '查询各可用外部 Harness 在当前工作区可用的模型与推理强度，供 harness_discussion_dispatch 为参与者填写 model 与 thinking。',
         parameters: {},
@@ -857,6 +875,89 @@ export class HarnessService extends TypertRemoteService {
     return entry.work;
   }
 
+  /** The DSH preset matching a source's permission, never a wider host default: its own preset when native, else its Harness mode's. */
+  private inheritedPreset(parent: Awaited<ReturnType<HarnessService['agent']>>, parentBinding: Binding | undefined): string {
+    const presets = this.ctx.get('permissionPresets');
+    if (!presets) throw new Error('DSH 原生权限预设服务不可用');
+    const parentKind = parentBinding ? this.kindOf(parentBinding.harness) : undefined;
+    const current = parentBinding ? undefined : presets.current(parent.session);
+    const sandbox = parentBinding ? (parentKind === 'opencode' ? 'read-only'
+      : (parentKind && parentBinding.permission === FULL_ACCESS[parentKind]) ? 'danger-full-access'
+      : parentBinding.permission === 'read-only' || parentBinding.permission === 'plan' ? 'read-only' : 'workspace-write')
+      : this.ctx.get('sessionProjections')?.stateOf(parent.session, 'permissions')?.sandbox ?? this.ctx.get('shell')?.sandboxMode;
+    const preset = current && presets.names.includes(current) ? current : presets.names.find(name => presets.resolve(name).sandbox === sandbox);
+    if (!preset) throw new Error('DSH 原生不支持来源会话的权限模式');
+    return preset;
+  }
+
+  /** The target Harness's permission mode matching the source session's. */
+  private inheritedPermission(parent: Awaited<ReturnType<HarnessService['agent']>>, parentBinding: Binding | undefined, target: Binding['harness']): string | undefined {
+    const parentKind = parentBinding ? this.kindOf(parentBinding.harness) : undefined;
+    const targetKind = this.kindOf(target)!;
+    const nativeSandbox = this.ctx.get('sessionProjections')?.stateOf(parent.session, 'permissions')?.sandbox ?? this.ctx.get('shell')?.sandboxMode;
+    return isFullAccessOnly(targetKind) ? FULL_ACCESS[targetKind]
+      : !parentBinding && nativeSandbox ? NATIVE_PERMISSION_MODES[targetKind][nativeSandbox] ?? AUTOMATIC_PERMISSION[targetKind]
+      : parentBinding?.harness === target ? parentBinding.permission ?? AUTOMATIC_PERMISSION[targetKind]
+      : parentBinding && (targetKind === 'opencode' || parentKind === 'opencode') ? this.mapPermission(parentBinding.harness, parentBinding.permission, targetKind)
+      : parentBinding && parentKind && parentBinding.permission === FULL_ACCESS[parentKind] ? FULL_ACCESS[targetKind] : AUTOMATIC_PERMISSION[targetKind];
+  }
+
+  /** One Team tool run by an external Harness member through its session CLI, under its own live Agent. */
+  private async team(source: string, raw: unknown): Promise<unknown> {
+    const request = teamRequest.parse(raw);
+    if ((await this.bindings.readDelegated(source))?.delegation.discussion) throw new Error('讨论会话不能参与智能体团队');
+    const agent = this.ctx.agents.get(SessionId(source));
+    if (!agent) throw new Error('来源会话已不在运行，请在新一轮中重试');
+    // Nothing here cancels: the CLI's own timeout bounds the caller, and a teammate it started must outlive the request.
+    return runTeamTool(this.ctx, agent, request.tool, request.arguments, new AbortController().signal);
+  }
+
+  /**
+   * Start a continuable Team child. An external Harness child is bound before it exists, so its first step already runs
+   * there; it inherits the Lead's permission and shares the Lead's working directory.
+   */
+  async spawnTeammate(parent: Agent, raw: unknown, signal: AbortSignal): Promise<{ name: string; sessionId: string; harness: string }> {
+    const request = teammateRequest.parse(raw);
+    if (!teamEnabled(parent)) throw new Error('智能体团队协作未开启；请让用户在模型菜单中开启后再试');
+    const subagents = this.ctx.get('subagents');
+    if (!subagents?.getProvider('spawn')?.prepareContinuable) throw new Error('DSH 子智能体服务不可用');
+    if ((await this.bindings.readDelegated(parent.id))?.delegation.discussion) throw new Error('讨论会话不能参与智能体团队');
+    const parentBinding = await this.bindings.read(parent.id);
+    // A Lead running in a delegation worktree works there, as the runner resolves it.
+    const cwd = parentBinding?.delegation?.worktree ? parentBinding.cwd : this.sessionCwd(parent, parentBinding);
+    if (!cwd) throw new Error('请先连接工作目录');
+    const childId = SessionId(randomUUID());
+    if (request.harness === 'dsh') {
+      if (request.model || request.thinking) throw new Error('DSH 原生队友使用宿主模型，不能单独指定模型或推理强度');
+      // A native Lead hands its own policy down; an external Lead's lives in its binding.
+      if (parentBinding) this.teammatePresets.set(childId, this.inheritedPreset(parent, parentBinding));
+    } else {
+      if (!this.adapters[request.harness]) throw new Error(this.missingAdapterMessage(request.harness));
+      if (!this.isHarnessInstalled(request.harness)) throw new Error(`${this.labelOf(request.harness)} 未安装，请先安装对应 CLI`);
+      const inspection = await this.inspection({ version: 1, sessionId: childId, harness: request.harness, cwd, locked: false });
+      if ('error' in inspection) throw new Error(inspection.error);
+      // The model starts this child, not the user: an external Lead's mode maps as a Harness switch does, never to a wider automatic one.
+      const permission = parentBinding ? this.mapPermission(parentBinding.harness, parentBinding.permission, this.kindOf(request.harness)!)
+        : this.inheritedPermission(parent, undefined, request.harness);
+      if (permission && !inspection.permissionModes?.modes.some(mode => mode.id === permission)) throw new Error('目标 Harness 不支持来源会话的权限模式');
+      const starting = await this.startingModel(request.harness, cwd, request);
+      const mode = permission ?? inspection.permissionModes?.defaultModeId;
+      await this.bindings.write({ version: 1, sessionId: childId, harness: request.harness, cwd, locked: false, ...starting,
+        ...(mode ? { permission: harnessPermissionModeIdSchema.parse(mode) } : {}) });
+    }
+    try {
+      const started = await subagents.startActivation({ provider: 'spawn', childId, label: `${this.labelOf(request.harness)} · ${request.task.split('\n').find(line => line.trim())!.trim().slice(0, 40)}`,
+        ...(request.name ? { name: request.name } : {}), prompt: [{ type: 'text', text: request.task }], parent, signal, delivery: 'parent',
+        ...(() => { const maxDepth = subagents.resolveMaxDepth(undefined); return maxDepth === undefined ? {} : { maxDepth }; })() });
+      return { name: started.name, sessionId: childId, harness: request.harness };
+    } catch (error) {
+      this.teammatePresets.delete(childId);
+      // Only a child that never came to exist loses its binding; one that did keeps running where it was bound.
+      if (!this.ctx.agents.get(childId)) await this.bindings.remove(childId).catch(() => {});
+      throw error;
+    }
+  }
+
   /** Creates an ordinary DSH session, with a stable identity for admission retries. */
   async delegate(source: string, raw: unknown, admitted?: { content: ContentBlock[]; requestHash: string; worktree?: boolean; discussion?: true; workspaceId?: string }) {
     const request = delegationRequest.parse(raw);
@@ -894,35 +995,14 @@ export class HarnessService extends TypertRemoteService {
         }
         if (!existing) {
           let external: { inspection: Ready; permission?: string; starting?: Pick<Binding, 'model' | 'thinking'> } | undefined;
-          let preset: string | undefined;
           const presets = this.ctx.get('permissionPresets');
-          if (request.harness === 'dsh') {
-            if (!presets) throw new Error('DSH 原生权限预设服务不可用');
-            // The native child takes the preset matching the source's permission, never a wider host default.
-            const parentBinding = await this.bindings.read(source);
-            const parentKind = parentBinding ? this.kindOf(parentBinding.harness) : undefined;
-            const current = parentBinding ? undefined : presets.current(parent.session);
-            const sandbox = parentBinding ? (parentKind === 'opencode' ? 'read-only'
-              : (parentKind && parentBinding.permission === FULL_ACCESS[parentKind]) ? 'danger-full-access'
-              : parentBinding.permission === 'read-only' || parentBinding.permission === 'plan' ? 'read-only' : 'workspace-write')
-              : this.ctx.get('sessionProjections')?.stateOf(parent.session, 'permissions')?.sandbox ?? this.ctx.get('shell')?.sandboxMode;
-            preset = current && presets.names.includes(current) ? current : presets.names.find(name => presets.resolve(name).sandbox === sandbox);
-            if (!preset) throw new Error('DSH 原生不支持来源会话的权限模式');
-          }
+          const preset = request.harness === 'dsh' ? this.inheritedPreset(parent, await this.bindings.read(source)) : undefined;
           if (admitted?.worktree && request.harness === 'dsh') throw new Error('独立 worktree 仅支持 Codex / Claude Code / Antigravity / Pi / OpenCode 及自定义外部 Harness');
           if (request.harness !== 'dsh') {
             const inspection = await this.inspection({ version: 1, sessionId, harness: request.harness, cwd, locked: false });
             if ('error' in inspection) throw new Error(inspection.error);
-            const parentBinding = await this.bindings.read(source);
-            const parentKind = parentBinding ? this.kindOf(parentBinding.harness) : undefined;
-            const targetKind = this.kindOf(request.harness)!;
-            const nativeSandbox = this.ctx.get('sessionProjections')?.stateOf(parent.session, 'permissions')?.sandbox ?? this.ctx.get('shell')?.sandboxMode;
-            const permission = admitted?.discussion ? DISCUSSION_PERMISSION[targetKind]
-              : isFullAccessOnly(targetKind) ? FULL_ACCESS[targetKind]
-              : !parentBinding && nativeSandbox ? NATIVE_PERMISSION_MODES[targetKind][nativeSandbox] ?? AUTOMATIC_PERMISSION[targetKind]
-              : parentBinding?.harness === request.harness ? parentBinding.permission ?? AUTOMATIC_PERMISSION[targetKind]
-              : parentBinding && (targetKind === 'opencode' || parentKind === 'opencode') ? this.mapPermission(parentBinding.harness, parentBinding.permission, targetKind)
-              : parentBinding && parentKind && parentBinding.permission === FULL_ACCESS[parentKind] ? FULL_ACCESS[targetKind] : AUTOMATIC_PERMISSION[targetKind];
+            const permission = admitted?.discussion ? DISCUSSION_PERMISSION[this.kindOf(request.harness)!]
+              : this.inheritedPermission(parent, await this.bindings.read(source), request.harness);
             if (permission && !inspection.permissionModes?.modes.some(mode => mode.id === permission)) throw new Error('目标 Harness 不支持来源会话的权限模式');
             const starting = await this.startingModel(request.harness, cwd, request);
             external = { inspection, ...(permission ? { permission } : {}), ...(starting ? { starting } : {}) };
