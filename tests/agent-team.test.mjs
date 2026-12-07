@@ -67,19 +67,21 @@ test('an external Harness Lead runs a Team of external and native teammates thro
       permissionModes: { modes: modes.map(id => ({ id, label: id })), defaultModeId: modes[0] } }; },
     async open(input) {
       const nativeRef = input.nativeRef ?? { harnessId: harness, nativeSessionId: `native-${opens.length}`, formatVersion: 1 };
-      const open = { harness, input, env: input.environment, nativeRef };
+      const open = { harness, input, env: input.environment, nativeRef, responses: [] };
       opens.push(open);
       const channel = new HarnessOutputChannel();
+      open.channel = channel;
       return { ok: true, value: { initialState: { effectivePermissionModeId: input.permissionModeId, nativeRef }, outputs: channel.outputs, async close() { channel.end(); },
         // A message that arrives while a turn runs is steered into it, as Codex does.
         async steer(input) { steers.push({ open, text: textOf(input) }); return { ok: true, value: {} }; },
         async execute(command) {
+          if (command.type === 'interaction.respond') open.responses.push(command);
           if (command.type !== 'turn.start') return { ok: true, value: {} };
           const text = textOf(command.input);
           turns.push({ open, text });
           void (async () => {
             const script = scripts.find(entry => text.includes(entry.when));
-            const reply = script ? await script.run(open.env, text, open) : 'ok';
+            const reply = script ? await script.run(open.env, text, open, command.turnId) : 'ok';
             channel.emit({ kind: 'event', event: { type: 'item.completed', turnId: command.turnId, snapshot: { item: { type: 'agentMessage', itemId: `a-${turns.length}`, text: reply }, outcome: { status: 'succeeded' } } } });
             channel.emit({ kind: 'event', event: { type: 'turn.completed', turnId: command.turnId, outcome: { status: 'succeeded' } } });
           })();
@@ -261,8 +263,32 @@ test('an external Harness Lead runs a Team of external and native teammates thro
     assert.equal((await h.harnesses({ sessionIds: [reviewer.sessionId] }))[reviewer.sessionId].delegated, false, 'a teammate is not marked as a delegation');
     assert.match(await failure(leadEnv, { tool: 'harness_teammate', arguments: { harness: 'codex', task: 'x', readOnly: true, worktree: true } }), /不能同时/);
     assert.match(await failure(leadEnv, { tool: 'harness_teammate', arguments: { harness: 'dsh', task: 'x', readOnly: true } }), /仅支持外部 Harness/);
-    // agy aborts the whole turn once a confirmation is refused, so a read-only Antigravity teammate could never report.
-    assert.match(await failure(leadEnv, { tool: 'harness_teammate', arguments: { harness: 'antigravity', task: 'x', readOnly: true } }), /Antigravity 不支持只读队友/);
+
+    // The host takes no question from a teammate, so a member's permission request is asked in the Lead and answered back.
+    const approval = (turnId, id) => ({ kind: 'interaction', interaction: { type: 'approval', interactionId: id, turnId, title: 'Run git show', subject: { type: 'nativeAction' },
+      actions: [{ id: 'once', label: 'Allow', effect: 'allowOnce' }, { id: 'session', label: 'Allow for session', effect: 'allowForSession' }, { id: 'deny', label: 'Deny', effect: 'denyOnce' }] } });
+    const requesting = (id) => async (_env, _text, open, turnId) => {
+      open.channel.emit(approval(turnId, id));
+      for (let i = 0; i < 200 && !open.responses.length; i++) await new Promise(r => setTimeout(r, 25));
+      return `answered ${open.responses[0]?.response.actionId}`;
+    };
+    answerWith = 'Allow';
+    const askedAbout = id => questions.find(entry => entry.questions[0].question.includes('Run git show') && entry.questions[0].question.includes(id));
+    scripts.push({ when: 'Inspect the history', run: requesting('i-writer') });
+    await cli(leadEnv, { tool: 'harness_teammate', arguments: { harness: 'codex', task: 'Inspect the history', name: 'historian' } });
+    await waitFor(() => turns.some(turn => turn.text.includes('answered once')) || steers.some(steer => steer.text.includes('answered once')), 'the approved request at the Lead');
+    const writerAsk = askedAbout('historian');
+    assert.equal(writerAsk.agent.id, 'lead'); assert.match(writerAsk.questions[0].question, /^队友 historian：/);
+    assert.deepEqual(writerAsk.questions[0].options.map(option => option.label), ['Allow', 'Allow for session', 'Deny']);
+    // A read-only teammate may be let through once at a time, never for the rest of its session; Antigravity can serve as one again.
+    scripts.push({ when: 'Audit the history', run: requesting('i-reader') });
+    const auditor = await cli(leadEnv, { tool: 'harness_teammate', arguments: { harness: 'antigravity', task: 'Audit the history', name: 'auditor', readOnly: true } });
+    assert.equal((await h.bindings.read(auditor.sessionId)).permission, 'plan');
+    await waitFor(() => askedAbout('auditor'), 'the read-only request at the Lead');
+    assert.deepEqual(askedAbout('auditor').questions[0].options.map(option => option.label), ['Allow', 'Deny']);
+    await waitFor(() => opens.find(o => o.harness === 'antigravity')?.responses.length, 'the read-only answer');
+    assert.equal(opens.find(o => o.harness === 'antigravity').responses[0].response.actionId, 'once');
+    answerWith = '暂不处理';
 
     // A worktree teammate edits its own checkout; the merge question goes to the Team's Lead, and a merge lands in the repository.
     const repo = join(root, 'repo');

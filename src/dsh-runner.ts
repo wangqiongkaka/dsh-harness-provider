@@ -17,7 +17,7 @@ import { harnessInput } from './media.js';
 import { DshOutput } from './dsh-output.js';
 import { modelValue } from './acp-adapter.js';
 import { delegationInstructions, type DelegationBridge } from './delegation.js';
-import { TEAM_HINT, teamEnabled } from './team.js';
+import { TEAM_HINT, TEAMMATE_REQUEST_PREFIX, teamEnabled } from './team.js';
 import { branchTranscript } from './branch-context.js';
 import { workingDirectory } from './working-directory.js';
 import { BackgroundJobs } from './background-jobs.js';
@@ -280,7 +280,9 @@ export class DshRunner {
       const linkedNote = linked.length ? `\n\n[DSH 关联项目]\n本会话除工作目录外还关联了以下项目，可按当前权限直接访问其目录：\n${linked.map(workspace => `- ${workspace.title}：${workspace.path}`).join('\n')}\n[/DSH 关联项目]` : '';
       const access = !managed && !discussion && delegation ? await delegation.environment(agent.id) : undefined;
       const hints = { ...(managed ? { ...managed, instructions: managed.instructions + carried + linkedNote }
-        : discussion ? { discussion, instructions: '当前是只读会话。只分析和提出建议；不能修改文件、执行有副作用的操作、创建子会话或请求用户授权。' }
+        : discussion ? { discussion, instructions: binding.delegation!.requestHash.startsWith(TEAMMATE_REQUEST_PREFIX)
+          ? '当前是只读会话。只分析和提出建议；不能修改文件、执行有副作用的操作或创建子会话。需要授权的操作会请用户逐条批准，被拒绝时换用其他方式继续。'
+          : '当前是只读会话。只分析和提出建议；不能修改文件、执行有副作用的操作、创建子会话或请求用户授权。' }
         : delegation ? { environment: { ...process.env, ...access }, instructions: delegationInstructions(this.discussionHarnesses?.()) + carried + linkedNote }
         : carried || linkedNote ? { instructions: carried + linkedNote } : {}),
         ...(linked.length ? { additionalDirectories: linked.map(workspace => workspace.path) } : {}),
@@ -497,13 +499,31 @@ export class DshRunner {
     await this.saveBinding(binding);
   }
 
+  /** The live Team root a member's questions go to: the host takes none from a subagent session. */
+  private teamRoot(member: Agent): Agent | undefined {
+    try {
+      const root = this.ctx.get('subagents')?.rootOf(member);
+      return root && root.id !== member.id ? this.ctx.agents.get(root.id) : undefined;
+    } catch { return undefined; }
+  }
+
   private async answer(agent: Agent, interaction: HostInteraction, signal: AbortSignal, session: HarnessSession, output: DshOutput): Promise<void> {
-    if ((await this.bindings.readDelegated(agent.id))?.delegation.discussion) {
+    const discussion = (await this.bindings.readDelegated(agent.id))?.delegation.discussion;
+    const teammate = agent.session?.header?.origin === 'subagent';
+    const asker = teammate ? this.teamRoot(agent) : agent;
+    let routed = !discussion;
+    // A read-only teammate's approval is the user's to grant, once at a time, so the read-only lock never widens for good.
+    if (discussion && teammate && interaction.type === 'approval') {
+      const actions = interaction.actions.filter(action => action.effect === 'allowOnce' || action.effect === 'denyOnce');
+      if (actions.some(action => action.effect === 'allowOnce')) { interaction = { ...interaction, actions }; routed = true; }
+    }
+    // Nobody to ask (a Lead that is not loaded) refuses as a read-only session does.
+    if (!routed || !asker) {
       signal.throwIfAborted();
       let response: HostInteractionResponse;
       if (interaction.type === 'approval') {
         const action = interaction.actions.find(action => action.effect === 'denyOnce');
-        if (!action) throw new Error('只读会话不支持安全拒绝本次权限请求，已停止');
+        if (!action) throw new Error(discussion ? '只读会话不支持安全拒绝本次权限请求，已停止' : '团队主会话不在运行，无法询问，也无法安全拒绝本次权限请求，已停止');
         response = { type: 'approval', actionId: action.id };
       } else response = { type: 'question', answers: {}, cancelled: true };
       unwrap(await session.execute({ type: 'interaction.respond', interactionId: interaction.interactionId, response }));
@@ -516,15 +536,19 @@ export class DshRunner {
       unwrap(await session.execute({ type: 'interaction.respond', interactionId: interaction.interactionId, response }));
       return;
     }
+    const who = teammate ? `队友 ${(() => { try { return this.ctx.get('subagents')?.namesOf(agent).self || agent.id; } catch { return agent.id; } })()}：` : '';
     const questions = interaction.type === 'approval' ? [{
-      id: 'approval', question: interaction.title, ...(interaction.description === undefined ? {} : { detail: interaction.description }),
+      id: 'approval', question: who + interaction.title, ...(interaction.description === undefined ? {} : { detail: interaction.description }),
       options: interaction.actions.map(action => ({ label: action.label })),
     }] : interaction.questions.map(question => ({
-      id: question.id, question: question.prompt,
+      id: question.id, question: who + question.prompt,
       ...(question.type === 'choice' ? { options: question.options.map(option => ({ label: option.label,
         ...(option.description === undefined ? {} : { description: option.description }) })), multiSelect: question.multiple } : {}),
     }));
-    const ask = (callId?: ToolCallId) => this.ctx.userQuestions.ask({ agent, questions, signal, ...(callId ? { wait: { callId } } : {}) });
+    // A member's question waits its turn in the Lead with any others there, the worktree merge question included.
+    const ask = (callId?: ToolCallId) => teammate
+      ? this.bindings.serial(`lead-question:${asker.id}`, () => this.ctx.userQuestions.ask({ agent: asker, questions, signal }))
+      : this.ctx.userQuestions.ask({ agent, questions, signal, ...(callId ? { wait: { callId } } : {}) });
     // Approvals stay transient like DSH's own; a question leaves the same answered row DSH's ask_user_question tool does.
     const answer = interaction.type === 'approval' ? await ask() : await output.question(interaction.interactionId, questions, ask);
     signal.throwIfAborted();

@@ -1,10 +1,17 @@
 # Harness 能力补齐
 
+## 队友权限申请转到 Lead 弹窗（2026-12-08）
+
+- 起因：用户问只读队友遇到授权被拒（Antigravity 因此中止整轮）时，能否直接弹窗提权。调查后发现问题不限于只读队友：宿主 `userQuestions.ask` 遇到子会话一律抛 `DELEGATED_CALLER`（宿主自己的插件遇到这种情况也只是拒绝，比如 `dsh-cua` 的 `APP_APPROVAL_UNAVAILABLE`）。runner 原先在队友自己的会话里提问，提问失败后取消这一轮，所以只要 Lead 的权限模式会逐条询问，可写的外部队友一申请权限这一轮就失败（测试在旧代码上复现）。
+- 决定（用户选择“只读队友也弹窗”）：外部队友的权限申请和问题都改到团队根会话（Lead，经 `subagents.rootOf` 找到）中询问，问题前加“队友 名称：”。询问与 worktree 合并询问共用 `lead-question:<Lead>` 串行队列。只读队友的审批只保留 `allowOnce` / `denyOnce` 两个选项（没有允许一次的选项时仍自动拒绝），只读权限模式本身不变，已有的模式变化检测照常生效；只读队友提出的问题仍自动取消。Lead 不在运行时，按只读会话的规则拒绝一次，无法拒绝时报错停止。给只读队友的启动说明改为“需要授权的操作会请用户逐条批准”，旧讨论会话保持原文。
+- 因此恢复 Antigravity 只读队友。注意：用户在弹窗中选择拒绝时，agy 仍会中止整轮。
+- 验证：`tests/agent-team.test.mjs` 新增断言：可写队友的申请在 Lead 弹窗，选项完整，批准后回给 Harness；Antigravity 只读队友可以派出，申请在 Lead 弹窗，只有 Allow / Deny 两项。去掉转发后，两处断言分别失败。全部测试 464 个，402 通过，61 个失败与基线一致。期间发现单测中的假 agent 可能没有 `session` 或 `header`，读取改为 `agent.session?.header?.origin`。
+
 ## 团队协作评审修复（2026-12-08）
 
 - 来源：多 Harness 团队协作代码评审（由 Lead 加 Antigravity、Pi 两名只读队友完成），用户要求按建议实现其中三项。
 - worktree 队友不再写到主目录：`harness_teammate` 的 Lead 若处在独立 worktree 中，派出时把检出目录作为 `cwd` 传给宿主。宿主会用 `workingDirectory.set` 设置子会话目录，否则子会话继承父会话的 DSH 目录，也就是主目录。会话 CLI 的 `directory` 拒绝 worktree 会话。宿主默认 `maxDepth` 为 1，只有用户调高深度后，worktree 队友才可能再派出队友。
-- Antigravity 不支持只读队友：实测只读的 Antigravity 队友在 `plan` 加 `--sandbox` 下发起 `git show` 时需要确认，只读会话按规则拒绝；agy 随即取消整个调用（`~/.gemini/antigravity-cli/log/acp-server-*.log` 中出现 `approved=false` 后紧跟 `CancelCascadeInvocation` / `ForceStopCascadeTree`），并行的 `read` 一起失败，这一轮没有输出就结束了。打印模式下 `plan --sandbox` 读文件正常，所以问题出在“拒绝即中止”。现在派出时直接报错，工具描述和会话能力说明中也已注明。
+- Antigravity 不支持只读队友（已被上节取代：现在队友的权限申请在 Lead 弹窗，Antigravity 只读队友已恢复）：实测只读的 Antigravity 队友在 `plan` 加 `--sandbox` 下发起 `git show` 时需要确认，只读会话按规则拒绝；agy 随即取消整个调用（`~/.gemini/antigravity-cli/log/acp-server-*.log` 中出现 `approved=false` 后紧跟 `CancelCascadeInvocation` / `ForceStopCascadeTree`），并行的 `read` 一起失败，这一轮没有输出就结束了。打印模式下 `plan --sandbox` 读文件正常，所以问题出在“拒绝即中止”。现在派出时直接报错，工具描述和会话能力说明中也已注明。
 - worktree 合并收尾：选择合并或放弃后，从作答到检出目录删除完毕，该会话处于“正在关闭”状态（`DshRunner.closingWorktrees`），这期间新一轮会被拒绝，不会把改动写进将被删除的目录。队友忙碌的判断加上了 Harness 后台任务。
 - 验证：`tests/agent-team.test.mjs` 通过，并新增四条断言：Antigravity 只读被拒、worktree 队友不能切换目录、它派出的队友在检出目录中工作、合并期间新一轮被拒。已在源码上逐项去掉对应修复，确认每条断言都会失败。全部测试与 HEAD 一样是 401 过、61 失败，失败名单完全一致。类型检查的错误数与 HEAD 相同，都来自链接的宿主源码版本较新。
 - 未验证：后台任务这一项的判断没有测试覆盖。测试宿主在 turn 结束后会立即卸载空闲队友，live 会话随之关闭；真实宿主中，后台 job 能否让队友保持加载，没有核实。

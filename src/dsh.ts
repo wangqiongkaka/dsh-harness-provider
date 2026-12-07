@@ -405,7 +405,7 @@ export class HarnessService extends TypertRemoteService {
     ctx.inject(['tools'], scope => {
       // Hosts with step-time conditions show it only while Team mode is on; older ones ignore the option, and execute still checks.
       (scope.tools.register as (tool: unknown, options?: unknown) => () => void)(defineTool({
-        name: TEAMMATE_TOOL, description: '智能体团队协作开启时，派出一名可继续的队友加入当前团队。harness 可选 dsh（DSH 原生）或已安装的外部 Harness；外部队友能修改代码，权限沿用当前会话，与团队共用同一工作目录。返回的 name 用于 send_message、list_agents 和任务负责人。队友完成后结果会自动送回；需要它继续时用 send_message。可按分工复杂度填写 model 与 thinking（先用 harness_models 查询），DSH 原生队友不能指定。只做调研、评审时设 readOnly（Antigravity 不支持）：外部队友只读，不能使用任务板、消息或派出队友，结果自动送回，由你代为更新任务板。改动可能与其他人冲突时设 worktree：外部队友在独立 worktree 中修改，每轮结束后由用户在你的会话中决定是否合并，合并或放弃后该队友不能继续。二者不能同时设置。',
+        name: TEAMMATE_TOOL, description: '智能体团队协作开启时，派出一名可继续的队友加入当前团队。harness 可选 dsh（DSH 原生）或已安装的外部 Harness；外部队友能修改代码，权限沿用当前会话，与团队共用同一工作目录。返回的 name 用于 send_message、list_agents 和任务负责人。队友完成后结果会自动送回；需要它继续时用 send_message。可按分工复杂度填写 model 与 thinking（先用 harness_models 查询），DSH 原生队友不能指定。只做调研、评审时设 readOnly：外部队友只读，不能使用任务板、消息或派出队友，结果自动送回，由你代为更新任务板。改动可能与其他人冲突时设 worktree：外部队友在独立 worktree 中修改，每轮结束后由用户在你的会话中决定是否合并，合并或放弃后该队友不能继续。二者不能同时设置。',
         parameters: { harness: { type: 'string', required: true, enum: ['dsh', ...this.registeredExternalHarnesses()] }, task: { type: 'string', required: true },
           name: { type: 'string' }, model: { type: 'string' }, thinking: { type: 'string' }, readOnly: { type: 'boolean' }, worktree: { type: 'boolean' } },
         output: { schema: { type: 'string' }, render: (_args, text) => [{ type: 'text', text }] },
@@ -913,8 +913,6 @@ export class HarnessService extends TypertRemoteService {
       if (!this.adapters[request.harness]) throw new Error(this.missingAdapterMessage(request.harness));
       if (!this.isHarnessInstalled(request.harness)) throw new Error(`${this.labelOf(request.harness)} 未安装，请先安装对应 CLI`);
       if (this.settings().dispatchModels?.[request.harness]?.disabled) throw new Error(`${this.labelOf(request.harness)} 已在设置中关闭派发，不能作为队友；请换用其他 Harness，或请用户在设置的“派发默认模型”中开启`);
-      // agy cancels the whole turn when a tool confirmation is refused, and a read-only session refuses every one.
-      if (request.readOnly && this.kindOf(request.harness) === 'antigravity') throw new Error('Antigravity 不支持只读队友：它在工具确认被拒绝时会中止整轮，评审无法完成；请换用其他 Harness，或不设 readOnly');
       // A nested checkout merges into its parent's, which may already be merged and gone.
       if (request.worktree && parentBinding?.delegation?.worktree) throw new Error('独立 worktree 队友不能再派出独立 worktree 队友；不设 worktree 派出的队友会在同一检出目录中工作');
       const inspection = await this.inspection({ version: 1, sessionId: childId, harness: request.harness, cwd, locked: false });
@@ -996,7 +994,7 @@ export class HarnessService extends TypertRemoteService {
       const subject = teammate ? `队友 ${name} ` : '委派任务';
       const ignored = await ignoredFiles(worktree).catch(() => []);
       const ignoredNote = ignored.length ? `\n以下被 git 忽略的新文件不会合并，删除 worktree 时会一并删除：\n${ignored.slice(0, 5).map(path => `- ${path}`).join('\n')}${ignored.length > 5 ? `\n…共 ${ignored.length} 项` : ''}` : '';
-      const answer = await this.bindings.serial(`worktree-question:${asker.id}`, () => this.ctx.userQuestions.ask({ agent: asker, questions: [{ id: 'worktree', question: `${subject}在独立 worktree 中有未合并的改动，如何处理？`,
+      const answer = await this.bindings.serial(`lead-question:${asker.id}`, () => this.ctx.userQuestions.ask({ agent: asker, questions: [{ id: 'worktree', question: `${subject}在独立 worktree 中有未合并的改动，如何处理？`,
         detail: `worktree：${worktree.path}\n合并会把改动作为未提交修改应用到 ${worktree.repo}，不会创建提交；有冲突时不应用任何改动。${teammate ? '\n合并或放弃后，该队友不能再继续工作。' : ''}${ignoredNote}`,
         options: [{ label: merge, description: '三方合并到主目录后删除 worktree' }, { label: discard, description: '丢弃全部改动' }, { label: later, description: '保留 worktree，下一轮结束时再问' }] }] }));
       const choice = answer.answers.find(entry => entry.id === 'worktree')?.selected[0];
