@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type ComponentType, type ReactNode } from 'react';
 import { BUILTIN_EXTERNAL_HARNESSES, HARNESS_SELECTION_PATTERN, isFullAccessOnly, supportsModelConfig, type HarnessMeta, type ModelStatus } from './contracts.js';
 import { createPortal } from 'react-dom';
-import { Tag } from '@deepseek-ai/dsh-client-ui-primitives';
+import { Button, IconInfoOutlineRegular, Switch, Tag, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives';
 import type { Context } from '@deepseek-ai/cordis';
 import type { RemoteResult } from '@deepseek-ai/dsh-typert-protocol';
 import type {} from '@deepseek-ai/dsh-api-remotes/client';
@@ -79,7 +79,7 @@ const zh = {
   harness: '选择 Harness', model: '选择 Harness 模型', native: 'DSH 原生', defaultModel: '默认模型',
   retry: '重试', locked: '委派、讨论或受控会话不支持切换 Harness', switchBusy: '请先等待当前请求或恢复完成后再切换 Harness',
   recovery: '上次请求结果未确认，已暂停发送以避免重复执行。', loading: '加载中',
-  teamMode: '启用智能体团队协作', teamModeHint: '通过共享任务板协调多个智能体的分工与进度，复杂任务表现更佳，token 开销也相应更高。', teamModeFailed: '无法确认智能体团队协作设置已保存，请重试：{message}',
+  teamMode: '启用智能体团队协作', teamModeInfo: '关于智能体团队协作', teamModeHint: '通过共享任务板协调多个智能体的分工与进度，复杂任务表现更佳，token 开销也相应更高。', teamModeFailed: '无法确认智能体团队协作设置已保存，请重试：{message}',
   menuModel: '模型', menuEffort: '强度', effortDefault: '默认', emptyModels: '没有可用模型', emptyEfforts: '当前模型不支持调整强度',
   modelRates: '模型计费倍率', billingMultiplier: '计费 {value}',
   'modelStatus.green': '正常', 'modelStatus.yellow': '繁忙', 'modelStatus.red': '不稳定', 'modelStatus.gray': '暂无繁忙度数据', modelStatusUpdated: '更新于 {value}',
@@ -156,7 +156,7 @@ const en: Record<keyof typeof zh,string> = {
   harness:'Select Harness', model:'Select Harness model', native:'Native DSH', defaultModel:'Default model',
   retry:'Retry', locked:'Delegated, discussion, and managed sessions cannot switch Harness.', switchBusy:'Wait for the current request or recovery to finish before switching Harness.',
   recovery:'The previous request was not confirmed. Sending is paused to avoid duplicate execution.', loading:'Loading',
-  teamMode:'Enable agent teamwork', teamModeHint:'Coordinate work and progress across agents with a shared task board for better results on complex tasks, with correspondingly higher token costs.', teamModeFailed:'Could not confirm the agent teamwork setting was saved. Try again: {message}',
+  teamMode:'Enable agent teamwork', teamModeInfo:'About agent teamwork', teamModeHint:'Coordinate work and progress across agents with a shared task board for better results on complex tasks, with correspondingly higher token costs.', teamModeFailed:'Could not confirm the agent teamwork setting was saved. Try again: {message}',
   menuModel:'Model', menuEffort:'Effort', effortDefault:'Default', emptyModels:'No models available', emptyEfforts:'This model has no effort levels',
   modelRates:'Model billing multipliers', billingMultiplier:'Billing {value}',
   'modelStatus.green':'Normal', 'modelStatus.yellow':'Busy', 'modelStatus.red':'Unstable', 'modelStatus.gray':'No health data', modelStatusUpdated:'Updated at {value}',
@@ -1475,10 +1475,17 @@ export function HarnessModel({ sessionId, locked, useSessions, read, models, sel
             return <Cell key={option.id} label={configLabel(t, option.id, option.label)} value={configValueLabel(t, current, choice?.label)}
               onClick={() => option.choices ? setPane(`config:${option.id}`) : void choose(() => selectConfig(sessionId, option.id, !current))} />;
           })}
-          {team && !teammate && <div className="hp-cell hp-cell-switch" title={t('teamModeHint')}
-            onClick={event => { if (!(event.target as Element).closest('.hp-switch')) toggleTeam(!team.enabled); }}>
-            <span className="hp-cell-label">{t('teamMode')}</span>
-            <Toggle checked={team.enabled} label={t('teamMode')} disabled={disabled || teamPending} onChange={toggleTeam} />
+          {/* Mirrors the host's TeamModeToggle: info button with the description, and its Switch covering the whole row. */}
+          {team && !teammate && <div className="hp-cell hp-cell-switch">
+            <span className="hp-cell-label hp-team-label">
+              <span>{t('teamMode')}</span>
+              <Tooltip label={t('teamModeHint')} side="top" delayMs={300} maxWidth={300} portal openOnClick>
+                <Button variant="ghost" size="sm" className="hp-team-info" aria-label={t('teamModeInfo')}>
+                  <IconInfoOutlineRegular size={11} aria-hidden="true" />
+                </Button>
+              </Tooltip>
+            </span>
+            <Switch className="hp-team-switch" checked={team.enabled} label={t('teamMode')} disabled={disabled || teamPending} onChange={toggleTeam} />
           </div>}
         </>}
         {pane === 'model' && <>
@@ -1879,7 +1886,7 @@ const styles = `
 .hp-cell{box-sizing:border-box;display:flex;align-items:center;gap:8px;width:100%;height:40px;padding:0 10px;border:none;border-radius:10px;background:transparent;color:var(--dsw-alias-label-primary);font:inherit;font-size:14px;line-height:22px;text-align:left;cursor:pointer}
 .hp-cell:hover{background:var(--dsw-alias-interactive-bg-hover)}
 .hp-cell-label{flex:0 0 auto;white-space:nowrap}
-.hp-cell-switch{justify-content:space-between}.hp-cell-switch>.hp-cell-label{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.hp-cell-switch{position:relative;justify-content:space-between;gap:16px;cursor:default}.hp-cell-switch:hover{background:transparent}.hp-team-label{display:inline-flex;align-items:center;gap:4px;flex:1 1 auto;min-width:0}.hp-team-label>span:first-child{min-width:0;overflow:hidden;text-overflow:ellipsis}.hp-cell-switch .hp-team-info{position:relative;z-index:1;flex:none;width:20px;height:20px;padding:0;color:var(--dsw-alias-label-caption)}.hp-cell-switch .hp-team-switch{position:static;flex:none}.hp-team-switch::after{content:'';position:absolute;inset:0;border-radius:10px}.hp-cell-switch:has(.hp-team-switch:focus-visible){background:var(--dsw-alias-interactive-bg-hover)}@media (hover:hover){.hp-cell-switch:has(.hp-team-switch:not(:disabled)):hover{background:var(--dsw-alias-interactive-bg-hover)}}
 .hp-cell-value{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:right;color:var(--dsw-alias-label-tertiary)}
 .hp-cell-chevron,.hp-cell-back{display:inline-flex;flex:0 0 auto;color:var(--dsw-alias-label-tertiary)}
 .hp-separator{height:.5px;margin:4px 0;background:var(--dsw-alias-border-l2)}
