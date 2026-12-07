@@ -158,13 +158,13 @@ test('sidebar marks active turns as breathing, completed sessions as static, and
   setInterval:fn=>{refresh=fn;return 1;},clearInterval(){}});
  const summary={id:'s',retainedBy:{},running:false};
  const snapshot={ids:['s'],byId:{s:summary}};
- const remote={harness:{harnesses:async()=>({ok:true,value:{s:{harness:'codex',delegated:true,running:processRunning}}})}};
+ const remote={harness:{harnesses:async()=>({ok:true,value:{s:{harness:'opencode',delegated:true,running:processRunning}}})}};
  const slots={inject(){},register(){return ()=>{};}};
  await module.exports.apply({remote:{...remote,async $mount(){return ()=>{};}},locale:{register(){return ()=>{};},bind:()=>key=>key},effect(fn){fn();},
   inject(keys,apply){if(keys.includes('sessions')&&!keys.includes('inputTriggers'))apply({sessions:{list:{getSnapshot:()=>snapshot,subscribe:()=>()=>{}}},slots,remote,on(){},effect(fn){fn();}});}});
  const settle=()=>new Promise(resolve=>setTimeout(resolve,10));
  await settle();
- assert.deepEqual({...row.dataset},{hpHarness:'codex',hpDelegated:''});
+ assert.deepEqual({...row.dataset},{hpHarness:'opencode',hpDelegated:''});
  const css=styles.join('\n');
  assert.match(css,/data-hp-harness="codex"[^}]+width:14px;height:14px;background:#10A37F[^}]+mask:url/);
  const browser=await chromium.launch({headless:true});
@@ -184,18 +184,30 @@ test('sidebar marks active turns as breathing, completed sessions as static, and
   assert.equal(breathing[4][0],'rgba(0, 0, 0, 0)','a running selected row drops its background: the breathing logo already shows activity');
   await page.emulateMedia({reducedMotion:'reduce'});
   assert.deepEqual(await tint(),[['rgba(66, 133, 244, 0.24)','none'],['rgba(217, 119, 87, 0.24)','none'],['rgba(0, 0, 0, 0)','none'],['rgb(60, 60, 60)','none'],['rgba(0, 0, 0, 0)','none']],'reduced motion keeps a static Harness tint; unselected and unmarked rows keep the host style');
+
+  await page.setContent(`<style>:root{--dsw-alias-state-business-primary:#4D6BFE;--dsw-alias-label-tertiary:#808080}${css}</style>
+    <div data-hp-harness="opencode" data-hp-running=""><span><span>Native status</span></span></div>
+    <div data-hp-harness="opencode"><span></span></div>
+    <div data-hp-harness="opencode" data-hp-closed=""><span></span></div>`);
+  const openCodeColors=await page.locator('[data-hp-harness="opencode"]').evaluateAll(rows=>rows.map(row=>
+   getComputedStyle(row.firstElementChild,'::before').backgroundColor));
+  assert.deepEqual(openCodeColors,['rgb(77, 107, 254)','rgb(140, 124, 112)','rgb(128, 128, 128)'],
+   'OpenCode uses a distinct running color even with reduced motion');
  } finally { await browser.close(); }
  assert.match(css,/\[data-hp-running\]>span:first-child>\*\{display:none\}/,'the breathing Harness logo replaces native running dots');
  assert.match(css,/\[data-hp-running\]>span:first-child::before\{animation:hp-logo-breathe 1\.4s ease-in-out infinite\}/);
  assert.match(css,/@media \(prefers-reduced-motion:reduce\)\{\[data-hp-running\][^}]+animation:none/);
  summary.running=true;refresh();await settle();
- assert.deepEqual({...row.dataset},{hpHarness:'codex',hpDelegated:'',hpRunning:''});
+ assert.deepEqual({...row.dataset},{hpHarness:'opencode',hpDelegated:'',hpRunning:''});
  summary.running=false;refresh();await settle();
- assert.deepEqual({...row.dataset},{hpHarness:'codex',hpDelegated:''});
+ assert.deepEqual({...row.dataset},{hpHarness:'opencode',hpDelegated:''});
  processRunning=false;refresh();await settle();
- assert.deepEqual({...row.dataset},{hpHarness:'codex',hpDelegated:'',hpClosed:''});
+ assert.deepEqual({...row.dataset},{hpHarness:'opencode',hpDelegated:'',hpClosed:''});
+ summary.running=true;refresh();await settle();
+ assert.deepEqual({...row.dataset},{hpHarness:'opencode',hpDelegated:'',hpRunning:''},'the active turn takes precedence over the last process read');
+ summary.running=false;
  processRunning=true;refresh();await settle();
- assert.deepEqual({...row.dataset},{hpHarness:'codex',hpDelegated:''});
+ assert.deepEqual({...row.dataset},{hpHarness:'opencode',hpDelegated:''});
 });
 
 test('workspace header gains a collapse-all button that folds every expanded project', async () => {

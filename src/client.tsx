@@ -2023,7 +2023,8 @@ const COMMON_MARK_STYLES =
   // A running turn replaces the host's status dots with its breathing brand mark; an idle live Harness stays static.
   + `\n[data-hp-running]>span:first-child>*{display:none}`
   + `\n[data-hp-running]>span:first-child::before{animation:hp-logo-breathe 1.4s ease-in-out infinite}`
-  + `\n@keyframes hp-logo-breathe{0%,100%{opacity:.55;transform:scale(.9)}50%{opacity:1;transform:scale(1.06)}}`
+  + `\n[data-hp-harness="opencode"][data-hp-running]>span:first-child::before{--hp-opencode-mark-color:var(--dsw-alias-state-business-primary);--hp-logo-min-opacity:1}`
+  + `\n@keyframes hp-logo-breathe{0%,100%{opacity:var(--hp-logo-min-opacity,.55);transform:scale(.9)}50%{opacity:1;transform:scale(1.06)}}`
   + `\n@media (prefers-reduced-motion:reduce){[data-hp-running]>span:first-child::before,[role="treeitem"][aria-selected="true"][data-hp-harness]{animation:none}}`
   // Hide the sidebar New Session control in both expanded and collapsed states (including macOS collapsed shell.leading); the Agent board still anchors to the hidden element.
   + `\n[class*="_sidebarCol"] [class*="_newSessionRow"],[class*="_sidebarCol"] button[class*="_newSession"],[data-shell-leading] [class*="_controls"]>*:not([data-sidebar-opener]):not(:has([data-sidebar-opener])),[data-shell-leading] button:not([data-sidebar-opener]){display:none !important}`
@@ -2061,8 +2062,9 @@ function buildMarkStyles(catalog: readonly HarnessMeta[] = BUILTIN_HARNESS_META)
     const base = logos[item.kind];
     if (!base) return [];
     const color = base.color;
+    const markColor = item.id === 'opencode' ? `var(--hp-opencode-mark-color,${color})` : color;
     return [
-      `[data-hp-harness="${item.id}"]${emptyStatusCell}::before,[data-hp-harness="${item.id}"]:not([data-hp-closed])>span:first-child::before{content:"";width:14px;height:14px;background:${color};-webkit-mask:${base.mask} center/contain no-repeat;mask:${base.mask} center/contain no-repeat}`
+      `[data-hp-harness="${item.id}"]${emptyStatusCell}::before,[data-hp-harness="${item.id}"]:not([data-hp-closed])>span:first-child::before{content:"";width:14px;height:14px;background:${markColor};-webkit-mask:${base.mask} center/contain no-repeat;mask:${base.mask} center/contain no-repeat}`
       // The host paints the selected row with its hover gray; tint it with the session's Harness color instead.
       + `\n[role="treeitem"][aria-selected="true"][data-hp-harness="${item.id}"]{--hp-tint:${color};background:${color}3D}`,
     ];
@@ -2230,7 +2232,8 @@ export async function apply(ctx: Context): Promise<void> {
         if (harness && row.dataset.hpHarness !== harness) row.dataset.hpHarness=harness;
         if (delegated.has(id) && row.dataset.hpDelegated === undefined) row.dataset.hpDelegated='';
         if (summary.running === (row.dataset.hpRunning === undefined)) { if (summary.running) row.dataset.hpRunning=''; else delete row.dataset.hpRunning; }
-        if (harness && running.has(id) === (row.dataset.hpClosed !== undefined)) { if (running.has(id)) delete row.dataset.hpClosed; else row.dataset.hpClosed=''; }
+        const closed = !summary.running && !running.has(id);
+        if (harness && closed !== (row.dataset.hpClosed !== undefined)) { if (closed) row.dataset.hpClosed=''; else delete row.dataset.hpClosed; }
         if (!fetched.has(id)) missing.push(id);
       }
       if (!missing.length || loading) return;
