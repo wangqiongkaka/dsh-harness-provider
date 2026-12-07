@@ -57,7 +57,7 @@ export interface AcpProfile {
    * `_meta` for session/new and session/load: the agent's own options channel (system prompt, SDK options). A profile
    * that defines it carries the Host's session instructions there. Instructions never enter the user's prompt.
    */
-  sessionMeta?(kind: 'create' | 'resume', instructions?: string, discussion?: true, modelEnvironment?: NodeJS.ProcessEnv): Record<string, unknown> | undefined;
+  sessionMeta?(kind: 'create' | 'resume', instructions?: string, discussion?: true, modelEnvironment?: NodeJS.ProcessEnv, model?: string): Record<string, unknown> | undefined;
   /** DSH models offered beside the native ones; undefined while a live switch has them off. */
   modelCatalog?(): Promise<HarnessModelCatalog | undefined>;
   modelEnvironment?(model?: HarnessModelRef, thinkingOptionId?: string, cwd?: string): Promise<NodeJS.ProcessEnv>;
@@ -1054,7 +1054,7 @@ class AcpSession implements HarnessSession {
       fault: cause => { if (session) session.#faulted(toError(cause, 'ACP agent exited')); },
     }, input.instructions);
     try {
-      const meta = profile.sessionMeta?.(input.kind, input.instructions, input.discussion, modelEnvironment);
+      const meta = profile.sessionMeta?.(input.kind, input.instructions, input.discussion, modelEnvironment, input.model && modelValue(input.model));
       // Both agents take the standard field on new, load and fork; omitted when empty so the request stays as before.
       const roots = input.additionalDirectories?.length ? { additionalDirectories: input.additionalDirectories } : {};
       let opened: Opened;

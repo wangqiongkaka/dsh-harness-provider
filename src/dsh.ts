@@ -1843,8 +1843,10 @@ export class HarnessService extends TypertRemoteService {
         throw new Error('Codex 会话开始后不能在原生模型与 DSH 外部模型之间切换，请新建会话后再选择');
       }
       const live = this.liveOf(request.sessionId);
-      if (live && this.usesDshModels(binding.harness) && (isDshModel(binding.model) || isDshModel(model))) {
-        if (live.session.hasBackgroundTasks?.()) throw new Error('请等待后台任务结束后再切换模型服务商');
+      // A gateway Harness (ducc, ducx) fixes its launch policy to the model it started with, and ducc's PreModelSwitch hook refuses any
+      // other model in the running process: like a DSH external model, the switch closes the process and the next turn resumes on the new model.
+      if (live && (this.metaOf(binding.harness)?.oneApiQuota || (this.usesDshModels(binding.harness) && (isDshModel(binding.model) || isDshModel(model))))) {
+        if (live.session.hasBackgroundTasks?.()) throw new Error(this.metaOf(binding.harness)?.oneApiQuota ? '请等待后台任务结束后再切换模型' : '请等待后台任务结束后再切换模型服务商');
         await live.session.close(); this.runner.live.delete(request.sessionId);
       } else if (live) await this.applyLive(request.sessionId, { type: 'model.select', model });
       binding.model = model;

@@ -575,8 +575,9 @@ export function claudeProfile(options: { harnessId?: string; environment: NodeJS
     },
     // The same system-prompt append the SDK adapter used; ACP forwards it through the agent's own options channel. Host
     // instructions (delegation) ride along, so they stay out of the user's messages and survive context compaction.
-    sessionMeta: (_kind, instructions, discussion, modelEnvironment) => ({ systemPrompt: { append: interactionInstructions + '\n\n' + feedbackOf(settings()) + (instructions ?? '') },
-      ...(discussion || modelEnvironment?.ANTHROPIC_BASE_URL ? { claudeCode: { options: {
+    sessionMeta: (_kind, instructions, discussion, modelEnvironment, model) => ({ systemPrompt: { append: interactionInstructions + '\n\n' + feedbackOf(settings()) + (instructions ?? '') },
+      ...(discussion || modelEnvironment?.ANTHROPIC_BASE_URL || (modelEnvironment?.DSH_COMATE_MODELS && model) ? { claudeCode: { options: {
+        ...(modelEnvironment?.DSH_COMATE_MODELS && model ? { model } : {}),
         ...(discussion ? {
         tools: ['Read', 'Glob', 'Grep', 'WebSearch', 'WebFetch'], allowDangerouslySkipPermissions: false,
         settingSources: [], settings: { disableAllHooks: true }, plugins: [],

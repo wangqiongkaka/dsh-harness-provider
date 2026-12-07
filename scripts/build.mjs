@@ -94,9 +94,26 @@ const quietBypassNotice = {
       if (source.split(modelsSeam).length !== 2) throw new Error('claude-agent-acp Comate model directory seam changed');
       source = `import { comateClaudeModels } from ${JSON.stringify(resolve('src/comate-models.ts'))};\n` + source.replace(modelsSeam,
         '            initializationResult.models = comateClaudeModels(initializationResult.models, process.env.DSH_COMATE_MODELS);\n' + modelsSeam);
+      const launchModelSeam = 'await resumedModelHint, resolvedProvider?.listedModels !== undefined);';
+      if (source.split(launchModelSeam).length !== 2) throw new Error('claude-agent-acp Comate startup model call changed');
+      source = source.replace(launchModelSeam, 'await resumedModelHint, resolvedProvider?.listedModels !== undefined, process.env.DSH_COMATE_MODELS ? options.model : undefined);');
       const seam = 'const REPLAY_HIDDEN_COMMANDS = new Set([\n';
       if (source.split(seam).length !== 2) throw new Error('claude-agent-acp local command replay seam changed');
       return { contents: source.replace(seam, seam + '    "/rename",\n') + '\nexport { parseSteerRequest };\n', loader: 'js' };
+    });
+    // Ducc sets its policy from --model. Report that selection instead of the old transcript model,
+    // without sending setModel for a model the SDK already supplied at launch.
+    pluginBuild.onLoad({ filter: /claude-agent-acp[\\/]dist[\\/]session-model\.js$/ }, async ({ path }) => {
+      let source = await readFile(path, 'utf8');
+      for (const [seam, replacement] of [
+        ['resumedModelHint, narrowedByGateway = false) {', 'resumedModelHint, narrowedByGateway = false, startupModel) {'],
+        ['    if (process.env.ANTHROPIC_MODEL) {', '    const launched = models.find(model => model.value === startupModel);\n    if (launched) {\n        currentModel = launched;\n        resolvedFromInput = startupModel;\n    }\n    else if (process.env.ANTHROPIC_MODEL) {'],
+        ['const skipSetModel = (resolvedFromInput', 'const skipSetModel = launched !== undefined || (resolvedFromInput'],
+      ]) {
+        if (source.split(seam).length !== 2) throw new Error('claude-agent-acp Comate startup model resolver changed');
+        source = source.replace(seam, replacement);
+      }
+      return { contents: source, loader: 'js' };
     });
     // Console OAuth (API Usage Billing) reports loggedIn: true without subscriptionType or apiKeySource;
     // upstream mapAuthFields falls through to notLoggedInAuthStatus().
