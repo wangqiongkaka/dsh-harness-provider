@@ -159,6 +159,8 @@ export type HostApprovalEffect = 'allowOnce' | 'allowForSession' | 'allowAlways'
 export interface HostApprovalAction { id: string; label: string; effect: HostApprovalEffect }
 export interface HostApprovalInteraction {
   type: 'approval'; interactionId: HostInteractionId; turnId: HostTurnId; title: string; description?: string;
+  /** What the Harness wants to do, as an ACP tool kind (`read`, `edit`, `execute`…), when it says. */
+  action?: string;
   subject: { type: 'nativeAction' }; actions: HostApprovalAction[]; expiresAt?: string;
 }
 export type HostInteraction = HostQuestionInteraction | HostApprovalInteraction;

@@ -90,6 +90,10 @@ async function take(live: Live): Promise<HarnessOutput | undefined> {
   }
   return live.queue.shift();
 }
+/** What an approval asks to do, by ACP tool kind. */
+const APPROVAL_ACTIONS: Record<string, string> = { read: '读取文件', edit: '修改文件', delete: '删除文件', move: '移动文件', search: '搜索文件',
+  execute: '运行命令', fetch: '访问网络', switch_mode: '切换权限模式' };
+
 export class DshRunner {
   readonly live = new Map<string, Live>();
   /** Worktree sessions whose checkout is being merged or removed; a new turn there would write past the merge. */
@@ -109,7 +113,8 @@ export class DshRunner {
     idleClose: number | (() => number) = IDLE_CLOSE_MS, private readonly branchContextChars: () => number = () => 60_000, private readonly authChanged: (harness: Binding['harness'], status: import('./contracts.js').HarnessAuthStatus) => void = () => {},
     private readonly accountChanged: (harness: Binding['harness'], account: HarnessAccountSnapshot) => void = () => {},
     private readonly harnessKind: (harness: string) => BuiltinExternalHarness | undefined = id => (BUILTIN_EXTERNAL_HARNESSES as readonly string[]).includes(id) ? id as BuiltinExternalHarness : undefined,
-    private readonly discussionHarnesses?: () => Array<{ id: string; label: string }>) {
+    private readonly discussionHarnesses?: () => Array<{ id: string; label: string }>,
+    private readonly harnessLabel: (harness: string) => string = id => id) {
     this.idleCloseMs = typeof idleClose === 'function' ? idleClose : () => idleClose;
     ctx.inject(['jobs'], scope => { scope.jobs.attachController('harness'); });
     // A Harness process holds the native conversation, so it lives as long as the session does; idling that long
@@ -387,7 +392,7 @@ export class DshRunner {
         const value = await take(current);
         if (!value) throw new Error('Harness disconnected before confirming the turn');
         if (value.kind === 'interaction') {
-          const task = this.answer(agent, value.interaction, questionSignal, current.session, output)
+          const task = this.answer(agent, value.interaction, questionSignal, current.session, output, binding.harness)
             .catch(error => { if (!questionSignal.aborted) { interactionError = error; cancel(); } })
             .finally(() => questions.delete(task));
           questions.add(task);
@@ -507,7 +512,7 @@ export class DshRunner {
     } catch { return undefined; }
   }
 
-  private async answer(agent: Agent, interaction: HostInteraction, signal: AbortSignal, session: HarnessSession, output: DshOutput): Promise<void> {
+  private async answer(agent: Agent, interaction: HostInteraction, signal: AbortSignal, session: HarnessSession, output: DshOutput, harness: string): Promise<void> {
     const discussion = (await this.bindings.readDelegated(agent.id))?.delegation.discussion;
     const teammate = agent.session?.header?.origin === 'subagent';
     const asker = teammate ? this.teamRoot(agent) : agent;
@@ -536,12 +541,15 @@ export class DshRunner {
       unwrap(await session.execute({ type: 'interaction.respond', interactionId: interaction.interactionId, response }));
       return;
     }
-    const who = teammate ? `队友 ${(() => { try { return this.ctx.get('subagents')?.namesOf(agent).self || agent.id; } catch { return agent.id; } })()}：` : '';
+    const label = this.harnessLabel(harness);
+    const who = teammate ? `队友 ${(() => { try { return this.ctx.get('subagents')?.namesOf(agent).self || agent.id; } catch { return agent.id; } })()}（${label}）` : '';
+    // An approval names who asks and what for; the Harness's own wording, often a bare path or command, is the detail.
     const questions = interaction.type === 'approval' ? [{
-      id: 'approval', question: who + interaction.title, ...(interaction.description === undefined ? {} : { detail: interaction.description }),
+      id: 'approval', question: `${who || `${label} `}请求${APPROVAL_ACTIONS[interaction.action ?? ''] ?? '授权'}`,
+      detail: [interaction.title, interaction.description].filter(Boolean).join('\n'),
       options: interaction.actions.map(action => ({ label: action.label })),
     }] : interaction.questions.map(question => ({
-      id: question.id, question: who + question.prompt,
+      id: question.id, question: who ? `${who}：${question.prompt}` : question.prompt,
       ...(question.type === 'choice' ? { options: question.options.map(option => ({ label: option.label,
         ...(option.description === undefined ? {} : { description: option.description }) })), multiSelect: question.multiple } : {}),
     }));

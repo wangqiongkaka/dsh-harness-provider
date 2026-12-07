@@ -1,5 +1,17 @@
 # Harness 能力补齐
 
+## 审批弹窗说明是谁在请求、请求做什么（2026-12-08）
+
+- 起因：用户的手机截图里，Lead 收到的队友审批是“队友 review-settings：File ../../deepseek-harness/…/package.json”，说明里只有一条绝对路径，既看不出是哪个 Harness，也看不出要做什么。排查结果：外部 Harness 的审批一直原样展示它自己的标题（这次是 Antigravity 读取工作区外文件时给的“File <路径>”）和描述，这一点不限于团队模式；团队模式只在前面加了队友名。
+- 改动：ACP 适配器把权限请求的操作种类（ACP tool kind，请求里没有时取同一 `toolCallId` 先前上报的工具调用）记在审批的 `action` 上。runner 把问题写成“谁 请求做什么”：队友是“队友 名称（Harness）请求读取文件”，自己会话里是“Antigravity 请求运行命令”。种类映射为读取文件、修改文件、删除文件、移动文件、搜索文件、运行命令、访问网络、切换权限模式，未知种类显示“请求授权”。Harness 原来的标题和描述移到说明里。队友提出的普通问题写成“队友 名称（Harness）：问题”。
+- 验证：`tests/acp-adapter.test.mjs` 断言审批带上请求里的种类，以及请求没写种类时从先前上报的工具调用补上。`tests/agent-team.test.mjs` 断言：队友审批为“队友 historian（Codex）请求运行命令”；没有种类的只读队友审批为“队友 auditor（Antigravity）请求授权”；Lead 自己的审批为“Codex 请求授权”，原标题都在说明里。恢复旧格式后团队测试失败。全部测试 464 个，402 通过，61 个失败均为已有问题。弹窗由宿主渲染，本次只改了文字，没有做界面截图核对。
+
+## 设置的队友权限优先于 Lead 的只读要求（2026-12-08）
+
+- 起因：用户测试时，在设置中给 Antigravity 设了 `bypassPermissions`、给 Pi 设了 `default`，派出的队友权限却是 `plan`。查看 `~/.dsh/harness-plugin` 的绑定发现，这几个队友都是 Lead 用 `readOnly` 派出的（`delegation.discussion: true`），而原规则是只读队友不受设置影响。
+- 决定（用户选择“设置优先，按普通队友派”）：Harness 在“派发默认设置”中设了权限时，忽略 Lead 的 `readOnly`，按设置的权限派出普通队友（能修改代码、使用任务板和消息，结果照常送回），返回结果带 `note` 告诉 Lead 这不是只读队友。DSH 原生同样处理：设了预设时，`readOnly` 请求不再报错。没设权限的 Harness 仍可派只读队友。工具描述、团队说明、设置页提示和 README 同步更新。
+- 验证：`tests/agent-team.test.mjs` 断言：设了权限的 Claude Code 收到 `readOnly` 请求时，按 `bypassPermissions` 派出，没有只读委派标记，并带提示；没设权限的 Codex 收到 `readOnly` 请求时仍锁在 `read-only`；设了预设的 DSH 原生收到 `readOnly` 请求时按预设派出。去掉覆盖逻辑后该测试失败。全部测试 464 个，402 通过，61 个失败均为已有问题；类型检查只有已知的宿主版本错误。
+
 ## DSH 原生加入派发设置（2026-12-08）
 
 - 需求：用户指出原生 DSH 与其他 Harness 地位相同，既可以当 Lead，也可以当队友，团队协作的后台设置应同样包含它（取代上一条把 DSH 原生排除在外的做法）。

@@ -1862,10 +1862,13 @@ class AcpSession implements HarnessSession {
       ...(params.toolCall.locations ?? []).map(location => location.path).slice(0, 5)].filter((value): value is string => !!value).join('\n');
     // pi-acp forwards an extension's `ui.select` with every option marked allow_once; the gate extension offers
     // allow first and refuse after, so the Host sees the refusal for what it is.
+    // The request names its kind, or the tool call it gates was announced with one.
+    const action = params.toolCall.kind ?? active.announced.get(params.toolCall.toolCallId)?.kind;
     const choices = record(params.toolCall.rawInput).method === 'select' && this.#profile.permissionModes
       ? params.options.map((option, index) => ({ ...option, kind: index === 0 ? 'allow_once' as const : 'reject_once' as const })) : params.options;
     const interaction: HostApprovalInteraction = {
-      type: 'approval', interactionId: hostInteractionIdSchema.parse(randomUUID()), turnId: active.hostId, title, ...(description ? { description } : {}), subject: { type: 'nativeAction' },
+      type: 'approval', interactionId: hostInteractionIdSchema.parse(randomUUID()), turnId: active.hostId, title, ...(description ? { description } : {}),
+      ...(action ? { action } : {}), subject: { type: 'nativeAction' },
       actions: choices.map(option => ({ id: option.optionId, label: option.name,
         effect: option.kind === 'allow_once' ? 'allowOnce' : option.kind === 'allow_always' ? 'allowAlways' : option.kind === 'reject_once' ? 'denyOnce' : 'denyAlways' })),
     };

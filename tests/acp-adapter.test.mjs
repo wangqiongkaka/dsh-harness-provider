@@ -113,7 +113,9 @@ const app = agent({ name: 'peer' })
       await reply('auth updated'); return end();
     }
     if (text === 'approve' || text === 'approve-air') {
-      const answer = await client.request('session/request_permission', { sessionId, toolCall: { toolCallId: 'call-1', title: 'Run npm test', kind: 'execute', status: 'pending', rawInput: { command: 'npm test' } },
+      // AIR names no kind on the request; the tool call it gates was announced with one.
+      if (text === 'approve-air') await update({ sessionUpdate: 'tool_call', toolCallId: 'call-1', title: 'Read notes', kind: 'read', status: 'pending', rawInput: {} });
+      const answer = await client.request('session/request_permission', { sessionId, toolCall: { toolCallId: 'call-1', title: 'Run npm test', ...(text === 'approve' ? { kind: 'execute' } : {}), status: 'pending', rawInput: { command: 'npm test' } },
         options: [{ optionId: 'allow-once', name: 'Yes', kind: 'allow_once' }, { optionId: 'allow-session', name: 'Yes, this session', kind: 'allow_always' }, { optionId: 'reject', name: 'No', kind: 'reject_once' }], _meta: text === 'approve-air' ? { jetbrains: { air: { version: 1, permission: { version: 1, title: 'x'.repeat(500), description: 'AIR reason' } } } } : { permission: { version: 1, title: 'Run command?', description: 'Reason: tests' } } });
       note({ permission: answer });
       await reply('approved:' + answer.outcome.optionId); return end();
@@ -794,7 +796,7 @@ test('permissions, forms (secret + custom answers), URL steps, failures and tool
     value(await session.execute({ type: 'turn.start', turnId: 'host-a', input: [{ type: 'text', text: 'approve' }] }));
     assert.equal((await f.notes()).find(note => note.new).new._meta, undefined);
     let pending = await interaction(output);
-    assert.equal(pending.type, 'approval'); assert.equal(pending.title, 'Run command?'); assert.equal(pending.description, 'Reason: tests\nnpm test');
+    assert.equal(pending.type, 'approval'); assert.equal(pending.title, 'Run command?'); assert.equal(pending.description, 'Reason: tests\nnpm test'); assert.equal(pending.action, 'execute');
     assert.deepEqual(pending.actions.map(action => [action.id, action.effect]), [['allow-once', 'allowOnce'], ['allow-session', 'allowAlways'], ['reject', 'denyOnce']]);
     assert.equal((await session.execute({ type: 'interaction.respond', interactionId: pending.interactionId, response: { type: 'approval', actionId: 'bogus' } })).ok, false);
     value(await session.execute({ type: 'interaction.respond', interactionId: pending.interactionId, response: { type: 'approval', actionId: 'allow-session' } }));
@@ -1397,7 +1399,7 @@ test('AIR permissions preserve full presentation titles and auth pushes reach th
     value(await session.execute({ type: 'turn.start', turnId: 'permission-air', input: [{ type: 'text', text: 'approve-air' }] }));
     const pending = await interaction(output);
     assert.equal(pending.title, 'x'.repeat(500));
-    assert.ok(pending.description.startsWith('AIR reason'));
+    assert.ok(pending.description.startsWith('AIR reason')); assert.equal(pending.action, 'read');
     value(await session.execute({ type: 'interaction.respond', interactionId: pending.interactionId, response: { type: 'approval', actionId: 'reject' } }));
     await until(output, 'turn.completed');
     value(await session.execute({ type: 'turn.start', turnId: 'auth', input: [{ type: 'text', text: 'auth' }] }));

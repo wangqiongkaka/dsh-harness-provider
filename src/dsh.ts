@@ -364,7 +364,8 @@ export class HarnessService extends TypertRemoteService {
       this.harnessQuotas.get(harness)?.reset();
     }, (harness, account) => this.harnessQuota(harness)?.supply(accountQuota(account, harness), this.kindOf(harness) === 'pi' || this.kindOf(harness) === 'codex'),
     harness => this.kindOf(harness),
-    () => (['dsh', ...this.availableExternalHarnesses()] as const).filter(id => !settings().dispatchModels?.[id]?.disabled).map(id => ({ id, label: this.labelOf(id) })));
+    () => (['dsh', ...this.availableExternalHarnesses()] as const).filter(id => !settings().dispatchModels?.[id]?.disabled).map(id => ({ id, label: this.labelOf(id) })),
+    id => this.labelOf(id));
     const queuedTurns = new QueuedTurns(ctx, this.bindings, () => this.stopped);
     ctx.effect(() => ctx.typert.register({ package: contribution.package, face: 'host', schemas: [], invocations: contribution.descriptors, model: { services: [], events: [], objects: [] } }), 'harness: Remote contracts');
     ctx.effect(() => async () => {
@@ -405,7 +406,7 @@ export class HarnessService extends TypertRemoteService {
     ctx.inject(['tools'], scope => {
       // Hosts with step-time conditions show it only while Team mode is on; older ones ignore the option, and execute still checks.
       (scope.tools.register as (tool: unknown, options?: unknown) => () => void)(defineTool({
-        name: TEAMMATE_TOOL, description: '智能体团队协作开启时，派出一名可继续的队友加入当前团队。harness 可选 dsh（DSH 原生）或已安装的外部 Harness；队友能修改代码，权限按设置中该 Harness 的队友权限（未设置时沿用当前会话），与团队共用同一工作目录。返回的 name 用于 send_message、list_agents 和任务负责人。队友完成后结果会自动送回；需要它继续时用 send_message。可按分工复杂度填写 model 与 thinking（先用 harness_models 查询），省略时按设置中该 Harness 的派发模型。只做调研、评审时设 readOnly：外部队友只读，不能使用任务板、消息或派出队友，结果自动送回，由你代为更新任务板。改动可能与其他人冲突时设 worktree：外部队友在独立 worktree 中修改，每轮结束后由用户在你的会话中决定是否合并，合并或放弃后该队友不能继续。二者不能同时设置。',
+        name: TEAMMATE_TOOL, description: '智能体团队协作开启时，派出一名可继续的队友加入当前团队。harness 可选 dsh（DSH 原生）或已安装的外部 Harness；队友能修改代码，权限按设置中该 Harness 的队友权限（未设置时沿用当前会话），与团队共用同一工作目录。返回的 name 用于 send_message、list_agents 和任务负责人。队友完成后结果会自动送回；需要它继续时用 send_message。可按分工复杂度填写 model 与 thinking（先用 harness_models 查询），省略时按设置中该 Harness 的派发模型。只做调研、评审时设 readOnly：外部队友只读，不能使用任务板、消息或派出队友，结果自动送回，由你代为更新任务板；用户在设置中为该 Harness 指定了队友权限时 readOnly 不生效，按该权限派出普通队友。改动可能与其他人冲突时设 worktree：外部队友在独立 worktree 中修改，每轮结束后由用户在你的会话中决定是否合并，合并或放弃后该队友不能继续。二者不能同时设置。',
         parameters: { harness: { type: 'string', required: true, enum: ['dsh', ...this.registeredExternalHarnesses()] }, task: { type: 'string', required: true },
           name: { type: 'string' }, model: { type: 'string' }, thinking: { type: 'string' }, readOnly: { type: 'boolean' }, worktree: { type: 'boolean' } },
         output: { schema: { type: 'string' }, render: (_args, text) => [{ type: 'text', text }] },
@@ -892,8 +893,11 @@ export class HarnessService extends TypertRemoteService {
    * Start a continuable Team child. An external Harness child is bound before it exists, so its first step already runs
    * there; it starts in the Harness's permission set in Settings, else inherits the Lead's, and shares the Lead's working directory.
    */
-  async spawnTeammate(parent: Agent, raw: unknown, signal: AbortSignal): Promise<{ name: string; sessionId: string; harness: string }> {
-    const request = teammateRequest.parse(raw);
+  async spawnTeammate(parent: Agent, raw: unknown, signal: AbortSignal): Promise<{ name: string; sessionId: string; harness: string; note?: string }> {
+    const asked = teammateRequest.parse(raw);
+    // A permission the user set for this Harness wins over the Lead's read-only pick: the teammate starts as an ordinary one in it.
+    const overridden = !!asked.readOnly && !!this.settings().dispatchPermissions?.[asked.harness];
+    const request = overridden ? { ...asked, readOnly: false } : asked;
     if (!teamEnabled(parent)) throw new Error('智能体团队协作未开启；请让用户在模型菜单中开启后再试');
     const subagents = this.ctx.get('subagents');
     if (!subagents?.getProvider('spawn')?.prepareContinuable) throw new Error('DSH 子智能体服务不可用');
@@ -950,7 +954,8 @@ export class HarnessService extends TypertRemoteService {
         // The host starts a child in its parent's DSH directory, which for a worktree Lead is the source checkout, not where it works.
         ...(parentBinding?.delegation?.worktree ? { cwd } : {}), ...(agentOptions ? { agentOptions } : {}),
         ...(() => { const maxDepth = subagents.resolveMaxDepth(undefined); return maxDepth === undefined ? {} : { maxDepth }; })() });
-      return { name: started.name, sessionId: childId, harness: request.harness };
+      return { name: started.name, sessionId: childId, harness: request.harness,
+        ...(overridden ? { note: '用户在设置中为该 Harness 指定了队友权限，已按该权限派出普通队友，不是只读队友；它能修改代码、使用任务板和消息' } : {}) };
     } catch (error) {
       this.teammatePresets.delete(childId);
       // Only a child that never came to exist loses its binding; one that did keeps running where it was bound.
