@@ -3,8 +3,55 @@ import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { AcpAdapter } from '../dist/acp-adapter.js';
 import { claudeProfile } from '../dist/acp-profiles.js';
 import { defaultSettings } from '../dist/settings.js';
+
+test('Ducc 恢复原会话时以目标模型启动，不再发送会被启动策略拒绝的会话内切换', { skip: process.platform === 'win32', timeout: 20_000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'ducc-resume-'));
+  const cli = join(root, 'ducc');
+  const capture = join(root, 'launch.json');
+  const nativeSessionId = '66a4ef57-abff-4472-98b1-022673567990';
+  const old = 'auto-内部', target = 'GLM-5.3-Flash';
+  await writeFile(cli, `#!${process.execPath}
+const fs = require('node:fs');
+const args = process.argv.slice(2);
+if (args[0] === 'auth') { console.log(JSON.stringify({ loggedIn: true })); process.exit(0); }
+const flag = name => args.includes(name) ? args[args.indexOf(name) + 1] : args.find(arg => arg.startsWith(name + '='))?.slice(name.length + 1) ?? null;
+const launch = { resume: flag('--resume'), model: flag('--model'), switches: [] };
+const capture = () => fs.writeFileSync(${JSON.stringify(capture)}, JSON.stringify(launch));
+capture();
+require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+  const { type, request, request_id } = JSON.parse(line);
+  if (type !== 'control_request') return;
+  let response;
+  if (request.subtype === 'initialize') response = { commands: [], models: [
+    { value: \`${old}\`, displayName: \`${old}\`, description: '' },
+    { value: \`${target}[1m]\`, displayName: \`${target}\`, description: '' },
+  ], account: {} };
+  if (request.subtype === 'set_model') {
+    launch.switches.push(request.model); capture();
+    console.log(JSON.stringify({ type: 'control_response', response: { subtype: 'error', request_id, error: 'PreModelSwitch: 启动策略不允许切换' } }));
+    return;
+  }
+  console.log(JSON.stringify({ type: 'control_response', response: { subtype: 'success', request_id, response: response ?? {} } }));
+});
+`);
+  await chmod(cli, 0o755);
+  const environment = { HOME: root, PATH: process.env.PATH, SHELL: '/bin/false' };
+  const profile = claudeProfile({ harnessId: 'ducc', command: cli, configDir: root, environment,
+    comateModels: { models: async () => [{ model: old }, { model: target }] } });
+  const adapter = new AcpAdapter({ profile, environment });
+  try {
+    const result = await adapter.open({ kind: 'resume', cwd: root, model: { id: target }, nativeRef: { harnessId: 'ducc', nativeSessionId, formatVersion: 1 } });
+    assert.deepEqual(JSON.parse(await readFile(capture, 'utf8')), { resume: nativeSessionId, model: target, switches: [] });
+    assert.equal(result.ok, true, JSON.stringify(result));
+    assert.equal(result.value.initialState.effectiveModel.id, target);
+  } finally {
+    await adapter.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
 
 test('Claude sessions keep the Artifact tool enabled', () => {
   const { env } = claudeProfile({ command: process.execPath, environment: {} }).spawn({});
