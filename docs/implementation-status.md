@@ -1,5 +1,18 @@
 # Harness 能力补齐
 
+## DSH 原生加入派发设置（2026-12-08）
+
+- 需求：用户指出原生 DSH 与其他 Harness 地位相同，既可以当 Lead，也可以当队友，团队协作的后台设置应同样包含它（取代上一条把 DSH 原生排除在外的做法）。
+- 实现：设置页“派发默认设置”的第一行改为 DSH 原生，带开关、模型、推理强度和权限，与外部 Harness 行一致。`dispatchModels` RPC 接受 `dsh`，模型来自宿主 `llm`（id 为 `provider/model`，推理强度用宿主的 effort id），默认项为宿主默认模型，权限列表为宿主的权限预设（`danger-full-access` 标为危险，内置预设显示中文名）。DSH 没有“沿用上次选择”，未设置即宿主默认。`harness_teammate` 派出 DSH 原生队友时：设置关闭则拒绝；权限优先用设置中的预设（Lead 为原生或外部都生效；预设失效时报错），未设置时保持原行为；模型按 Lead 指定、设置、宿主默认的顺序决定，通过宿主 `startActivation` 的 `agentOptions` 传给子会话（provider 不支持时，Lead 显式指定会报错，来自设置的值则忽略）。`harness_models` 和会话 CLI 的 `models` 也列出 DSH 原生；外部成员的团队说明在 DSH 原生被关闭时不再提供它。只读和独立 worktree 队友仍只支持外部 Harness。
+- 限制：原生 Lead 仍能直接使用宿主自带的 `subagent` 工具派出原生子会话，这条路径不经过插件，不受上述设置约束；要约束它需要改宿主。
+- 验证：`tests/agent-team.test.mjs` 注册假 LLM 适配器，从宿主真实创建的子会话读取模型，断言以下几点：Lead 指定的模型和强度生效；设置的模型生效，Lead 指定会覆盖设置，模型不支持的强度被丢弃；不存在的模型或强度报错；设置的预设在外部 Lead 和原生 Lead 下都生效，原生 Lead 未设置时不设预设；失效预设报错；关闭后拒绝派出，`harness_models` 和团队说明也不再列出 DSH。令模型设置失效后该测试失败。`available-harnesses`、`plugin-mentions` 按新行为更新了断言（模型目录包含 dsh，设置页多一个开关）。全部测试 464 个，与基线相比没有新增失败（`harness-running-status` 的 3 条在改动前的代码上同样失败，是已有问题）。无界面浏览器桌面探针：DSH 原生显示为第一行；权限菜单为 跟随 Lead / 只读 / 工作区可写 / 完全访问；选择后芯片显示“Default · Full access”；390 px 深色窄屏没有横向溢出。隔离环境没有配置模型，模型列表只有“默认”。
+
+## 队友权限按 Harness 配置（2026-12-08）
+
+- 需求：用户要求在团队协作的后台设置中为每个 Harness 配置权限。按“固定启动权限，默认跟随 Lead”实现（在派发菜单里加一项，未设置时行为与原来相同）。（DSH 原生最初不在范围内，已被下文“DSH 原生加入派发设置”取代。）
+- 实现：新增设置 `dispatchPermissions`（Harness id 对应模式 id）。没有并入 `dispatchModels` 条目，因为条目存在与否已经区分“沿用上次选择”和“Harness 默认”，放进去会让只设权限的 Harness 悄悄改用默认模型。`spawnTeammate` 对可写队友优先使用这个设置，可以比 Lead 更宽：这是用户在设置里显式选择的，远程连接本来也能通过 `selectPermission` 给会话选危险模式，所以不算新的提权途径。只读队友仍锁在讨论模式。所选模式已不在 Harness 的模式列表中时，派出会报错并指向设置，不会静默退回。设置页“派发默认设置”（原名“派发默认模型”）的选择菜单增加“权限”一项：默认“跟随 Lead”，危险模式带盾牌图标，选中的模式显示在芯片上；只提供一种模式或不提供模式的 Harness 不显示这一项。该项保存失败时，错误提示显示在同一行。团队说明和 `harness_teammate` 工具描述同步改写。
+- 验证：`tests/agent-team.test.mjs` 断言以下几点：设置后，可写队友按设置模式启动，即使比 Lead 更宽；只读队友仍是 `plan`；其他 Harness 和未设置时跟随 Lead；设置失效的模式时派出报错。令设置失效后，该测试失败（断言抛错后收尾超时）。全部测试 464 个，402 通过，61 个失败与基线一致；类型检查只有已知的宿主版本错误。无界面浏览器桌面探针（App 内置 CLI，Codex 使用 fixture 模型，英文界面）：菜单出现 Permissions / Follow Lead 及 Codex 的四种模式；选择 Full access 后芯片显示“Last pick · Full access”，改回 Follow Lead 后恢复；390 px 深色窄屏没有横向溢出。
+
 ## 队友权限申请转到 Lead 弹窗（2026-12-08）
 
 - 起因：用户问只读队友遇到授权被拒（Antigravity 因此中止整轮）时，能否直接弹窗提权。调查后发现问题不限于只读队友：宿主 `userQuestions.ask` 遇到子会话一律抛 `DELEGATED_CALLER`（宿主自己的插件遇到这种情况也只是拒绝，比如 `dsh-cua` 的 `APP_APPROVAL_UNAVAILABLE`）。runner 原先在队友自己的会话里提问，提问失败后取消这一轮，所以只要 Lead 的权限模式会逐条询问，可写的外部队友一申请权限这一轮就失败（测试在旧代码上复现）。

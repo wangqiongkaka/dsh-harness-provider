@@ -8,7 +8,7 @@ import { join, resolve } from 'node:path';
 import { Context, Service } from '@deepseek-ai/cordis';
 import Typert from '@deepseek-ai/dsh-typert-registry';
 import Agents from '@deepseek-ai/dsh-agent';
-import Llm, { createUserMessage } from '@deepseek-ai/dsh-llm';
+import Llm, { LlmAdapter, createUserMessage } from '@deepseek-ai/dsh-llm';
 import Sessions from '@deepseek-ai/dsh-session';
 import Projections from '@deepseek-ai/dsh-session-projection';
 import Prompt from '@deepseek-ai/dsh-system-prompt';
@@ -55,7 +55,7 @@ test('an external Harness Lead runs a Team of external and native teammates thro
   const failure = (env, value) => cli(env, value).then(() => assert.fail('expected rejection'), error => JSON.parse(error.stdout).error);
   // What each external member does in its turn, keyed by the text that opens it.
   const scripts = [];
-  let dispatchModels = {};
+  let dispatchModels = {}, dispatchPermissions = {};
   // Every subagent child the host has made; it unloads one once it settles idle.
   const subagentIds = new Set();
   // Like the host's question service: only a live ordinary Session asks.
@@ -125,7 +125,7 @@ test('an external Harness Lead runs a Team of external and native teammates thro
     } }); ctx.provide('fileUploads', {}); ctx.provide('workspaceRegistry', { list: () => [] });
     ctx.provide('permissionPresets', { names: ['read-only', 'workspace-write'], current: () => 'read-only', resolve: name => ({ sandbox: name }), set: (session, name) => presetSets.push([session.id, name]) });
     await ctx.plugin({ inject, apply(scope) { new HarnessService(scope, join(root, 'bindings'), { codex: adapter('codex', ['read-only', 'agent', 'agent-full-access']),
-      'claude-code': adapter('claude-code', ['default', 'plan', 'auto', 'bypassPermissions']), antigravity: adapter('antigravity', ['default', 'plan']) }, () => ({ ...defaultSettings(), dispatchModels })); } });
+      'claude-code': adapter('claude-code', ['default', 'plan', 'auto', 'bypassPermissions']), antigravity: adapter('antigravity', ['default', 'plan']) }, () => ({ ...defaultSettings(), dispatchModels, dispatchPermissions })); } });
     // Native members never reach a model in this test.
     const nativeInputs = [];
     ctx.on('agent/pre-step', async (payload, next) => {
@@ -170,6 +170,7 @@ test('an external Harness Lead runs a Team of external and native teammates thro
     // The teammate's own turn runs on Codex, sees the Team hint, and works the board under its own name.
     const coderTurn = await waitFor(() => turns.find(turn => turn.text.includes('Fix the parser')), 'the teammate turn');
     assert.match(coderTurn.text, /智能体团队协作已开启/);
+    assert.match(coderTurn.open.input.instructions, /harness 可选 dsh（DSH 原生）或外部 Harness：/, 'DSH native is offered to an external member like any Harness');
     // The host refuses generic routing for subagent children; the composer still reads the teammate's own Harness.
     assert.equal((await h.state({ sessionId: coder.sessionId })).harness, 'codex');
     assert.ok(coderTurn.open.env.DSH_DELEGATE_TOKEN);
@@ -227,7 +228,41 @@ test('an external Harness Lead runs a Team of external and native teammates thro
     assert.equal((await h.state({ sessionId: native.sessionId })).harness, 'dsh');
     assert.equal(await h.bindings.read(native.sessionId), undefined, 'reading a native teammate never binds it');
     assert.deepEqual(presetSets.find(([id]) => id === native.sessionId), [native.sessionId, 'workspace-write']);
-    assert.match(await failure(leadEnv, { tool: 'harness_teammate', arguments: { harness: 'dsh', task: 'x', model: 'm' } }), /不能单独指定模型/);
+    // DSH native is dispatched like any Harness: the host's models and efforts, a picked or set model on the child the host creates,
+    // its presets from Settings, and its own switch.
+    const llm = ctx.llm, original = { listProviders: llm.listProviders, listModels: llm.listModels, resolveModelInfo: llm.resolveModelInfo };
+    llm.listProviders = () => [{ id: 'fixture', name: 'Fixture' }];
+    llm.listModels = async () => [{ id: 'big', name: 'Big' }, { id: 'small', name: 'Small' }];
+    const reasoning = model => model === 'big' ? { reasoning: { efforts: [{ id: 'low', name: 'Low' }, { id: 'high', name: 'High' }], defaultEffort: 'low' } } : {};
+    llm.resolveModelInfo = async (_provider, model) => reasoning(model);
+    // The host checks a child's provider has an adapter; native members never reach a model here.
+    const unregister = llm.registerAdapter(['fixture'], new (class extends LlmAdapter { async resolveModel(provider, model) { return { provider, id: model, name: model, ...reasoning(model) }; } async *stream() {} })());
+    const nativeChild = async args => {
+      const { sessionId } = await cli(leadEnv, { tool: 'harness_teammate', arguments: { harness: 'dsh', task: 'Check the native start', ...args } });
+      const child = await waitFor(() => ctx.agents.get(sessionId), 'the native teammate');
+      const model = child.model.current();
+      return [sessionId, model && [model.provider, model.model, model.reasoningEffort]];
+    };
+    const view = await h.dispatchModels({ harness: 'dsh' });
+    assert.deepEqual(view.models.map(model => [model.id, model.thinkingOptionIds]), [['fixture/big', ['low', 'high']], ['fixture/small', []]]);
+    assert.deepEqual(view.permissionModes.map(mode => mode.id), ['read-only', 'workspace-write']);
+    assert.match(await failure(leadEnv, { tool: 'harness_teammate', arguments: { harness: 'dsh', task: 'x', model: 'm' } }), /没有模型 m/);
+    assert.deepEqual((await nativeChild({ model: 'fixture/big', thinking: 'high' }))[1], ['fixture', 'big', 'high']);
+    assert.match(await failure(leadEnv, { tool: 'harness_teammate', arguments: { harness: 'dsh', task: 'x', model: 'fixture/small', thinking: 'high' } }), /没有推理强度 high/);
+    dispatchModels = { dsh: { model: 'fixture/big', thinking: 'high' } };
+    assert.deepEqual((await nativeChild({}))[1], ['fixture', 'big', 'high']);
+    assert.deepEqual((await nativeChild({ model: 'fixture/small' }))[1].slice(0, 2), ['fixture', 'small'], 'a pick overrides the setting, dropping a level the model lacks');
+    dispatchModels = {}; dispatchPermissions = { dsh: 'read-only' };
+    const [presetChild] = await nativeChild({});
+    assert.deepEqual(presetSets.find(([id]) => id === presetChild), [presetChild, 'read-only'], 'the preset set in Settings wins over the mapped one');
+    dispatchPermissions = { dsh: 'gone' };
+    assert.match(await failure(leadEnv, { tool: 'harness_teammate', arguments: { harness: 'dsh', task: 'x' } }), /指定的队友权限 gone 已不可用/);
+    dispatchPermissions = {}; dispatchModels = { dsh: { disabled: true } };
+    assert.match(await failure(leadEnv, { tool: 'harness_teammate', arguments: { harness: 'dsh', task: 'x' } }), /已在设置中关闭派发/);
+    assert.equal((await h.delegationModels('lead')).dsh, undefined);
+    dispatchModels = {};
+    assert.deepEqual((await h.delegationModels('lead')).dsh.models[0], { id: 'fixture/big', label: 'Big', thinking: ['low', 'high'] });
+    Object.assign(llm, original); (unregister.dispose ?? unregister)();
     assert.match(await failure(leadEnv, { tool: 'harness_teammate', arguments: { harness: 'opencode', task: 'x' } }), /must be one of/);
     // A start the host refuses leaves no binding behind for a child that never existed.
     const removed = [], remove = h.bindings.remove.bind(h.bindings);
@@ -243,6 +278,14 @@ test('an external Harness Lead runs a Team of external and native teammates thro
     await ctx.agentTeams.setEnabled(nativeLead, true);
     if (ctx.tools.resolve) assert.equal(await offered(), true);
     assert.ok(ctx.tools.get('harness_teammate', nativeLead));
+    const nativeTeammate = async () => JSON.parse(await ctx.tools.get('harness_teammate', nativeLead).execute({ harness: 'dsh', task: 'Help the native Lead' }, { agent: nativeLead, signal: AbortSignal.timeout(5000) })).sessionId;
+    const unsetChild = await nativeTeammate();
+    assert.equal(presetSets.find(([id]) => id === unsetChild), undefined, 'unset under a native Lead leaves the host to hand its policy down');
+    dispatchPermissions = { dsh: 'read-only' };
+    const setChild = await nativeTeammate();
+    await waitFor(() => presetSets.find(([id]) => id === setChild), 'the preset applied');
+    assert.deepEqual(presetSets.find(([id]) => id === setChild), [setChild, 'read-only']);
+    dispatchPermissions = {};
     scripts.push({ when: 'Write the docs', run: async () => 'docs written' });
     const writer = JSON.parse(await ctx.tools.get('harness_teammate', nativeLead).execute({ harness: 'codex', task: 'Write the docs' }, { agent: nativeLead, signal: AbortSignal.timeout(5000) }));
     assert.equal((await h.bindings.read(writer.sessionId)).harness, 'codex');
@@ -372,13 +415,27 @@ test('an external Harness Lead runs a Team of external and native teammates thro
     dispatchModels = { codex: { model: 'm2' } };
     assert.equal((await h.dispatchModels({ harness: 'codex' })).defaultModel.id, 'm1');
     // A Harness switched off in Settings cannot join the Team, and a member started meanwhile is not offered it.
-    dispatchModels = { codex: { model: 'm1', disabled: true } };
+    dispatchModels = { codex: { model: 'm1', disabled: true }, dsh: { disabled: true } };
     assert.match(await failure(leadEnv, { tool: 'harness_teammate', arguments: { harness: 'codex', task: 'x' } }), /已在设置中关闭派发/);
     const opened = opens.length;
     await cli(leadEnv, { tool: 'harness_teammate', arguments: { harness: 'claude-code', task: 'Check the offer' } });
     const offer = (await waitFor(() => opens.slice(opened).find(open => open.harness === 'claude-code'), 'the teammate opens')).input.instructions;
-    assert.match(offer, /Claude Code（claude-code）/); assert.doesNotMatch(offer, /Codex（codex）/);
+    assert.match(offer, /Claude Code（claude-code）/); assert.doesNotMatch(offer, /Codex（codex）/); assert.doesNotMatch(offer, /dsh（DSH 原生）/);
     dispatchModels = {};
+
+    // Teammate permission in Settings: a writable teammate starts in it, even wider than the Lead's; a read-only one stays
+    // locked; another Harness and an unset one follow the Lead; a mode the Harness no longer offers is refused, not dropped.
+    const permissionOf = async args => (await h.bindings.read((await cli(leadEnv, { tool: 'harness_teammate', arguments: { task: 'Check the permission', ...args } })).sessionId)).permission;
+    const following = await permissionOf({ harness: 'claude-code' });
+    assert.notEqual(following, 'bypassPermissions');
+    dispatchPermissions = { 'claude-code': 'bypassPermissions' };
+    assert.equal(await permissionOf({ harness: 'claude-code' }), 'bypassPermissions');
+    assert.equal(await permissionOf({ harness: 'claude-code', readOnly: true }), 'plan');
+    assert.equal(await permissionOf({ harness: 'codex' }), 'agent');
+    dispatchPermissions = { codex: 'gone' };
+    assert.match(await failure(leadEnv, { tool: 'harness_teammate', arguments: { harness: 'codex', task: 'x' } }), /指定的队友权限 gone 已不可用/);
+    dispatchPermissions = {};
+    assert.equal(await permissionOf({ harness: 'claude-code' }), following);
 
     // A host guard on a Team tool refuses an external member's call as it would a DSH member's.
     const unguard = ctx.tools.guard(exec => exec.name === 'team_task_create' ? 'blocked by policy' : undefined);

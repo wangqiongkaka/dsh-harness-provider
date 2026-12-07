@@ -162,8 +162,8 @@ Pi 没有原生 ACP，插件随包提供社区适配器 [`pi-acp`](https://githu
 在模型菜单中打开宿主的 **启用智能体团队协作** 后，当前会话成为团队的 Lead，直接用自然语言说明分工即可。Lead 可以是 DSH 原生会话，也可以是 Codex、Claude Code、Antigravity、Pi、OpenCode 或自定义 Harness 会话：
 
 - Lead 可派出 DSH 原生或外部 Harness 队友，队友与 DSH 原生子智能体共用任务板与消息；队友完成后结果作为消息送回 Lead，Lead 不轮询。
-- 外部队友可修改代码，权限沿用 Lead 会话，与团队共用工作目录；Lead 应按互不重叠的文件范围分工。
-- Lead 可按每项分工的复杂度为外部队友指定模型与推理强度（先查询可用值）；省略时使用设置中该 Harness 的 **派发默认模型**，未设置时沿用该 Harness 上次的选择。在 **派发默认模型** 中关闭某个 Harness 后，Lead 不能再派出它的队友。
+- DSH 原生与外部 Harness 地位相同，都可以当 Lead，也可以被派成队友。队友可修改代码，与团队共用工作目录；Lead 应按互不重叠的文件范围分工。只读队友和独立 worktree 队友仅支持外部 Harness。队友权限按设置 **派发默认设置** 中该 Harness 的“权限”启动（可比 Lead 更宽），未设置时沿用 Lead 会话的权限；只读队友始终只读。
+- Lead 可按每项分工的复杂度为队友指定模型与推理强度（先查询可用值，DSH 原生的模型写作 `provider/model`）；省略时使用设置中该 Harness 的 **派发默认设置**，未设置时外部 Harness 沿用上次的选择，DSH 原生使用宿主默认模型。在 **派发默认设置** 中关闭某个 Harness 后，Lead 不能再派出它的队友。
 - **队友的权限申请**：宿主不允许子会话弹窗，外部队友（含只读队友）申请权限时，在团队主会话（Lead）中询问并注明是哪个队友，多个申请与 worktree 合并询问依次弹出；Lead 不在运行时能拒绝的自动拒绝。
 - **只读队友**（仅外部 Harness）：只调研或评审，不能使用任务板、消息或继续派出队友，结果自动送回 Lead。只读锁定：Codex 使用真正的只读沙箱；Claude Code 只开放读取、文件搜索和内置网页搜索/抓取工具；Antigravity 使用 `--sandbox` 沙箱与 `plan` 模式（拒绝授权时 agy 会中止整轮）；Pi 只开放 `read`、`grep`、`find`、`ls` 工具；OpenCode 只开放读取和文件搜索。权限申请在 Lead 会话中询问，只能逐次允许或拒绝，不能整段放行；不能切换权限、修改配置或创建会话分支；限制在恢复后继续生效。原始网络与外部 MCP/应用操作不可用；无法安全拒绝或检测到权限变化时停止该会话并报告原因。
 - **独立 worktree 队友**（仅外部 Harness，不能与只读同时开启）：以 Lead 工作目录当前内容（含未提交修改和未被忽略的新文件，不含 `node_modules`、`.env` 等被忽略文件）为起点，在插件数据目录下创建分离的 git worktree，队友在其中工作；工作目录不是 git 仓库时拒绝创建。队友每轮结束且有未合并改动时，在 Lead 会话中询问：**合并并删除 worktree**（三方合并，作为未提交修改应用到主目录，不创建提交、不改动暂存区；有冲突时不应用任何改动并保留 worktree）、**放弃改动并删除 worktree** 或 **暂不处理**（下一轮结束时再问）。合并或删除进行中以及删除后，该队友都不接受新的对话。worktree 队友不能切换工作目录，也不能再派出独立 worktree 队友；它派出的普通队友在同一检出目录中工作。被 git 忽略的新文件（如构建产物）不会合并，询问时会列出，删除 worktree 时一并删除。
@@ -194,7 +194,7 @@ Claude 原生连接丢失或报告会话已结束时，插件会关闭失效连�
 | 会话 | `customHarnessOverrides` 自定义 Harness | 沿用 YAML | 仅在配置了 `customHarnesses` 时显示，保存后立即生效，不需要重载或重启。按自定义项的 `id` 设置 `label`（显示名称，留空沿用 YAML）和 `hidden`（隐藏规则同内置 Harness）；改回 YAML 的值不会留下覆盖。新增、删除自定义项，以及 `command`/`args`/`env`/`configDir`/`dshModels`/`oneApiQuota` 只能在 YAML 的 `customHarnesses` 中修改 |
 | 会话 | `idleCloseSeconds` 空闲回收（秒） | 60 | 下一次空闲扫描 |
 | 会话 | `progressFeedback` / `progressFeedbackText` 是否向外部 Harness（Codex、Claude Code、Antigravity、Pi、OpenCode）注入中文进展反馈说明，及其文本 | 开 / 内置说明 | 原生进程下次启动 |
-| 团队协作 | `dispatchModels` 派发默认模型：每个外部 Harness 一行，带模型与推理强度选择和开关。开关关闭（`disabled: true`）时 Lead 不能派出该 Harness 的队友，团队说明也不再列出它；开启时，队友未指定模型就按这里的选择启动，未设置的 Harness 沿用上次的选择，设置了但没指定模型或强度的部分用 Harness 自身默认 | 全部开启、沿用上次的选择 | 下次派发；团队说明在成员下次启动时更新 |
+| 团队协作 | `dispatchModels` / `dispatchPermissions` 派发默认设置：DSH 原生和每个外部 Harness 各一行，带模型、推理强度、权限选择和开关（DSH 原生的权限即宿主的权限预设，模型来自宿主已配置的模型）。权限（`dispatchPermissions`，按 Harness id 存模式 id）决定可写队友的启动权限，可比 Lead 更宽，菜单中危险模式带盾牌标记；未设置时跟随 Lead；只读队友不受影响；所选模式已不被该 Harness 提供时派出会报错而不是静默改用其他模式；只能选择两种以上模式的 Harness 才显示该项。开关关闭（`disabled: true`）时 Lead 不能派出该 Harness 的队友，团队说明也不再列出它；开启时，队友未指定模型就按这里的选择启动，未设置的 Harness 沿用上次的选择，设置了但没指定模型或强度的部分用 Harness 自身默认 | 全部开启、沿用上次的选择 | 下次派发；团队说明在成员下次启动时更新 |
 | 高级 | `requestTimeoutSeconds` / `sessionLoadTimeoutSeconds` ACP 请求、会话加载与分支超时（秒） | 60 / 120 | 下一次请求 |
 | 高级 | `toolOutputChars` 工具输出（字符） | 64,000 | 下一次使用 |
 | 高级 | `branchContextChars` 分支切换到其他 Harness 时携带的对话记录上限（字符，最多 120,000） | 60,000 | 原生进程下次启动 |

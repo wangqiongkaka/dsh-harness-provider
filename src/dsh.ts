@@ -5,7 +5,7 @@ import { readdir, realpath, stat } from 'node:fs/promises';
 import { Context } from '@deepseek-ai/cordis';
 import { TypertRemoteService, RemoteError } from '@deepseek-ai/dsh-typert-protocol';
 import { SessionId } from '@deepseek-ai/dsh-session';
-import { createSystemMessage, createUserMessage } from '@deepseek-ai/dsh-llm';
+import { createSystemMessage, createUserMessage, type LlmRuntime } from '@deepseek-ai/dsh-llm';
 import type { SessionRequestId } from '@deepseek-ai/dsh-api-session-controller';
 import { defineTool } from '@deepseek-ai/dsh-tools';
 import { brandString } from '@deepseek-ai/dsh-brand';
@@ -364,7 +364,7 @@ export class HarnessService extends TypertRemoteService {
       this.harnessQuotas.get(harness)?.reset();
     }, (harness, account) => this.harnessQuota(harness)?.supply(accountQuota(account, harness), this.kindOf(harness) === 'pi' || this.kindOf(harness) === 'codex'),
     harness => this.kindOf(harness),
-    () => this.availableExternalHarnesses().filter(id => !settings().dispatchModels?.[id]?.disabled).map(id => ({ id, label: this.labelOf(id) })));
+    () => (['dsh', ...this.availableExternalHarnesses()] as const).filter(id => !settings().dispatchModels?.[id]?.disabled).map(id => ({ id, label: this.labelOf(id) })));
     const queuedTurns = new QueuedTurns(ctx, this.bindings, () => this.stopped);
     ctx.effect(() => ctx.typert.register({ package: contribution.package, face: 'host', schemas: [], invocations: contribution.descriptors, model: { services: [], events: [], objects: [] } }), 'harness: Remote contracts');
     ctx.effect(() => async () => {
@@ -405,14 +405,14 @@ export class HarnessService extends TypertRemoteService {
     ctx.inject(['tools'], scope => {
       // Hosts with step-time conditions show it only while Team mode is on; older ones ignore the option, and execute still checks.
       (scope.tools.register as (tool: unknown, options?: unknown) => () => void)(defineTool({
-        name: TEAMMATE_TOOL, description: '智能体团队协作开启时，派出一名可继续的队友加入当前团队。harness 可选 dsh（DSH 原生）或已安装的外部 Harness；外部队友能修改代码，权限沿用当前会话，与团队共用同一工作目录。返回的 name 用于 send_message、list_agents 和任务负责人。队友完成后结果会自动送回；需要它继续时用 send_message。可按分工复杂度填写 model 与 thinking（先用 harness_models 查询），DSH 原生队友不能指定。只做调研、评审时设 readOnly：外部队友只读，不能使用任务板、消息或派出队友，结果自动送回，由你代为更新任务板。改动可能与其他人冲突时设 worktree：外部队友在独立 worktree 中修改，每轮结束后由用户在你的会话中决定是否合并，合并或放弃后该队友不能继续。二者不能同时设置。',
+        name: TEAMMATE_TOOL, description: '智能体团队协作开启时，派出一名可继续的队友加入当前团队。harness 可选 dsh（DSH 原生）或已安装的外部 Harness；队友能修改代码，权限按设置中该 Harness 的队友权限（未设置时沿用当前会话），与团队共用同一工作目录。返回的 name 用于 send_message、list_agents 和任务负责人。队友完成后结果会自动送回；需要它继续时用 send_message。可按分工复杂度填写 model 与 thinking（先用 harness_models 查询），省略时按设置中该 Harness 的派发模型。只做调研、评审时设 readOnly：外部队友只读，不能使用任务板、消息或派出队友，结果自动送回，由你代为更新任务板。改动可能与其他人冲突时设 worktree：外部队友在独立 worktree 中修改，每轮结束后由用户在你的会话中决定是否合并，合并或放弃后该队友不能继续。二者不能同时设置。',
         parameters: { harness: { type: 'string', required: true, enum: ['dsh', ...this.registeredExternalHarnesses()] }, task: { type: 'string', required: true },
           name: { type: 'string' }, model: { type: 'string' }, thinking: { type: 'string' }, readOnly: { type: 'boolean' }, worktree: { type: 'boolean' } },
         output: { schema: { type: 'string' }, render: (_args, text) => [{ type: 'text', text }] },
         execute: async (args, exec) => { if (!exec.agent) throw new Error('派出队友需要来源会话'); return JSON.stringify(await this.spawnTeammate(exec.agent, args, exec.signal)); },
       }), { when: ({ agent }: { agent: Agent }) => teamEnabled(agent) });
       scope.tools.register(defineTool({
-        name: 'harness_models', description: '查询各可用外部 Harness 在当前工作区可用的模型与推理强度，供 harness_teammate 为外部队友填写 model 与 thinking。',
+        name: 'harness_models', description: '查询 DSH 原生和各可用外部 Harness 在当前工作区可用的模型与推理强度，供 harness_teammate 为队友填写 model 与 thinking。',
         parameters: {},
         output: { schema: { type: 'string' }, render: (_args, text) => [{ type: 'text', text }] },
         execute: async (_args, exec) => { if (!exec.agent) throw new Error('查询需要来源会话'); return JSON.stringify(await this.delegationModels(exec.agent.id)); },
@@ -890,7 +890,7 @@ export class HarnessService extends TypertRemoteService {
 
   /**
    * Start a continuable Team child. An external Harness child is bound before it exists, so its first step already runs
-   * there; it inherits the Lead's permission and shares the Lead's working directory.
+   * there; it starts in the Harness's permission set in Settings, else inherits the Lead's, and shares the Lead's working directory.
    */
   async spawnTeammate(parent: Agent, raw: unknown, signal: AbortSignal): Promise<{ name: string; sessionId: string; harness: string }> {
     const request = teammateRequest.parse(raw);
@@ -904,25 +904,34 @@ export class HarnessService extends TypertRemoteService {
     if (!cwd) throw new Error('请先连接工作目录');
     const childId = SessionId(randomUUID());
     let worktree: Awaited<ReturnType<typeof createWorktree>> | undefined;
+    let agentOptions: Awaited<ReturnType<HarnessService['nativeStarting']>>;
+    if (this.settings().dispatchModels?.[request.harness]?.disabled) throw new Error(`${this.labelOf(request.harness)} 已在设置中关闭派发，不能作为队友；请换用其他 Harness，或请用户在设置的“派发默认设置”中开启`);
     if (request.harness === 'dsh') {
-      if (request.model || request.thinking) throw new Error('DSH 原生队友使用宿主模型，不能单独指定模型或推理强度');
       if (request.readOnly || request.worktree) throw new Error('只读队友和独立 worktree 队友仅支持外部 Harness');
-      // A native Lead hands its own policy down; an external Lead's lives in its binding.
-      if (parentBinding) this.teammatePresets.set(childId, this.inheritedPreset(parent, parentBinding));
+      // A preset set in Settings wins; otherwise a native Lead hands its own policy down and an external Lead's lives in its binding.
+      const configured = this.settings().dispatchPermissions?.dsh;
+      if (configured && !this.ctx.get('permissionPresets')?.names.includes(configured)) throw new Error(`设置中为 ${this.labelOf('dsh')} 指定的队友权限 ${configured} 已不可用；请用户在设置的“派发默认设置”中改选`);
+      agentOptions = await this.nativeStarting(request, subagents.getProvider('spawn')?.capabilities?.agentOptions === true);
+      if (configured) this.teammatePresets.set(childId, configured);
+      else if (parentBinding) this.teammatePresets.set(childId, this.inheritedPreset(parent, parentBinding));
     } else {
       if (!this.adapters[request.harness]) throw new Error(this.missingAdapterMessage(request.harness));
       if (!this.isHarnessInstalled(request.harness)) throw new Error(`${this.labelOf(request.harness)} 未安装，请先安装对应 CLI`);
-      if (this.settings().dispatchModels?.[request.harness]?.disabled) throw new Error(`${this.labelOf(request.harness)} 已在设置中关闭派发，不能作为队友；请换用其他 Harness，或请用户在设置的“派发默认模型”中开启`);
       // A nested checkout merges into its parent's, which may already be merged and gone.
       if (request.worktree && parentBinding?.delegation?.worktree) throw new Error('独立 worktree 队友不能再派出独立 worktree 队友；不设 worktree 派出的队友会在同一检出目录中工作');
       const inspection = await this.inspection({ version: 1, sessionId: childId, harness: request.harness, cwd, locked: false });
       if ('error' in inspection) throw new Error(inspection.error);
       // The model starts this child, not the user: an external Lead's mode maps as a Harness switch does, never to a wider automatic one.
       // A read-only teammate takes a discussion's locked mode, and the runner keeps it there as for a discussion.
+      // A mode the user set for this Harness in Settings wins over the Lead's, even when wider; it never unlocks a read-only teammate.
+      const configured = request.readOnly ? undefined : this.settings().dispatchPermissions?.[request.harness];
       const permission = request.readOnly ? DISCUSSION_PERMISSION[this.kindOf(request.harness)!]
+        : configured ? configured
         : parentBinding ? this.mapPermission(parentBinding.harness, parentBinding.permission, this.kindOf(request.harness)!)
         : this.inheritedPermission(parent, undefined, request.harness);
-      if (permission && !inspection.permissionModes?.modes.some(mode => mode.id === permission)) throw new Error(request.readOnly ? '目标 Harness 不支持只读模式' : '目标 Harness 不支持来源会话的权限模式');
+      if (permission && !inspection.permissionModes?.modes.some(mode => mode.id === permission)) throw new Error(request.readOnly ? '目标 Harness 不支持只读模式'
+        : configured ? `设置中为 ${this.labelOf(request.harness)} 指定的队友权限 ${configured} 已不可用；请用户在设置的“派发默认设置”中改选`
+        : '目标 Harness 不支持来源会话的权限模式');
       const starting = await this.startingModel(request.harness, cwd, request, true);
       const mode = permission ?? inspection.permissionModes?.defaultModeId;
       // The Team root, not a teammate that spawned this one, is where a worktree merge is asked.
@@ -939,7 +948,7 @@ export class HarnessService extends TypertRemoteService {
       const started = await subagents.startActivation({ provider: 'spawn', childId, label: `${this.labelOf(request.harness)} · ${request.task.split('\n').find(line => line.trim())!.trim().slice(0, 40)}`,
         ...(request.name ? { name: request.name } : {}), prompt: [{ type: 'text', text: request.task }], parent, signal, delivery: 'parent',
         // The host starts a child in its parent's DSH directory, which for a worktree Lead is the source checkout, not where it works.
-        ...(parentBinding?.delegation?.worktree ? { cwd } : {}),
+        ...(parentBinding?.delegation?.worktree ? { cwd } : {}), ...(agentOptions ? { agentOptions } : {}),
         ...(() => { const maxDepth = subagents.resolveMaxDepth(undefined); return maxDepth === undefined ? {} : { maxDepth }; })() });
       return { name: started.name, sessionId: childId, harness: request.harness };
     } catch (error) {
@@ -1289,7 +1298,65 @@ export class HarnessService extends TypertRemoteService {
   /** The Settings page's dispatch pick: a Harness's catalog with its own defaults, read outside any session. */
   async dispatchModels(raw: unknown) {
     const { harness } = dispatchModelsRequest.parse(raw);
-    return this.modelsView('', harness, homedir());
+    return harness === 'dsh' ? this.nativeModelsView() : this.modelsView('', harness, homedir());
+  }
+
+  /** DSH native models a teammate can start on, each with its reasoning efforts; `id` is what a pick names. */
+  private async nativeModels() {
+    const llm = this.ctx.get('llm') as Pick<LlmRuntime, 'listProviders' | 'listModels' | 'resolveModelInfo'> | undefined;
+    if (!llm) throw new Error('DSH 模型服务不可用');
+    return (await Promise.all(llm.listProviders().map(async provider => Promise.all((await llm.listModels(provider.id)).map(async model => {
+      const info = await llm.resolveModelInfo(provider.id, model.id);
+      return { id: `${provider.id}/${model.id}`, provider: provider.id, model: model.id, label: model.name, resolved: `${provider.name} · ${model.id}`,
+        efforts: (info.reasoning?.efforts ?? []).map(effort => ({ id: String(effort.id), label: effort.name })),
+        defaultEffort: info.reasoning?.defaultEffort === undefined ? null : String(info.reasoning.defaultEffort) };
+    }))))).flat();
+  }
+
+  /** The host's own default selection among the native models. */
+  private nativeDefault(models: Awaited<ReturnType<HarnessService['nativeModels']>>) {
+    const selection = this.ctx.get('agentDefaultModel')?.currentSelection?.();
+    return models.find(model => model.provider === selection?.provider && model.model === selection?.model);
+  }
+
+  /** The DSH row of the Settings dispatch picks: host models and the host's permission presets. */
+  private async nativeModelsView() {
+    const models = await this.nativeModels();
+    const fallback = this.nativeDefault(models);
+    const presets = this.ctx.get('permissionPresets');
+    const efforts = new Map(models.flatMap(model => model.efforts.map(effort => [effort.id, effort] as const)));
+    return { models: models.map(model => ({ id: model.id, label: model.label, resolved: model.resolved, thinkingOptionIds: model.efforts.map(effort => effort.id) })),
+      defaultModel: fallback ? { id: fallback.id, label: fallback.label, resolved: fallback.resolved } : null,
+      thinkingOptions: [...efforts.values()], defaultThinkingOptionId: fallback?.defaultEffort ?? null,
+      permissionModes: (presets?.names ?? []).map(name => ({ id: name, label: presets!.optionOf?.(name).name ?? name, dangerous: presets!.resolve(name).sandbox === 'danger-full-access' })),
+      defaultPermissionModeId: null, configOptions: [], error: null };
+  }
+
+  /**
+   * The host model a DSH teammate starts on, as for an external one: the Lead's pick, else the dispatch setting (a model no
+   * longer offered falls to the host default), a thinking level the model lacks dropped unless the Lead named it. Nothing set
+   * leaves the host's own choice.
+   */
+  private async nativeStarting(pick: z.infer<typeof modelPick>, supported: boolean) {
+    const setting = this.settings().dispatchModels?.dsh;
+    if (!pick.model && !pick.thinking && !setting?.model && !setting?.thinking) return undefined;
+    if (!supported) {
+      if (pick.model || pick.thinking) throw new Error('当前 DSH 版本不能为原生队友指定模型或推理强度');
+      return undefined;
+    }
+    const models = await this.nativeModels();
+    const find = (id?: string) => id ? models.find(model => model.id === id) : undefined;
+    if (pick.model && !find(pick.model)) throw new Error(`DSH 原生没有模型 ${pick.model}；可用模型：${models.map(model => model.id).join('、') || '无'}`);
+    const model = find(pick.model) ?? find(setting?.model) ?? this.nativeDefault(models);
+    if (!model) {
+      if (pick.thinking) throw new Error('找不到 DSH 原生的默认模型，指定推理强度时请同时指定 model');
+      return undefined;
+    }
+    if (pick.thinking && !model.efforts.some(effort => effort.id === pick.thinking)) {
+      throw new Error(`${model.label} 没有推理强度 ${pick.thinking}；可用：${model.efforts.map(effort => effort.id).join('、') || '无'}`);
+    }
+    const thinking = [pick.thinking, setting?.thinking].find(id => id && model.efforts.some(effort => effort.id === id));
+    return { provider: model.provider, model: model.model, ...(thinking ? { reasoningEffort: thinking } : {}) };
   }
 
   private async modelsView(sessionId: string, harness?: Binding['harness'], cwd?: string) {
@@ -1454,14 +1521,17 @@ export class HarnessService extends TypertRemoteService {
     const cwd = (await this.agent(source)).session.header.cwd;
     if (!cwd) throw new Error('请先连接工作目录');
     const targets = this.availableExternalHarnesses();
-    return Object.fromEntries(await Promise.all(targets.map(async harness => {
+    const native = this.settings().dispatchModels?.dsh?.disabled ? [] : [['dsh', await this.nativeModels()
+      .then(models => ({ models: models.map(model => ({ id: model.id, label: model.label, thinking: model.efforts.map(effort => effort.id) })) }),
+        (error: unknown) => ({ error: error instanceof Error ? error.message : String(error) }))] as const];
+    return Object.fromEntries([...native, ...await Promise.all(targets.map(async harness => {
       const catalog = await this.catalog({ version: 1, sessionId: source, harness, cwd, locked: false })
         .catch(error => ({ error: error instanceof Error ? error.message : String(error) }));
       if ('error' in catalog) return [harness, { error: catalog.error }];
       const levels = catalog.thinkingOptions.map(option => option.id);
       return [harness, { models: catalog.models.map(model => ({ id: model.ref.id, label: model.label,
         thinking: model.supportedThinkingOptionIds ? levels.filter(id => model.supportedThinkingOptionIds!.includes(id)) : levels })) }];
-    })));
+    }))]);
   }
 
   async selectModel(raw: unknown) {

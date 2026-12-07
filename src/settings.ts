@@ -49,6 +49,8 @@ export const Config = Schema.object({
   customHarnessOverrides: Schema.dict(customHarnessOverrideSchema).default({}).volatile(),
   /** No entry keeps the Harness's last pick; an entry's missing model or thinking falls to the Harness's own default. */
   dispatchModels: Schema.dict(dispatchModelSchema).default({}).volatile(),
+  /** The permission mode a writable Team teammate starts in, keyed by Harness id; no entry follows the Lead's mode. Read-only teammates stay locked. */
+  dispatchPermissions: Schema.dict(Schema.string()).default({}).volatile(),
   defaultHarness: Schema.string().pattern(/^(?:last|dsh|(?!harness$)[a-z0-9][a-z0-9_-]{0,63})$/).default('last').volatile(),
   idleCloseSeconds: count(5, 60),
   progressFeedback: Schema.boolean().default(true).volatile(),

@@ -441,10 +441,10 @@ test('the Harness settings page follows Agent presets in Settings and renders th
  assert.equal((html.match(/class="hp-set-reset"[^>]*>(<svg.*?<\/svg>)?settingsReset</g)??[]).length,1,'only the overridden field offers a reset');
  assert.match(html,/role="switch" aria-checked="false" aria-label="setting.progressFeedback"/);
  // One settings switch (debug output waits in the folded Advanced group), one "shown" switch per built-in Harness and one
- // dispatch switch per external Harness.
+ // dispatch switch per Harness, DSH native included.
  assert.doesNotMatch(html,/setting\.acpStderr/);
- assert.equal((html.match(/role="switch"/g)??[]).length,12);
- assert.equal((html.match(/aria-label="dispatchEnabled"/g)??[]).length,5);
+ assert.equal((html.match(/role="switch"/g)??[]).length,13);
+ assert.equal((html.match(/aria-label="dispatchEnabled"/g)??[]).length,6);
  assert.match(html,/placeholder="OpenCode"/);
  // Unwritable: every control is disabled and the page says why.
  const readOnly=renderToStaticMarkup(React.createElement(section.component,{useHarnessSettings:select=>select({...snapshot,writable:false}),form,t}));

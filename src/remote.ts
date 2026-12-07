@@ -32,7 +32,7 @@ export const stateSchema = z.object({
 });
 export const selectRequest = address.extend({ harness: selection });
 export const modelRequest = address.extend({ model: z.string().min(1) });
-export const dispatchModelsRequest = z.object({ harness: externalHarness }).strict();
+export const dispatchModelsRequest = z.object({ harness: z.union([z.literal('dsh'), externalHarness]) }).strict();
 export const modelsRequest = address;
 export const thinkingRequest = address.extend({ thinking: z.string().min(1) });
 export const permissionRequest = address.extend({ permission: z.string().min(1) });

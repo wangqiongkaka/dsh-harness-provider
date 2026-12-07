@@ -108,7 +108,7 @@ test('后端仅暴露已安装的 Harness，跳过未安装默认项并从派发
     assert.equal((await h.state({ sessionId: 'remembered-missing' })).harness, 'dsh', '上次记住的未安装 Harness 不自动绑定');
 
     const models = await h.delegationModels('fresh');
-    assert.deepEqual(Object.keys(models), ['claude-code']);
+    assert.deepEqual(Object.keys(models), ['dsh', 'claude-code'], 'DSH native is listed beside the installed external Harnesses');
 
   } finally {
     await ctx.fiber.dispose();

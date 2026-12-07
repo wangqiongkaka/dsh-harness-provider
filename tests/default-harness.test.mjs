@@ -108,7 +108,7 @@ createRoot(document.querySelector('#root')).render(<App />);
     await page.keyboard.press('Escape');
     await expect(menu).toHaveCount(0);
     {
-      const row = page.locator('.hp-set-row').filter({hasText: '派发默认模型'});
+      const row = page.locator('.hp-set-row').filter({hasText: '派发默认设置'});
       const [box, hint, picks] = await Promise.all([row, row.locator('.hp-set-title'), row.locator('.hp-dispatch')].map(item => item.boundingBox()));
       assert.ok(picks.y >= hint.y + hint.height && Math.abs(picks.x - box.x) < 1, '派发默认模型的选择器应在标题下方左对齐');
     }
