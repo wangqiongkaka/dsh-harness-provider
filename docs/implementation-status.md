@@ -7,6 +7,7 @@
 - 外部成员（Lead 或队友）通过 CLI 只能调用白名单内的工具：`harness_teammate`、`team_task_create/list/get/update`、`list_agents`、`send_message`。这些工具都以成员自己的 live Agent 身份调用宿主已注册的同名工具，按步骤准入、负责人名称解析和权限校验都与原生一致。团队关闭后这些调用都会被拒绝；讨论会话不能参与团队。
 - 已确认的决定：队友沿用 Lead 的权限，并按 `mapPermission` 映射：跨 Harness 时只读或计划模式映射为讨论权限，绝不放宽为自动模式；外部 Lead 派出的 DSH 原生队友在 `agent/created` 时设置映射后的预设。全员共用同一个检出目录；worktree 委派会话当 Lead 时，队友使用它的 worktree 目录。普通 `/delegate` 仍然只能由用户发起。
 - 宿主的开关只在原生模型菜单中渲染，所以外部 Harness 根会话的插件模型菜单里加了同款“启用智能体团队协作”开关。它读取宿主的 `agentTeam` 投影，通过 `remote.agentTeams.setEnabled` 保存，保存失败时在菜单里报错；队友子会话不显示这个开关。与宿主不同，关闭时没有二次确认。
+- 宿主拒绝用通用会话路由解析 subagent 子会话（`session "…" is owned by subagent routing`），插件读取队友子会话时改用它的 live Agent，所以队友页面的输入栏与单独使用该 Harness 时一样显示 Harness、模型和权限；插件也不会给子会话绑定默认 Harness。
 - CLI 调用团队工具时使用不会中止的信号，CLI 进程退出不会打断已经开始的工具调用。
 - 外部会话的说明是在进程启动时注入的，而团队开关可能在会话中途变化。所以团队开启时，在每轮输入末尾追加“智能体团队协作已开启”提示；讨论会话和受控会话不追加。
 - 验证：`tests/agent-team.test.mjs` 在本地参考宿主 0.2.3-alpha.3 和从 App 解包的 0.2.2-rc.5 上都通过。覆盖范围包括：关闭时被拒、外部队友继承权限和目录、队友自己的那一轮通过 CLI 认领并完成任务、结果唤醒外部 Lead 和原生 Lead、消息唤醒队友并带发送方、Lead 当前轮进行中派出的队友结果插入同一轮（不取消该轮）、只读 Codex Lead 派出的 Claude Code 队友得到 `plan`、DSH 队友拒绝模型参数、未知 Harness 被拒、原生 Lead 的工具只在团队开启时出现、外部 Lead 派出的原生队友预设、启动失败时清除预写绑定。全量 `npm test` 的失败清单与改动前的 HEAD 相同（67 项既有失败，来自参考宿主版本差异），没有新增失败。最终改动后重跑全量 `npm test`：471 项中 67 项失败，与 HEAD 的失败清单逐条一致。`npm run typecheck` 只剩改动前已存在的错误（`dsh.ts` 的 `sandbox`/`pending`/`lastUsed` 与第 1545 行、`client.tsx` 模型标签槽位、`completion-projection.ts`、`agent-board-view.tsx`），新代码没有引入新错误。

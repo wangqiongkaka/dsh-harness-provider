@@ -844,7 +844,8 @@ export class HarnessService extends TypertRemoteService {
     }
     this.checks.delete(sessionId);
     const nativeDelegation = binding ? undefined : await this.bindings.readDelegated(sessionId);
-    if (binding || nativeDelegation || !this.fresh(agent)) return this.view(binding, Boolean(nativeDelegation), agent.session.snapshotEvents());
+    // A subagent child runs on whatever Harness its parent bound; never give it the default one.
+    if (binding || nativeDelegation || !this.fresh(agent) || agent.session.header.origin === 'subagent') return this.view(binding, Boolean(nativeDelegation), agent.session.snapshotEvents());
     // Initialize only an untouched session; a manual native choice must also survive later state reads.
     return this.bindings.serial(sessionId, async () => {
       const current = await this.bindings.read(sessionId);
@@ -2235,6 +2236,9 @@ export class HarnessService extends TypertRemoteService {
     return !!await this.bindings.read(sessionId);
   }
   private async agent(id: string) {
+    // The host refuses its generic routing for subagent children (Team members among them); read the live child instead.
+    const child = this.ctx.agents.get(SessionId(id));
+    if (child?.session.header.origin === 'subagent') return child;
     const result = await this.ctx.sessionController.resolveAgent(SessionId(id));
     if ('error' in result) throw result.error;
     return result.agent;

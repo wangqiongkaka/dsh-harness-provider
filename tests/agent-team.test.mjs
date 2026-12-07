@@ -78,7 +78,12 @@ test('an external Harness Lead runs a Team of external and native teammates thro
   });
   class Commands extends Service {
     constructor(ctx) { super(ctx, 'sessionController'); }
-    async resolveAgent(id) { const agent = ctx.agents.get(id); return agent ? { agent } : { error: new Error('missing session') }; }
+    // Like the host's session controller: subagent children belong to subagent routing.
+    async resolveAgent(id) {
+      const agent = ctx.agents.get(id);
+      if (agent?.session.header.origin === 'subagent') return { error: new Error(`session "${id}" is owned by subagent routing`) };
+      return agent ? { agent } : { error: new Error('missing session') };
+    }
     async rename(request) { return { title: request.title, seq: 1 }; }
     async prompt() {} async fork() {} async selectModel() {} updateQueue() {}
   }
@@ -144,6 +149,8 @@ test('an external Harness Lead runs a Team of external and native teammates thro
     // The teammate's own turn runs on Codex, sees the Team hint, and works the board under its own name.
     const coderTurn = await waitFor(() => turns.find(turn => turn.text.includes('Fix the parser')), 'the teammate turn');
     assert.match(coderTurn.text, /智能体团队协作已开启/);
+    // The host refuses generic routing for subagent children; the composer still reads the teammate's own Harness.
+    assert.equal((await h.state({ sessionId: coder.sessionId })).harness, 'codex');
     assert.ok(coderTurn.open.env.DSH_DELEGATE_TOKEN);
     assert.notEqual(coderTurn.open.env.DSH_DELEGATE_TOKEN, leadEnv.DSH_DELEGATE_TOKEN);
     // Its result wakes the Lead's own Codex turn.
@@ -185,6 +192,8 @@ test('an external Harness Lead runs a Team of external and native teammates thro
     // A DSH teammate of an external Lead starts under the preset its permission maps to.
     const native = await cli(leadEnv, { tool: 'harness_teammate', arguments: { harness: 'dsh', task: 'Review the diff' } });
     assert.equal(await h.bindings.read(native.sessionId), undefined);
+    assert.equal((await h.state({ sessionId: native.sessionId })).harness, 'dsh');
+    assert.equal(await h.bindings.read(native.sessionId), undefined, 'reading a native teammate never binds it');
     assert.deepEqual(presetSets.find(([id]) => id === native.sessionId), [native.sessionId, 'workspace-write']);
     assert.match(await failure(leadEnv, { tool: 'harness_teammate', arguments: { harness: 'dsh', task: 'x', model: 'm' } }), /不能单独指定模型/);
     assert.match(await failure(leadEnv, { tool: 'harness_teammate', arguments: { harness: 'opencode', task: 'x' } }), /must be one of/);
