@@ -8,11 +8,16 @@
 - 已确认的决定：队友沿用 Lead 的权限，并按 `mapPermission` 映射：跨 Harness 时只读或计划模式映射为讨论权限，绝不放宽为自动模式；外部 Lead 派出的 DSH 原生队友在 `agent/created` 时设置映射后的预设。全员共用同一个检出目录；worktree 委派会话当 Lead 时，队友使用它的 worktree 目录。普通 `/delegate` 仍然只能由用户发起。
 - 宿主的开关只在原生模型菜单中渲染，所以外部 Harness 根会话的插件模型菜单里加了同款“启用智能体团队协作”开关。它读取宿主的 `agentTeam` 投影，通过 `remote.agentTeams.setEnabled` 保存，保存失败时在菜单里报错；队友子会话不显示这个开关。与宿主不同，关闭时没有二次确认。
 - 宿主拒绝用通用会话路由解析 subagent 子会话（`session "…" is owned by subagent routing`），插件读取队友子会话时改用它的 live Agent，所以队友页面的输入栏与单独使用该 Harness 时一样显示 Harness、模型和权限；插件也不会给子会话绑定默认 Harness。
+- 派发默认模型（2026-12-07，用户决定按 Harness 配置）：设置页“委派与讨论”新增 `dispatchModels`，团队队友、委派和讨论参与者在 Lead 或用户未指定时按该 Harness 的设置启动；未设置时沿用上次的选择（委派与讨论原有行为，队友此前直接用 Harness 自身默认，现已一致），已不在模型列表中的模型退回 Harness 默认。委派面板显示的默认值跟随该设置；设置页的选择器通过 `dispatchModels` RPC 在用户主目录读取模型列表。
 - CLI 调用团队工具时使用不会中止的信号，CLI 进程退出不会打断已经开始的工具调用。
+- 只读与 worktree 队友（2026-12-07，用户选择“先补齐团队能力、暂留委派和讨论”）：`harness_teammate` 新增 `readOnly`、`worktree`，仅外部 Harness 可用，且二者不能同时开启。两类队友的绑定都带 `delegation`（`requestHash: team:<childId>`、`reportBack: false`、`parentSessionId` 为团队根会话），以复用讨论锁和 worktree 流程；侧栏不会把它们标成委派。
+  - 只读队友沿用讨论会话的锁：只读权限、拒绝审批、不注入会话 CLI，也不追加团队提示，结果由宿主自动回传 Lead。实测 Codex 在 read-only 和 workspace-write 沙箱下访问本机回环地址都返回 EPERM，所以用户决定只读队友不使用任务板和消息，由 Lead 代为更新任务板。相关报错文案从“讨论会话…”改为“只读会话…”。
+  - worktree 队友在 `worktrees/<childId>` 的快照检出中工作。宿主 `userQuestions.ask` 拒绝 subagent 会话，所以每轮结束有改动时，合并问题挂在团队根会话（Lead）上，并按 Lead 串行；结果通知等 Lead 空闲后再写入。合并或放弃后该队友不能再继续。队友已开始新一轮（运行中或有待处理消息）时不提问；作答时若队友已重新开工，则本次不合并也不放弃，该轮结束后再问。派发失败时会删除尚未用上的 worktree。
+- 冷队友：宿主会在队友空闲结算后卸载它，重启后也是如此；此时 `resolveAgent` 返回 `session/agent-busy`。`state`、`quota`、`models` 改为按绑定读取（额度返回空），所以队友页面始终显示其 Harness。下一条 `send_message` 由宿主恢复子会话，插件按绑定里的 `nativeRef` resume 同一个外部会话。
 - 外部会话的说明是在进程启动时注入的，而团队开关可能在会话中途变化。所以团队开启时，在每轮输入末尾追加“智能体团队协作已开启”提示；讨论会话和受控会话不追加。
 - 验证：`tests/agent-team.test.mjs` 在本地参考宿主 0.2.3-alpha.3 和从 App 解包的 0.2.2-rc.5 上都通过。覆盖范围包括：关闭时被拒、外部队友继承权限和目录、队友自己的那一轮通过 CLI 认领并完成任务、结果唤醒外部 Lead 和原生 Lead、消息唤醒队友并带发送方、Lead 当前轮进行中派出的队友结果插入同一轮（不取消该轮）、只读 Codex Lead 派出的 Claude Code 队友得到 `plan`、DSH 队友拒绝模型参数、未知 Harness 被拒、原生 Lead 的工具只在团队开启时出现、外部 Lead 派出的原生队友预设、启动失败时清除预写绑定。全量 `npm test` 的失败清单与改动前的 HEAD 相同（67 项既有失败，来自参考宿主版本差异），没有新增失败。最终改动后重跑全量 `npm test`：471 项中 67 项失败，与 HEAD 的失败清单逐条一致。`npm run typecheck` 只剩改动前已存在的错误（`dsh.ts` 的 `sandbox`/`pending`/`lastUsed` 与第 1545 行、`client.tsx` 模型标签槽位、`completion-projection.ts`、`agent-board-view.tsx`），新代码没有引入新错误。
 - 桌面宿主探针（App 内置 CLI 0.2.2-rc.5，Codex 使用 fixture 模型，无界面浏览器）：Codex 根会话的模型菜单显示开关，打开后成功保存、没有报错；390 px 深色窄屏下菜单完整，页面没有横向溢出。
-- 未验证：真实 Codex 或 Claude Code CLI 加真实模型的端到端运行；队友子会话内的审批提示（宿主对委派子会话固定 `approval/policy: never`）；重启后冷恢复团队成员；插件开关保存失败时的报错路径（仓库内没有对应测试）；中文界面下开关的视觉效果（探针只用了英文界面）。外部 Lead 的插件子代理侧栏仍然显示外部 Harness 自己的子代理，团队成员请在宿主标题栏的子智能体菜单中查看。
+- 未验证：真实 Codex 或 Claude Code CLI 加真实模型的端到端运行；队友子会话内的审批提示（宿主对委派子会话固定 `approval/policy: never`）；真实宿主重启后冷恢复团队成员（单测已用宿主子智能体服务覆盖空闲卸载后的恢复）；worktree 合并卡片能否在运行中的 Lead 页面弹出并作答（未跑桌面探针）；空闲（已卸载）队友页面上的写操作（切模型、切权限等）仍会报 subagent 路由错误，属已知限制；插件开关保存失败时的报错路径（仓库内没有对应测试）；中文界面下开关的视觉效果（探针只用了英文界面）。外部 Lead 的插件子代理侧栏仍然显示外部 Harness 自己的子代理，团队成员请在宿主标题栏的子智能体菜单中查看。
 
 ## 兼容 DSH 0.2.2-rc.5（2026-11-19，插件 0.2.8）
 

@@ -594,7 +594,7 @@ test('安全拦截边界：运行中、排队中、待确认、待恢复文件�
 
     await makeBound('discussion', { delegation: { parentSessionId: 'p', requestHash: 'h2', discussion: true } });
     assert.equal((await f.h.state({ sessionId: 'discussion' })).locked, true);
-    await assert.rejects(f.h.select({ sessionId: 'discussion', harness: 'antigravity' }), /委派|讨论/);
+    await assert.rejects(f.h.select({ sessionId: 'discussion', harness: 'antigravity' }), /只读会话/);
 
     await makeBound('managed', { managedBy: 'superagent' });
     assert.equal((await f.h.state({ sessionId: 'managed' })).locked, true);

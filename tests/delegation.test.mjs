@@ -260,9 +260,9 @@ test('session CLI creates a visible independent harness session, reads its resul
    const binding=await h.bindings.readDelegated(participant.sessionId);
    assert.equal(binding.delegation.discussion,true);
    assert.equal(binding.permission,'read-only');
-   await assert.rejects(h.selectPermission({sessionId:participant.sessionId,permission:'agent'}),/讨论/);
-   await assert.rejects(h.selectConfig({sessionId:participant.sessionId,configId:'anything',value:true}),/讨论/);
-   await assert.rejects(h.delegate(participant.sessionId,{...request,requestId:'nested-discussion'}),/讨论/);
+   await assert.rejects(h.selectPermission({sessionId:participant.sessionId,permission:'agent'}),/只读会话/);
+   await assert.rejects(h.selectConfig({sessionId:participant.sessionId,configId:'anything',value:true}),/只读会话/);
+   await assert.rejects(h.delegate(participant.sessionId,{...request,requestId:'nested-discussion'}),/只读会话/);
   }
   assert.equal(created.length,createdBeforeDiscussion+2);
   assert.equal(turns.length,turnsBeforeDiscussion+4,'two workers each run once and review once');

@@ -33,6 +33,7 @@ export const stateSchema = z.object({
 export const selectRequest = address.extend({ harness: selection });
 export const modelRequest = address.extend({ model: z.string().min(1) });
 /** Without `harness`, the session's own Harness; with it, that Harness in the session's workspace, or in `workspaceId` (delegation picks). */
+export const dispatchModelsRequest = z.object({ harness: externalHarness }).strict();
 export const modelsRequest = address.extend({ harness: externalHarness.optional(), workspaceId: z.string().min(1).optional() });
 export const thinkingRequest = address.extend({ thinking: z.string().min(1) });
 export const permissionRequest = address.extend({ permission: z.string().min(1) });
@@ -146,7 +147,7 @@ export const descriptors: InvocationDescriptor[] = [
   ['previewRewind', rewindRequest, rewindPreviewSchema], ['confirmRewind', confirmRewindRequest, stateSchema],
   ['secretStatus', address, secretStatusSchema], ['answerSecret', secretAnswerRequest, z.object({ accepted: z.boolean() })],
   ['state', address, stateSchema], ['select', selectRequest, stateSchema], ['availableHarnesses', z.object({}).strict(), z.array(selection)], ['harnessCatalog', z.object({}).strict(), z.array(harnessMetaSchema)],
-  ['models', modelsRequest, modelsSchema], ['selectModel', modelRequest, stateSchema],
+  ['models', modelsRequest, modelsSchema], ['dispatchModels', dispatchModelsRequest, modelsSchema], ['selectModel', modelRequest, stateSchema],
   ['selectThinking', thinkingRequest, stateSchema], ['selectPermission', permissionRequest, stateSchema], ['selectConfig', configRequest, stateSchema], ['linkProjects', linkRequest, stateSchema], ['directories', directoriesRequest, directoriesSchema],
   ['usage', address, usageSchema], ['harnesses', harnessesRequest, harnessesSchema], ['completions', harnessesRequest, completionsSchema], ['quota', quotaRequest, quotaSchema],
   ['delegateFromUser', delegateFromUserRequest, delegationAcceptedSchema],

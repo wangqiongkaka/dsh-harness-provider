@@ -31,6 +31,8 @@ const builtinHarnessSchema = Schema.object({ label: Schema.string(), hidden: Sch
  * else (launch fields, DSH models, OneAPI quota) stays YAML-only: a page-editable field is writable by every remote connection.
  */
 const customHarnessOverrideSchema = Schema.object({ label: Schema.string(), hidden: Schema.boolean() });
+/** The model / thinking a dispatched session (Team teammate, delegation, discussion participant) starts on without a pick, keyed by Harness id. */
+const dispatchModelSchema = Schema.object({ model: Schema.string(), thinking: Schema.string() });
 export const Config = Schema.object({
   /** Plugin state directory; not live, since sidecars would have to move with it. */
   root: Schema.string(),
@@ -45,6 +47,8 @@ export const Config = Schema.object({
   customHarnesses: Schema.array(customHarnessSchema).default([]),
   builtinHarnesses: Schema.object({ dsh: builtinHarnessSchema, codex: builtinHarnessSchema, 'claude-code': builtinHarnessSchema, antigravity: builtinHarnessSchema, pi: builtinHarnessSchema, opencode: builtinHarnessSchema }).default({}).volatile(),
   customHarnessOverrides: Schema.dict(customHarnessOverrideSchema).default({}).volatile(),
+  /** No entry keeps the Harness's last pick; an entry's missing model or thinking falls to the Harness's own default. */
+  dispatchModels: Schema.dict(dispatchModelSchema).default({}).volatile(),
   defaultHarness: Schema.string().pattern(/^(?:last|dsh|(?!harness$)[a-z0-9][a-z0-9_-]{0,63})$/).default('last').volatile(),
   idleCloseSeconds: count(5, 60),
   delegateHarnesses: Schema.array(Schema.string().pattern(HARNESS_SELECTION_PATTERN)).default(['codex']).volatile(),

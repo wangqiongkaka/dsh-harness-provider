@@ -49,6 +49,7 @@ type Api = {
   state(request: {sessionId: string}): Promise<RemoteResult<State>>;
   availableHarnesses(request: Record<string, never>): Promise<RemoteResult<State['harness'][]>>;
   harnessCatalog?(request: Record<string, never>): Promise<RemoteResult<HarnessMeta[]>>;
+  dispatchModels?(request: {harness: Exclude<State['harness'], 'dsh'>}): Promise<RemoteResult<Models>>;
   select(request: {sessionId: string; harness: State['harness']}): Promise<RemoteResult<State>>;
   models(request: {sessionId: string; harness?: Exclude<State['harness'], 'dsh'>; workspaceId?: string}): Promise<RemoteResult<Models>>;
   workspaces(request: {sessionId: string}): Promise<RemoteResult<Workspaces>>;
@@ -131,6 +132,7 @@ const zh = {
   'setting.delegateHarnesses': '委派默认目标', 'setting.delegateHarnesses.hint': '进入委派模式时预选的 Harness。',
   'setting.delegateReportBack': '委派默认回传', 'setting.delegateReportBack.hint': '进入委派模式时预选“完成后回传到当前会话”。',
   'setting.delegateWorktree': '委派默认使用独立 worktree', 'setting.delegateWorktree.hint': '仅对 Codex / Claude Code / Antigravity / Pi 生效；默认目标包含 DSH 原生时不预选。',
+  'setting.dispatchModels': '派发默认模型', 'setting.dispatchModels.hint': '团队队友、委派和讨论未指定模型时使用；未设置的 Harness 沿用上次的选择。', pickLast: '沿用上次选择',
   'setting.discussHarnesses': '讨论默认参与者', 'setting.discussHarnesses.hint': '进入讨论模式时预选的 Harness。DSH 原生暂不支持只读讨论。',
   'setting.progressFeedback': '注入进展反馈说明', 'setting.progressFeedback.hint': '要求 Codex / Claude Code 在执行过程中用中文汇报进展。',
   'setting.progressFeedbackText': '进展反馈说明', 'setting.progressFeedbackText.hint': '作为系统说明交给新启动的原生会话，不进入用户消息。',
@@ -208,6 +210,7 @@ const en: Record<keyof typeof zh,string> = {
   'setting.delegateHarnesses':'Default delegation targets', 'setting.delegateHarnesses.hint':'Harnesses preselected when delegation mode opens.',
   'setting.delegateReportBack':'Report back by default', 'setting.delegateReportBack.hint':'Preselects "Report back to this session when complete".',
   'setting.delegateWorktree':'Isolated worktree by default', 'setting.delegateWorktree.hint':'Codex, Claude Code, Antigravity, and Pi only; not preselected while the targets include native DSH.',
+  'setting.dispatchModels':'Dispatch models', 'setting.dispatchModels.hint':'Used by Team teammates, delegations and discussions started without a model pick; a Harness left unset keeps its last pick.', pickLast:'Last pick',
   'setting.discussHarnesses':'Default discussion participants', 'setting.discussHarnesses.hint':'Harnesses preselected when discussion mode opens. Native DSH cannot join read-only discussions yet.',
   'setting.progressFeedback':'Progress feedback contract', 'setting.progressFeedback.hint':'Asks Codex and Claude Code to report progress in Chinese while they work.',
   'setting.progressFeedbackText':'Contract text', 'setting.progressFeedbackText.hint':'Given to newly started native sessions as system instructions, never as a user message.',
@@ -726,7 +729,7 @@ function TaskHarnessSelector({ selected, onChange, available = ALL_HARNESSES, di
   </div>;
 }
 /** "Harness · model · effort" chip for one delegation target, with the seat's two-level menu; nothing picked keeps the last pick. */
-function DelegatePick({ harness, pick, load, disabled, onChange, t }: { harness: Target; pick: NonNullable<Picks[Target]>; load?: (harness: Target) => Promise<Models>; disabled: boolean; onChange: (pick: NonNullable<Picks[Target]>) => void; t: T }) {
+function DelegatePick({ harness, pick, load, disabled, onChange, inherit, t }: { harness: Target; pick: NonNullable<Picks[Target]>; load?: (harness: Target) => Promise<Models>; disabled: boolean; inherit?: { active: boolean; select: () => void }; onChange: (pick: NonNullable<Picks[Target]>) => void; t: T }) {
   useHarnessCatalog();
   const [open, setOpen] = useState(false);
   const [pane, setPane] = useState<'root' | 'model' | 'effort'>('root');
@@ -744,7 +747,7 @@ function DelegatePick({ harness, pick, load, disabled, onChange, t }: { harness:
   }, [open, catalog, load, harness]);
   const name = harnessLabel(harness, t);
   const model = catalog?.models.find(entry => entry.id === pick.model);
-  const modelLabel = pick.model ? model?.label ?? pick.model : t('pickDefault');
+  const modelLabel = inherit?.active ? t('pickLast') : pick.model ? model?.label ?? pick.model : t('pickDefault');
   // Without a pick the session starts on the catalog's default, so its thinking levels and default level are the ones offered.
   const effective = model ?? catalog?.models.find(entry => entry.id === catalog.defaultModel?.id);
   const efforts = (catalog?.thinkingOptions ?? []).filter(option => !effective?.thinkingOptionIds || effective.thinkingOptionIds.includes(option.id));
@@ -763,8 +766,8 @@ function DelegatePick({ harness, pick, load, disabled, onChange, t }: { harness:
     </button>
     {open && <div className="hp-menu hp-menu-left" role="menu" aria-label={t('pickModel', { harness: name })} aria-busy={!catalog}>
       {pane === 'root' && <>
-        <Cell label={t('menuModel')} value={pick.model ? modelLabel : withDefault(defaultModel)} onClick={() => setPane('model')} />
-        {(!catalog || efforts.length > 0) && <Cell label={t('menuEffort')} value={effortText ?? withDefault(defaultEffortText)} onClick={() => setPane('effort')} />}
+        <Cell label={t('menuModel')} value={pick.model || inherit?.active ? modelLabel : withDefault(defaultModel)} onClick={() => setPane('model')} />
+        {(!catalog || efforts.length > 0) && <Cell label={t('menuEffort')} value={inherit?.active ? t('pickLast') : effortText ?? withDefault(defaultEffortText)} onClick={() => setPane('effort')} />}
       </>}
       {pane !== 'root' && <>
         <button type="button" role="menuitem" className="hp-cell" onClick={() => setPane('root')}><span className="hp-cell-back"><Back /></span><span className="hp-cell-label">{t(pane === 'model' ? 'menuModel' : 'menuEffort')}</span></button>
@@ -773,7 +776,8 @@ function DelegatePick({ harness, pick, load, disabled, onChange, t }: { harness:
         {catalog?.error && <div className="hp-error"><span>{catalog.error}</span><button type="button" className="hp-retry" onClick={() => setCatalog(undefined)}>{t('retry')}</button></div>}
       </>}
       {pane === 'model' && catalog && !catalog.error && <>
-        <Option label={t('pickDefault')} hint={defaultModel} selected={!pick.model} onClick={() => choose({ ...pick, model: undefined })} />
+        {inherit && <Option label={t('pickLast')} selected={inherit.active} onClick={() => { inherit.select(); close(); }} />}
+        <Option label={t('pickDefault')} hint={defaultModel} selected={!inherit?.active && !pick.model} onClick={() => choose({ ...pick, model: undefined })} />
         {catalog.models.map(entry => <Option key={entry.id} label={entry.label} hint={!['ducc', 'ducx'].includes(harness) && entry.resolved && entry.resolved !== entry.label ? entry.resolved : undefined} selected={entry.id === pick.model}
           status={<ModelStatusIndicator status={entry.modelStatus} t={t} />}
           billing={entry.billingMultiplier != null ? t('billingMultiplier', { value: `${entry.billingMultiplier}×` }) : undefined}
@@ -781,11 +785,22 @@ function DelegatePick({ harness, pick, load, disabled, onChange, t }: { harness:
           onClick={() => choose({ model: entry.id, thinking: pick.thinking && (!entry.thinkingOptionIds || entry.thinkingOptionIds.includes(pick.thinking)) ? pick.thinking : undefined })} />)}
       </>}
       {pane === 'effort' && catalog && !catalog.error && <>
-        <Option label={t('pickDefault')} hint={defaultEffortText} selected={!pick.thinking} onClick={() => choose({ ...pick, thinking: undefined })} />
+        <Option label={t('pickDefault')} hint={defaultEffortText} selected={!inherit?.active && !pick.thinking} onClick={() => choose({ ...pick, thinking: undefined })} />
         {efforts.map(option => <Option key={option.id} label={effortLabel(t, option.id, option.label)} selected={option.id === pick.thinking} onClick={() => choose({ ...pick, thinking: option.id })} />)}
       </>}
     </div>}
   </div>;
+}
+/** One dispatch pick per external Harness; a Harness with no entry keeps its last pick. */
+function DispatchModelEditor({ available, value, load, disabled, onChange, t }: { available: readonly State['harness'][]; value: NonNullable<Settings['dispatchModels']>;
+  load?: (harness: Target) => Promise<Models>; disabled: boolean; onChange: (next: NonNullable<Settings['dispatchModels']>) => void; t: T }) {
+  return <div className="hp-dispatch">{available.filter((harness): harness is Target => harness !== 'dsh').map(harness => {
+    const entry = value[harness];
+    return <DelegatePick key={harness} harness={harness} pick={{ ...(entry?.model ? { model: entry.model } : {}), ...(entry?.thinking ? { thinking: entry.thinking } : {}) }}
+      load={load} disabled={disabled} t={t}
+      inherit={{ active: !entry, select: () => { const { [harness]: _, ...rest } = value; onChange(rest); } }}
+      onChange={pick => onChange({ ...value, [harness]: { ...(pick.model ? { model: pick.model } : {}), ...(pick.thinking ? { thinking: pick.thinking } : {}) } })} />;
+  })}</div>;
 }
 /** The project a delegation runs in; nothing picked keeps the source session's own project. */
 function DelegateProject({ workspaceId, load, disabled, onChange, t }: { workspaceId?: string; load?: () => Promise<Workspaces>; disabled: boolean; onChange: (workspaceId?: string) => void; t: T }) {
@@ -1525,7 +1540,7 @@ export function HarnessModel({ sessionId, locked, useSessions, read, models, sel
 }
 
 // ---- Settings page: the plugin's live configuration; DSH Settings validates each edit and persists it in the profile ----
-type SettingsSectionInjected = { hooks: { harnessSettings: ConfigForm<Settings> }; form: ConfigForm<Settings>; loadAvailableHarnesses?: () => Promise<State['harness'][]>; loadHarnessCatalog?: () => Promise<HarnessMeta[]> };
+type SettingsSectionInjected = { hooks: { harnessSettings: ConfigForm<Settings> }; form: ConfigForm<Settings>; loadAvailableHarnesses?: () => Promise<State['harness'][]>; loadHarnessCatalog?: () => Promise<HarnessMeta[]>; loadDispatchModels?: (harness: Target) => Promise<Models> };
 type SettingsSectionProps = PropsRuntime<'settings.section'> & PropsLocale<'harness'> & InjectFace<SettingsSectionInjected>;
 type SettingField = keyof Settings;
 
@@ -1612,7 +1627,7 @@ function CustomHarnessEditor({ catalog, value, available, disabled, t, onChange 
     </div>;
   })}</div>;
 }
-export function HarnessSettingsSection({ useHarnessSettings, form, loadAvailableHarnesses, loadHarnessCatalog, t }: SettingsSectionProps) {
+export function HarnessSettingsSection({ useHarnessSettings, form, loadAvailableHarnesses, loadHarnessCatalog, loadDispatchModels, t }: SettingsSectionProps) {
   const catalog = useHarnessCatalog();
   const snapshot = useHarnessSettings(value => value);
   const [failed, setFailed] = useState<SettingField>();
@@ -1695,6 +1710,8 @@ export function HarnessSettingsSection({ useHarnessSettings, form, loadAvailable
       {row('delegateReportBack', toggle('delegateReportBack'))}
       {row('delegateWorktree', toggle('delegateWorktree'))}
       {row('discussHarnesses', <TaskHarnessSelector discussion available={available} selected={value.discussHarnesses ?? ['codex', 'claude-code']} disabled={disabled} t={t} onChange={next => settle('discussHarnesses', form.set('discussHarnesses', next))} />, 'wide')}
+      {row('dispatchModels', <DispatchModelEditor available={available} value={value.dispatchModels ?? {}} load={loadDispatchModels} disabled={disabled} t={t}
+        onChange={next => settle('dispatchModels', form.set('dispatchModels', next))} />, 'wide')}
     </>)}
     {group('settingsGroup.feedback', <>
       {row('progressFeedback', toggle('progressFeedback'))}
@@ -1886,7 +1903,7 @@ const styles = `
 .hp-cell{box-sizing:border-box;display:flex;align-items:center;gap:8px;width:100%;height:40px;padding:0 10px;border:none;border-radius:10px;background:transparent;color:var(--dsw-alias-label-primary);font:inherit;font-size:14px;line-height:22px;text-align:left;cursor:pointer}
 .hp-cell:hover{background:var(--dsw-alias-interactive-bg-hover)}
 .hp-cell-label{flex:0 0 auto;white-space:nowrap}
-.hp-cell-switch{position:relative;justify-content:space-between;gap:16px;cursor:default}.hp-cell-switch:hover{background:transparent}.hp-team-label{display:inline-flex;align-items:center;gap:4px;flex:1 1 auto;min-width:0}.hp-team-label>span:first-child{min-width:0;overflow:hidden;text-overflow:ellipsis}.hp-cell-switch .hp-team-info{position:relative;z-index:1;flex:none;width:20px;height:20px;padding:0;color:var(--dsw-alias-label-caption)}.hp-cell-switch .hp-team-switch{position:static;flex:none}.hp-team-switch::after{content:'';position:absolute;inset:0;border-radius:10px}.hp-cell-switch:has(.hp-team-switch:focus-visible){background:var(--dsw-alias-interactive-bg-hover)}@media (hover:hover){.hp-cell-switch:has(.hp-team-switch:not(:disabled)):hover{background:var(--dsw-alias-interactive-bg-hover)}}
+.hp-dispatch{display:flex;flex-wrap:wrap;gap:8px}.hp-cell-switch{position:relative;justify-content:space-between;gap:16px;cursor:default}.hp-cell-switch:hover{background:transparent}.hp-team-label{display:inline-flex;align-items:center;gap:4px;flex:1 1 auto;min-width:0}.hp-team-label>span:first-child{min-width:0;overflow:hidden;text-overflow:ellipsis}.hp-cell-switch .hp-team-info{position:relative;z-index:1;flex:none;width:20px;height:20px;padding:0;color:var(--dsw-alias-label-caption)}.hp-cell-switch .hp-team-switch{position:static;flex:none}.hp-team-switch::after{content:'';position:absolute;inset:0;border-radius:10px}.hp-cell-switch:has(.hp-team-switch:focus-visible){background:var(--dsw-alias-interactive-bg-hover)}@media (hover:hover){.hp-cell-switch:has(.hp-team-switch:not(:disabled)):hover{background:var(--dsw-alias-interactive-bg-hover)}}
 .hp-cell-value{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:right;color:var(--dsw-alias-label-tertiary)}
 .hp-cell-chevron,.hp-cell-back{display:inline-flex;flex:0 0 auto;color:var(--dsw-alias-label-tertiary)}
 .hp-separator{height:.5px;margin:4px 0;background:var(--dsw-alias-border-l2)}
@@ -2751,17 +2768,22 @@ export async function apply(ctx: Context): Promise<void> {
     ? value(harness.availableHarnesses({})) : [...ALL_HARNESSES];
   const harnessCatalogOf = (harness?: Api) => async () => typeof harness?.harnessCatalog === 'function'
     ? value(harness.harnessCatalog({})) : [...BUILTIN_HARNESS_META];
+  // An older server has no dispatch read; the picks then offer only the last pick.
+  const dispatchModelsOf = (harness?: Api) => {
+    const read = harness?.dispatchModels?.bind(harness);
+    return read ? (target: Target) => value(read({ harness: target })) : undefined;
+  };
   // The Settings nav row, after Agent presets; present only while the Host serves this plugin's configuration.
   ctx.inject(['slots', 'configForms', 'remote.harness'], scope => {
     const t = ctx.locale.bind('harness'), form = scope.configForms.get<Settings>(SETTINGS_ENTRY);
     if (processLocalForm(form)) return;
     settingsForm = form;
     const loadAvailableHarnesses = availableHarnessesOf(scope.remote?.harness);
-    const loadHarnessCatalog = harnessCatalogOf(scope.remote?.harness);
+    const loadHarnessCatalog = harnessCatalogOf(scope.remote?.harness), loadDispatchModels = dispatchModelsOf(scope.remote?.harness);
     scope.effect(() => () => { if (settingsForm === form) settingsForm = undefined; }, 'harness: settings form');
     scope.effect(() => scope.configForms.whileServed([SETTINGS_ENTRY], () => scope.slots.inject('settings.section', () => scope.slots.register({
       name: 'settings.section', id: 'harness', order: 25, label: () => t('settingsNav'), locale: 'harness',
-      inject: () => ({ hooks: { harnessSettings: form }, form, loadAvailableHarnesses, loadHarnessCatalog }),
+      inject: () => ({ hooks: { harnessSettings: form }, form, loadAvailableHarnesses, loadHarnessCatalog, loadDispatchModels }),
     }, HarnessSettingsSection))), 'harness: settings page');
   });
   // A legacy remote browser (before the Host persisted browser preferences) gets a process-local Host form that never
@@ -2771,7 +2793,7 @@ export async function apply(ctx: Context): Promise<void> {
     if (!processLocalForm(scope.configForms.get<Settings>(SETTINGS_ENTRY))) return;
     const t = ctx.locale.bind('harness'), form = remoteSettingsForm(scope.remote.harness);
     const loadAvailableHarnesses = availableHarnessesOf(scope.remote.harness);
-    const loadHarnessCatalog = harnessCatalogOf(scope.remote.harness);
+    const loadHarnessCatalog = harnessCatalogOf(scope.remote.harness), loadDispatchModels = dispatchModelsOf(scope.remote.harness);
     const reload = () => { void form.load().catch(() => {}); };
     settingsForm = form;
     scope.effect(() => () => { if (settingsForm === form) settingsForm = undefined; }, 'harness: remote settings form');
@@ -2781,7 +2803,7 @@ export async function apply(ctx: Context): Promise<void> {
         const ready = form.getSnapshot().status === 'ready';
         if (ready && !off) off = scope.slots.inject('settings.section', () => scope.slots.register({
           name: 'settings.section', id: 'harness', order: 25, label: () => t('settingsNav'), locale: 'harness',
-          inject: () => ({ hooks: { harnessSettings: form }, form, loadAvailableHarnesses, loadHarnessCatalog }),
+          inject: () => ({ hooks: { harnessSettings: form }, form, loadAvailableHarnesses, loadHarnessCatalog, loadDispatchModels }),
         }, HarnessSettingsSection));
         else if (!ready && off) { off(); off = undefined; }
       };

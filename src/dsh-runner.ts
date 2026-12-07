@@ -210,7 +210,7 @@ export class DshRunner {
     const managed = binding.managedBy ? await this.managed.get(agent.id)!.context() : undefined;
     const managedKey = managed ? JSON.stringify(managed) : undefined;
     const worktree = binding.delegation?.worktree;
-    if (worktree?.removed) throw new Error('该委派会话的独立 worktree 已合并或删除，无法继续对话；如需继续，请在来源会话重新委派。');
+    if (worktree?.removed) throw new Error('该会话的独立 worktree 已合并或删除，无法继续对话；如需继续，请在来源会话重新委派或派出新的队友。');
     // A worktree delegation keeps its DSH session in the source workspace while the Harness works in the checkout.
     const directory = workingDirectory(agent);
     if (directory && !worktree) binding.cwd = directory.get(agent.session);
@@ -265,7 +265,7 @@ export class DshRunner {
       const linked = discussion ? [] : linkedDirectories(this.ctx, binding);
       const linkedNote = linked.length ? `\n\n[DSH 关联项目]\n本会话除工作目录外还关联了以下项目，可按当前权限直接访问其目录：\n${linked.map(workspace => `- ${workspace.title}：${workspace.path}`).join('\n')}\n[/DSH 关联项目]` : '';
       const hints = { ...(managed ? { ...managed, instructions: managed.instructions + carried + linkedNote }
-        : discussion ? { discussion, instructions: '当前是只读讨论会话。只分析和提出建议；不能修改文件、执行有副作用的操作、创建子会话或请求用户授权。' }
+        : discussion ? { discussion, instructions: '当前是只读会话。只分析和提出建议；不能修改文件、执行有副作用的操作、创建子会话或请求用户授权。' }
         : delegation ? { environment: { ...process.env, ...await delegation.environment(agent.id) }, instructions: delegationInstructions(this.discussionHarnesses?.()) + carried + linkedNote }
         : carried || linkedNote ? { instructions: carried + linkedNote } : {}),
         ...(linked.length ? { additionalDirectories: linked.map(workspace => workspace.path) } : {}),
@@ -299,7 +299,7 @@ export class DshRunner {
         try { await session.close(); } finally { if (this.live.get(agent.id) === owned) this.live.delete(agent.id); }
       }, 'harness: native session');
       try {
-        if (discussion && discussionPermission && session.initialState.effectivePermissionModeId !== discussionPermission) throw new Error('讨论会话无法确认只读权限，已停止');
+        if (discussion && discussionPermission && session.initialState.effectivePermissionModeId !== discussionPermission) throw new Error('只读会话无法确认只读权限，已停止');
         await this.saveState(binding, session.initialState);
       }
       catch (error) {
@@ -462,7 +462,7 @@ export class DshRunner {
   private async saveState(binding: Binding, state: HarnessSessionState): Promise<void> {
     const discussionPermission = (() => { const kind = this.harnessKind(binding.harness); return kind ? DISCUSSION_PERMISSION[kind] : undefined; })();
     if (binding.delegation?.discussion && state.effectivePermissionModeId !== undefined && discussionPermission && state.effectivePermissionModeId !== discussionPermission) {
-      throw new Error('讨论会话权限发生变化，已停止');
+      throw new Error('只读会话权限发生变化，已停止');
     }
     if (state.nativeRef) {
       if (state.nativeRef.harnessId !== binding.harness) throw new Error('Harness returned a different identity');
@@ -482,7 +482,7 @@ export class DshRunner {
       let response: HostInteractionResponse;
       if (interaction.type === 'approval') {
         const action = interaction.actions.find(action => action.effect === 'denyOnce');
-        if (!action) throw new Error('讨论会话不支持安全拒绝本次权限请求，已停止');
+        if (!action) throw new Error('只读会话不支持安全拒绝本次权限请求，已停止');
         response = { type: 'approval', actionId: action.id };
       } else response = { type: 'question', answers: {}, cancelled: true };
       unwrap(await session.execute({ type: 'interaction.respond', interactionId: interaction.interactionId, response }));

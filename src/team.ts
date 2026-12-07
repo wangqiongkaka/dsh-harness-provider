@@ -15,7 +15,11 @@ export const teamRequest = z.object({ tool: z.enum(TEAM_TOOLS), arguments: z.rec
 export const teammateRequest = z.object({
   harness: selection, task: z.string().trim().min(1).max(64_000),
   name: z.string().trim().regex(/^[a-z][a-z0-9_-]{0,31}$/, '名称只能用小写字母、数字、- 和 _，并以字母开头').optional(),
-}).extend(modelPick.shape).strict();
+  readOnly: z.boolean().optional(), worktree: z.boolean().optional(),
+}).extend(modelPick.shape).strict().refine(request => !(request.readOnly && request.worktree), '只读队友不需要独立 worktree，二者不能同时开启');
+
+/** Read-only and worktree teammates carry delegation metadata, keyed like this, to reuse its locks; they are not delegations. */
+export const TEAMMATE_REQUEST_PREFIX = 'team:';
 
 export function teamEnabled(agent: Agent): boolean {
   // A child resumed without a live root has no Team mode to read.

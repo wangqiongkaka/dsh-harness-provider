@@ -196,8 +196,8 @@ test('委派与讨论完整支持 Antigravity：模型选择、worktree、只读
     assert.ok(agyOpen);
     assert.equal(agyOpen.input.permissionModeId, 'plan');
     assert.equal(agyOpen.input.model.id, 'gemini-3.8-flash-low');
-    await assert.rejects(h.selectPermission({ sessionId: agyParticipant.sessionId, permission: 'default' }), /讨论/);
-    await assert.rejects(h.delegate(agyParticipant.sessionId, { requestId: 'nested', harness: 'antigravity', prompt: 'x' }), /讨论/);
+    await assert.rejects(h.selectPermission({ sessionId: agyParticipant.sessionId, permission: 'default' }), /只读会话/);
+    await assert.rejects(h.delegate(agyParticipant.sessionId, { requestId: 'nested', harness: 'antigravity', prompt: 'x' }), /只读会话/);
   } finally {
     await ctx.fiber.dispose();
     await rm(root, { recursive: true, force: true });

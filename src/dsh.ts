@@ -36,7 +36,7 @@ import type { SessionEvent } from '@deepseek-ai/dsh-session';
 import type { HarnessPlugin, HarnessSession, HarnessSubagent, HostCommand } from './contracts.js';
 import { BUILTIN_EXTERNAL_HARNESSES, isFullAccessOnly, harnessModelRefSchema, harnessThinkingOptionIdSchema, harnessPermissionModeIdSchema, supportsModelConfig, type HarnessAccountSnapshot } from './contracts.js';
 import { z } from 'zod';
-import { Bindings, DISCUSSION_PERMISSION, rememberedDefaults, type Binding, type StashedHarness } from './bindings.js';
+import { Bindings, DISCUSSION_PERMISSION, rememberedDefaults, type Binding, type RememberedHarnessDefaults, type StashedHarness } from './bindings.js';
 import { AcpAdapter, SUBAGENT_ENTRY_LIMIT, SUBAGENT_LIMIT, SUBAGENT_OUTPUT_LIMIT, modelValue } from './acp-adapter.js';
 import { antigravityProfile, applyCustomEnv, claudeProfile, codexProfile, opencodeProfile, piProfile } from './acp-profiles.js';
 import { ClaudeDshModels, isDshModel, dshModelRoute } from './claude-dsh-models.js';
@@ -46,10 +46,10 @@ import { QueuedTurns } from './queued-turns.js';
 import { fetchNativeQuota, fetchReclaudeSeat, nativeQuotaRoute, parseAccountBalance, type NativeRoute, type Quota, type QuotaWindow } from './native-quota.js';
 import { findDuccLoginCredentials, findDuccCredentials, findDucxCredentials, fetchOneApiQuota, fetchOneApiModelMetadata, parseOneApiModelMetadata, type OneApiCredentials, type OneApiModelMetadata } from './oneapi-quota.js';
 import { reclaudeOrgId, resolveClaudeExecutable } from './claude-sdk.js';
-import { address, contribution, quotaRequest, selectRequest, modelPick, modelRequest, modelsRequest, thinkingRequest, permissionRequest, configRequest, linkRequest, directoriesRequest, secretAnswerRequest, recoveryRequest, harnessesRequest, editRequest, delegateFromUserRequest, startDiscussionFromUserRequest, SETTINGS_ENTRY, updateSettingsRequest } from './remote.js';
+import { address, contribution, quotaRequest, selectRequest, modelPick, modelRequest, modelsRequest, dispatchModelsRequest, thinkingRequest, permissionRequest, configRequest, linkRequest, directoriesRequest, secretAnswerRequest, recoveryRequest, harnessesRequest, editRequest, delegateFromUserRequest, startDiscussionFromUserRequest, SETTINGS_ENTRY, updateSettingsRequest } from './remote.js';
 import { DelegationBridge, delegationRequest, delegationReadRequest, discussionRequest, renameRequest, directoryRequest } from './delegation.js';
 import { completionProjection } from './completion-projection.js';
-import { TEAMMATE_TOOL, runTeamTool, teamEnabled, teamRequest, teammateRequest } from './team.js';
+import { TEAMMATE_REQUEST_PREFIX, TEAMMATE_TOOL, runTeamTool, teamEnabled, teamRequest, teammateRequest } from './team.js';
 import { workingDirectory } from './working-directory.js';
 import { createWorktree, mergeWorktree, removeWorktree, worktreeChanged } from './worktree.js';
 import { Config, defaultSettings, normalizeCustomHarnesses, settingsOf, type SettingsSource } from './settings.js';
@@ -304,7 +304,7 @@ export class HarnessService extends TypertRemoteService {
     return this.bindings.serial(source, async () => {
       const binding = await this.bindings.read(source);
       if (binding?.fileRewind) throw new Error('请先完成文件与对话恢复，再切换工作目录');
-      if (binding?.delegation?.discussion) throw new Error('只读讨论会话不能切换工作目录');
+      if (binding?.delegation?.discussion) throw new Error('只读会话不能切换工作目录');
       if (this.runner.live.get(source)?.session.hasBackgroundTasks?.()) throw new Error('当前会话有后台任务，请等待任务结束后再切换工作目录');
       const previous = directory.get(agent.session);
       const cwd = await directory.set(agent, target);
@@ -422,7 +422,7 @@ export class HarnessService extends TypertRemoteService {
         execute: async (args, exec) => { if (!exec.agent) throw new Error('查询需要来源会话'); return JSON.stringify(await this.readDelegation(exec.agent.id, args)); },
       }));
       scope.tools.register(defineTool({
-        name: 'harness_discussion_dispatch', description: '仅当用户在当前轮明确使用 /discuss 开启讨论模式时调用一次。根据任务并发性选择 1–4 个外部 Harness（如 Codex、Claude Code、Antigravity 或自定义 Harness）只读参与者并给出各自分工；DSH 原生暂不支持。1 个直接执行，多个会话会自动互评一轮。等待返回后由你综合最终答案。普通委派不得调用此入口。可按每项分工的复杂度填写 model 与 thinking（取值先用 harness_models 查询；简单分工选较轻的模型或较低强度，复杂分工选更强的模型或更高强度），省略时沿用该 Harness 上次的选择。',
+        name: 'harness_discussion_dispatch', description: '仅当用户在当前轮明确使用 /discuss 开启讨论模式时调用一次。根据任务并发性选择 1–4 个外部 Harness（如 Codex、Claude Code、Antigravity 或自定义 Harness）只读参与者并给出各自分工；DSH 原生暂不支持。1 个直接执行，多个会话会自动互评一轮。等待返回后由你综合最终答案。普通委派不得调用此入口。可按每项分工的复杂度填写 model 与 thinking（取值先用 harness_models 查询；简单分工选较轻的模型或较低强度，复杂分工选更强的模型或更高强度），省略时按设置中该 Harness 的派发模型（未设置时沿用上次的选择）。',
         parameters: { assignments: { type: 'array', required: true, items: { type: 'object', additionalProperties: false, properties: {
           harness: { type: 'string', required: true, enum: ['dsh', ...this.registeredExternalHarnesses()] }, role: { type: 'string' }, task: { type: 'string', required: true },
           model: { type: 'string' }, thinking: { type: 'string' },
@@ -432,9 +432,9 @@ export class HarnessService extends TypertRemoteService {
       }));
       // Hosts with step-time conditions show it only while Team mode is on; older ones ignore the option, and execute still checks.
       (scope.tools.register as (tool: unknown, options?: unknown) => () => void)(defineTool({
-        name: TEAMMATE_TOOL, description: '智能体团队协作开启时，派出一名可继续的队友加入当前团队。harness 可选 dsh（DSH 原生）或已安装的外部 Harness；外部队友能修改代码，权限沿用当前会话，与团队共用同一工作目录。返回的 name 用于 send_message、list_agents 和任务负责人。队友完成后结果会自动送回；需要它继续时用 send_message。可按分工复杂度填写 model 与 thinking（先用 harness_models 查询），DSH 原生队友不能指定。',
+        name: TEAMMATE_TOOL, description: '智能体团队协作开启时，派出一名可继续的队友加入当前团队。harness 可选 dsh（DSH 原生）或已安装的外部 Harness；外部队友能修改代码，权限沿用当前会话，与团队共用同一工作目录。返回的 name 用于 send_message、list_agents 和任务负责人。队友完成后结果会自动送回；需要它继续时用 send_message。可按分工复杂度填写 model 与 thinking（先用 harness_models 查询），DSH 原生队友不能指定。只做调研、评审时设 readOnly：外部队友只读，不能使用任务板、消息或派出队友，结果自动送回，由你代为更新任务板。改动可能与其他人冲突时设 worktree：外部队友在独立 worktree 中修改，每轮结束后由用户在你的会话中决定是否合并，合并或放弃后该队友不能继续。二者不能同时设置。',
         parameters: { harness: { type: 'string', required: true, enum: ['dsh', ...this.registeredExternalHarnesses()] }, task: { type: 'string', required: true },
-          name: { type: 'string' }, model: { type: 'string' }, thinking: { type: 'string' } },
+          name: { type: 'string' }, model: { type: 'string' }, thinking: { type: 'string' }, readOnly: { type: 'boolean' }, worktree: { type: 'boolean' } },
         output: { schema: { type: 'string' }, render: (_args, text) => [{ type: 'text', text }] },
         execute: async (args, exec) => { if (!exec.agent) throw new Error('派出队友需要来源会话'); return JSON.stringify(await this.spawnTeammate(exec.agent, args, exec.signal)); },
       }), { when: ({ agent }: { agent: Agent }) => teamEnabled(agent) });
@@ -806,7 +806,7 @@ export class HarnessService extends TypertRemoteService {
       const cwd = binding && agent && !binding.delegation?.worktree ? workingDirectory(agent)?.get(agent.session) : undefined;
       // Running: an external Harness has a live process; a DSH session is loaded as an agent.
       const running = harness === 'dsh' ? !!this.ctx.agents.get(SessionId(id)) : this.runner.live.has(id);
-      return [id, { harness, delegated: !!delegated, running, ...(binding ? { cwd: cwd ?? binding.cwd } : {}) }] as const;
+      return [id, { harness, delegated: !!delegated && !delegated.delegation.requestHash.startsWith(TEAMMATE_REQUEST_PREFIX), running, ...(binding ? { cwd: cwd ?? binding.cwd } : {}) }] as const;
     })));
   }
 
@@ -835,7 +835,11 @@ export class HarnessService extends TypertRemoteService {
 
   async state(raw: unknown) {
     const { sessionId } = address.parse(raw);
-    const agent = await this.agent(sessionId); // Same authorization/ownership rules as native Session commands.
+    const agent = await this.loadedAgent(sessionId); // Same authorization/ownership rules as native Session commands.
+    if (!agent) {
+      const binding = await this.bindings.read(sessionId);
+      return this.view(binding, !binding && !!await this.bindings.readDelegated(sessionId));
+    }
     const binding = await this.bindings.read(sessionId);
     if (!binding && await this.bindings.managedOwner(sessionId)) return this.view(undefined, true, agent.session.snapshotEvents());
     if (binding?.pending && agent.status !== 'running' && !agent.inbox.nextTurn.length && !agent.inbox.nextStep.length) {
@@ -906,7 +910,7 @@ export class HarnessService extends TypertRemoteService {
   /** One Team tool run by an external Harness member through its session CLI, under its own live Agent. */
   private async team(source: string, raw: unknown): Promise<unknown> {
     const request = teamRequest.parse(raw);
-    if ((await this.bindings.readDelegated(source))?.delegation.discussion) throw new Error('讨论会话不能参与智能体团队');
+    if ((await this.bindings.readDelegated(source))?.delegation.discussion) throw new Error('只读会话不能参与智能体团队');
     const agent = this.ctx.agents.get(SessionId(source));
     if (!agent) throw new Error('来源会话已不在运行，请在新一轮中重试');
     // Nothing here cancels: the CLI's own timeout bounds the caller, and a teammate it started must outlive the request.
@@ -922,14 +926,16 @@ export class HarnessService extends TypertRemoteService {
     if (!teamEnabled(parent)) throw new Error('智能体团队协作未开启；请让用户在模型菜单中开启后再试');
     const subagents = this.ctx.get('subagents');
     if (!subagents?.getProvider('spawn')?.prepareContinuable) throw new Error('DSH 子智能体服务不可用');
-    if ((await this.bindings.readDelegated(parent.id))?.delegation.discussion) throw new Error('讨论会话不能参与智能体团队');
+    if ((await this.bindings.readDelegated(parent.id))?.delegation.discussion) throw new Error('只读会话不能参与智能体团队');
     const parentBinding = await this.bindings.read(parent.id);
     // A Lead running in a delegation worktree works there, as the runner resolves it.
     const cwd = parentBinding?.delegation?.worktree ? parentBinding.cwd : this.sessionCwd(parent, parentBinding);
     if (!cwd) throw new Error('请先连接工作目录');
     const childId = SessionId(randomUUID());
+    let worktree: Awaited<ReturnType<typeof createWorktree>> | undefined;
     if (request.harness === 'dsh') {
       if (request.model || request.thinking) throw new Error('DSH 原生队友使用宿主模型，不能单独指定模型或推理强度');
+      if (request.readOnly || request.worktree) throw new Error('只读队友和独立 worktree 队友仅支持外部 Harness');
       // A native Lead hands its own policy down; an external Lead's lives in its binding.
       if (parentBinding) this.teammatePresets.set(childId, this.inheritedPreset(parent, parentBinding));
     } else {
@@ -938,13 +944,22 @@ export class HarnessService extends TypertRemoteService {
       const inspection = await this.inspection({ version: 1, sessionId: childId, harness: request.harness, cwd, locked: false });
       if ('error' in inspection) throw new Error(inspection.error);
       // The model starts this child, not the user: an external Lead's mode maps as a Harness switch does, never to a wider automatic one.
-      const permission = parentBinding ? this.mapPermission(parentBinding.harness, parentBinding.permission, this.kindOf(request.harness)!)
+      // A read-only teammate takes a discussion's locked mode, and the runner keeps it there as for a discussion.
+      const permission = request.readOnly ? DISCUSSION_PERMISSION[this.kindOf(request.harness)!]
+        : parentBinding ? this.mapPermission(parentBinding.harness, parentBinding.permission, this.kindOf(request.harness)!)
         : this.inheritedPermission(parent, undefined, request.harness);
-      if (permission && !inspection.permissionModes?.modes.some(mode => mode.id === permission)) throw new Error('目标 Harness 不支持来源会话的权限模式');
-      const starting = await this.startingModel(request.harness, cwd, request);
+      if (permission && !inspection.permissionModes?.modes.some(mode => mode.id === permission)) throw new Error(request.readOnly ? '目标 Harness 不支持只读模式' : '目标 Harness 不支持来源会话的权限模式');
+      const starting = await this.startingModel(request.harness, cwd, request, true);
       const mode = permission ?? inspection.permissionModes?.defaultModeId;
-      await this.bindings.write({ version: 1, sessionId: childId, harness: request.harness, cwd, locked: false, ...starting,
-        ...(mode ? { permission: harnessPermissionModeIdSchema.parse(mode) } : {}) });
+      // The Team root, not a teammate that spawned this one, is where a worktree merge is asked.
+      const lead = request.readOnly || request.worktree ? (() => { try { return subagents.rootOf?.(parent).id ?? parent.id; } catch { return parent.id; } })() : parent.id;
+      if (request.worktree) worktree = await createWorktree(cwd, resolve(this.worktrees, childId));
+      await this.bindings.write({ version: 1, sessionId: childId, harness: request.harness, cwd: worktree?.cwd ?? cwd, locked: false, ...starting,
+        ...(mode ? { permission: harnessPermissionModeIdSchema.parse(mode) } : {}),
+        ...(request.readOnly || worktree ? { delegation: { parentSessionId: lead, requestHash: `${TEAMMATE_REQUEST_PREFIX}${childId}`, reportBack: false,
+          ...(request.readOnly ? { discussion: true as const } : {}),
+          ...(worktree ? { worktree: { repo: worktree.repo, path: worktree.path, base: worktree.base } } : {}) } } : {}) })
+        .catch(async (error: unknown) => { if (worktree) await removeWorktree(worktree).catch(() => {}); throw error; });
     }
     try {
       const started = await subagents.startActivation({ provider: 'spawn', childId, label: `${this.labelOf(request.harness)} · ${request.task.split('\n').find(line => line.trim())!.trim().slice(0, 40)}`,
@@ -954,7 +969,10 @@ export class HarnessService extends TypertRemoteService {
     } catch (error) {
       this.teammatePresets.delete(childId);
       // Only a child that never came to exist loses its binding; one that did keeps running where it was bound.
-      if (!this.ctx.agents.get(childId)) await this.bindings.remove(childId).catch(() => {});
+      if (!this.ctx.agents.get(childId)) {
+        await this.bindings.remove(childId).catch(() => {});
+        if (worktree) await removeWorktree(worktree).catch(() => {});
+      }
       throw error;
     }
   }
@@ -962,7 +980,7 @@ export class HarnessService extends TypertRemoteService {
   /** Creates an ordinary DSH session, with a stable identity for admission retries. */
   async delegate(source: string, raw: unknown, admitted?: { content: ContentBlock[]; requestHash: string; worktree?: boolean; discussion?: true; workspaceId?: string }) {
     const request = delegationRequest.parse(raw);
-    if ((await this.bindings.readDelegated(source))?.delegation.discussion) throw new Error('讨论会话不能创建子会话');
+    if ((await this.bindings.readDelegated(source))?.delegation.discussion) throw new Error('只读会话不能创建子会话');
     if (admitted?.discussion && request.harness === 'dsh') throw new Error('DSH 原生暂不支持强制只读讨论');
     if (request.harness !== 'dsh') {
       if (!this.adapters[request.harness]) throw new Error(this.missingAdapterMessage(request.harness));
@@ -1005,7 +1023,7 @@ export class HarnessService extends TypertRemoteService {
             const permission = admitted?.discussion ? DISCUSSION_PERMISSION[this.kindOf(request.harness)!]
               : this.inheritedPermission(parent, await this.bindings.read(source), request.harness);
             if (permission && !inspection.permissionModes?.modes.some(mode => mode.id === permission)) throw new Error('目标 Harness 不支持来源会话的权限模式');
-            const starting = await this.startingModel(request.harness, cwd, request);
+            const starting = await this.startingModel(request.harness, cwd, request, true);
             external = { inspection, ...(permission ? { permission } : {}), ...(starting ? { starting } : {}) };
           }
           // Made before the session so a non-git directory leaves nothing behind; the DSH session stays in the workspace the worktree was taken from.
@@ -1059,7 +1077,7 @@ export class HarnessService extends TypertRemoteService {
   /** The projects a delegation from this session can target. */
   async workspaces(raw: unknown) {
     const { sessionId } = address.parse(raw);
-    await this.agent(sessionId);
+    await this.loadedAgent(sessionId);
     return (this.ctx.get('workspaceRegistry')?.list() ?? []).map(workspace => ({ id: workspace.id as string, title: workspace.title, path: workspace.path,
       current: workspace.sessionIds.some(id => id === sessionId) }));
   }
@@ -1170,7 +1188,7 @@ export class HarnessService extends TypertRemoteService {
 
   async startDiscussionFromUser(raw: unknown) {
     const request = startDiscussionFromUserRequest.parse(raw);
-    if ((await this.bindings.readDelegated(request.sessionId))?.delegation.discussion) throw new Error('讨论会话不能创建新讨论');
+    if ((await this.bindings.readDelegated(request.sessionId))?.delegation.discussion) throw new Error('只读会话不能创建新讨论');
     const missing = request.harnesses?.find(harness => !this.adapters[harness]);
     if (missing) throw new Error(this.missingAdapterMessage(missing));
     const unavailable = request.harnesses?.find(harness => !this.isHarnessInstalled(harness));
@@ -1200,7 +1218,7 @@ export class HarnessService extends TypertRemoteService {
 
   async discuss(source: string, raw: unknown): Promise<DiscussionResult> {
     const request = discussionRequest.parse(raw);
-    if ((await this.bindings.readDelegated(source))?.delegation.discussion) throw new Error('讨论会话不能创建新讨论');
+    if ((await this.bindings.readDelegated(source))?.delegation.discussion) throw new Error('只读会话不能创建新讨论');
     await this.agent(source);
     const authorization = this.discussions.get(source);
     if (!authorization) throw new Error('请先由用户使用 /discuss 明确开启讨论模式');
@@ -1319,23 +1337,41 @@ export class HarnessService extends TypertRemoteService {
     });
   }
 
-  /** After a worktree delegation's turn, asks in that session whether to merge its changes back and remove the worktree. */
+  /**
+   * After a worktree session's turn, asks whether to merge its changes back and remove the worktree: a delegation in its
+   * own session, a teammate in the Team's Lead (the host takes no question from a subagent session), one at a time.
+   */
   private async offerWorktreeMerge(id: string): Promise<void> {
     // ponytail: a question left open when the host stops is not restored; the next finished turn asks again.
+    const name = this.memberName(id); // Read at turn end, before the host unloads an idle teammate.
     await this.bindings.serial(`worktree:${id}`, async () => {
-      const worktree = (await this.bindings.read(id))?.delegation?.worktree;
-      if (!worktree || worktree.removed || !await worktreeChanged(worktree)) return;
-      const agent = await this.agent(id);
+      const delegation = (await this.bindings.read(id))?.delegation;
+      const worktree = delegation?.worktree;
+      if (!delegation || !worktree || worktree.removed || !await worktreeChanged(worktree)) return;
+      const teammate = delegation.requestHash.startsWith(TEAMMATE_REQUEST_PREFIX);
+      // A teammate the Lead has already set to work again is asked after that turn instead of merged mid-turn.
+      const busy = () => { const member = this.ctx.agents.get(SessionId(id)); return !!member && (member.status === 'running' || member.inbox.nextTurn.length > 0 || member.inbox.nextStep.length > 0); };
+      if (teammate && busy()) return;
+      const asker = teammate ? this.ctx.agents.get(SessionId(delegation.parentSessionId)) : await this.agent(id);
+      if (!asker) return; // A Lead not loaded is asked after the teammate's next turn.
       const [merge, discard, later] = ['合并并删除 worktree', '放弃改动并删除 worktree', '暂不处理'];
-      const answer = await this.ctx.userQuestions.ask({ agent, questions: [{ id: 'worktree', question: '委派任务在独立 worktree 中有未合并的改动，如何处理？',
-        detail: `worktree：${worktree.path}\n合并会把改动作为未提交修改应用到 ${worktree.repo}，不会创建提交；有冲突时不应用任何改动。`,
-        options: [{ label: merge, description: '三方合并到主目录后删除 worktree' }, { label: discard, description: '丢弃全部改动' }, { label: later, description: '保留 worktree，下一轮结束时再问' }] }] });
+      const subject = teammate ? `队友 ${name} ` : '委派任务';
+      const answer = await this.bindings.serial(`worktree-question:${asker.id}`, () => this.ctx.userQuestions.ask({ agent: asker, questions: [{ id: 'worktree', question: `${subject}在独立 worktree 中有未合并的改动，如何处理？`,
+        detail: `worktree：${worktree.path}\n合并会把改动作为未提交修改应用到 ${worktree.repo}，不会创建提交；有冲突时不应用任何改动。${teammate ? '\n合并或放弃后，该队友不能再继续工作。' : ''}`,
+        options: [{ label: merge, description: '三方合并到主目录后删除 worktree' }, { label: discard, description: '丢弃全部改动' }, { label: later, description: '保留 worktree，下一轮结束时再问' }] }] }));
       const choice = answer.answers.find(entry => entry.id === 'worktree')?.selected[0];
       if (choice !== merge && choice !== discard) return;
+      // Outcomes go where the question was answered, and a Lead hears them once its running turn is over.
+      const notice = (summary: string, text: string) => teammate
+        ? void asker.whenIdle().then(() => this.notice(asker, summary, text)).catch(() => {}) : this.notice(asker, summary, text);
+      if (teammate && busy()) {
+        await notice('worktree 暂未处理', `队友 ${name} 已开始新一轮，worktree 改动暂未${choice === merge ? '合并' : '放弃'}；该轮结束后会再次询问。`);
+        return;
+      }
       if (choice === merge) {
         const conflicts = await mergeWorktree(worktree);
         if (conflicts.length) {
-          await this.notice(agent, 'worktree 合并冲突', `合并冲突，未应用任何改动，worktree 已保留：\n${conflicts.map(path => `- ${path}`).join('\n')}\n请处理冲突后在下一轮结束时再合并，或选择放弃。`);
+          await notice('worktree 合并冲突', `合并冲突，未应用任何改动，worktree 已保留：\n${conflicts.map(path => `- ${path}`).join('\n')}\n请处理冲突后在下一轮结束时再合并，或选择放弃。`);
           return;
         }
       }
@@ -1348,9 +1384,15 @@ export class HarnessService extends TypertRemoteService {
         binding.delegation.worktree.removed = true;
         await this.bindings.write(binding);
       });
-      await this.notice(agent, choice === merge ? 'worktree 已合并' : 'worktree 已删除', choice === merge
+      await notice(choice === merge ? 'worktree 已合并' : 'worktree 已删除', choice === merge
         ? `改动已作为未提交修改应用到 ${worktree.repo}，worktree 已删除。` : '已放弃 worktree 中的改动并删除 worktree。');
     });
+  }
+
+  /** A live Team member's model-facing name, or its Session id. */
+  private memberName(id: string): string {
+    const member = this.ctx.agents.get(SessionId(id));
+    try { return (member && this.ctx.get('subagents')?.namesOf(member).self) || id; } catch { return id; }
   }
 
   private sessionCwd(agent: Awaited<ReturnType<HarnessService['agent']>>, current?: Binding): string | undefined {
@@ -1410,7 +1452,7 @@ export class HarnessService extends TypertRemoteService {
       const current = await this.bindings.read(request.sessionId);
       if (await this.bindings.managedOwner(request.sessionId)) throw new Error('受控会话的 Harness 由工单管理方决定');
       const delegated = await this.bindings.readDelegated(request.sessionId);
-      if (delegated) throw new Error(delegated.delegation.discussion ? '讨论会话不能切换 Harness' : '委派会话不能切换 Harness');
+      if (delegated) throw new Error(delegated.delegation.discussion ? '只读会话不能切换 Harness' : '委派会话不能切换 Harness');
       if (this.hasPendingRequest(agent)) throw new Error('请先等待当前请求结束');
       if (current?.pending) throw new Error('请先等待当前请求结束并处理未确认结果');
       if (current?.fileRewind) throw new Error('请先完成文件与对话恢复，再切换 Harness');
@@ -1599,8 +1641,19 @@ export class HarnessService extends TypertRemoteService {
 
   async models(raw: unknown) {
     const { sessionId, harness, workspaceId } = modelsRequest.parse(raw);
-    const own = (await this.agent(sessionId)).session.header.cwd;
+    const own = (await this.loadedAgent(sessionId))?.session.header.cwd ?? (await this.bindings.read(sessionId))?.cwd;
     const cwd = harness && workspaceId ? this.workspace(workspaceId).path : own;
+    // A delegation target's default is what a delegation without a pick starts with (`startingModel` with `dispatch`).
+    return this.modelsView(sessionId, harness, cwd, harness ? await this.dispatchDefaults(harness) : undefined);
+  }
+
+  /** The Settings page's dispatch pick: a Harness's catalog with its own defaults, read outside any session. */
+  async dispatchModels(raw: unknown) {
+    const { harness } = dispatchModelsRequest.parse(raw);
+    return this.modelsView('', harness, homedir(), undefined);
+  }
+
+  private async modelsView(sessionId: string, harness: Binding['harness'] | undefined, cwd: string | undefined, remembered: RememberedHarnessDefaults | undefined) {
     const empty = { models: [], defaultModel: null, thinkingOptions: [], defaultThinkingOptionId: null, permissionModes: [], defaultPermissionModeId: null, configOptions: [] };
     if (harness && !cwd) return { ...empty, error: '请先连接工作目录' };
     // A delegation target reads its catalog without binding this session to it.
@@ -1611,8 +1664,6 @@ export class HarnessService extends TypertRemoteService {
     const inspection = await this.inspection(binding, !harness);
     if ('error' in inspection) return { ...empty, error: inspection.error };
     const { catalog } = inspection;
-    // A delegation target's default is what a delegation without a pick starts with: the Harness's last pick while the catalog still offers it (as in `bind`).
-    const remembered = harness ? rememberedDefaults(await this.bindings.readDefaults(), harness) : undefined;
     const last = remembered?.model && catalog.models.find(model => model.ref.id === remembered.model!.id);
     const defaultId = last ? last.ref.id : catalog.defaultModel?.id;
     const fallback = defaultId !== undefined ? catalog.models.find(model => model.ref.id === defaultId) : undefined;
@@ -1732,15 +1783,24 @@ export class HarnessService extends TypertRemoteService {
    * The model / thinking a delegated session starts with when the delegation picks one: checked against the catalog before
    * anything is created, filled from the Harness's last pick where omitted, and never written back as that last pick.
    */
-  private async startingModel(harness: Binding['harness'], cwd: string, pick: z.infer<typeof modelPick>): Promise<Pick<Binding, 'model' | 'thinking'> | undefined> {
-    if (!pick.model && !pick.thinking) return undefined;
+  /** What a dispatched session starts on without a pick: the Harness's dispatch setting, else its last pick. */
+  private async dispatchDefaults(harness: Binding['harness']): Promise<RememberedHarnessDefaults | undefined> {
+    const setting = this.settings().dispatchModels?.[harness];
+    if (!setting) return rememberedDefaults(await this.bindings.readDefaults(), harness);
+    return { ...(setting.model ? { model: harnessModelRefSchema.parse({ id: setting.model }) } : {}),
+      ...(setting.thinking ? { thinking: harnessThinkingOptionIdSchema.parse(setting.thinking) } : {}) };
+  }
+
+  /** `dispatch`: a Team teammate, delegation or discussion participant, whose unpicked half follows the dispatch setting. */
+  private async startingModel(harness: Binding['harness'], cwd: string, pick: z.infer<typeof modelPick>, dispatch = false): Promise<Pick<Binding, 'model' | 'thinking'> | undefined> {
+    if (!dispatch && !pick.model && !pick.thinking) return undefined;
     const name = this.labelOf(harness);
     const catalog = await this.catalog({ version: 1, sessionId: '', harness, cwd, locked: false });
     if ('error' in catalog) throw new Error(catalog.error);
     if (pick.model && !catalog.models.some(model => model.ref.id === pick.model)) {
       throw new Error(`${name} 没有模型 ${pick.model}；可用模型：${catalog.models.map(model => model.ref.id).join('、') || '无'}`);
     }
-    const remembered = rememberedDefaults(await this.bindings.readDefaults(), harness);
+    const remembered = dispatch ? await this.dispatchDefaults(harness) : rememberedDefaults(await this.bindings.readDefaults(), harness);
     const modelId = pick.model ?? (remembered?.model && catalog.models.some(model => model.ref.id === remembered.model!.id) ? remembered.model.id : undefined);
     const entry = catalog.models.find(model => model.ref.id === (modelId ?? catalog.defaultModel?.id));
     const allowed: string[] = catalog.thinkingOptions.map(option => option.id).filter(id => !entry?.supportedThinkingOptionIds || entry.supportedThinkingOptionIds.includes(id));
@@ -1857,7 +1917,7 @@ export class HarnessService extends TypertRemoteService {
       const binding = await this.bindings.read(request.sessionId);
       if (!binding) throw new Error('请使用 DSH 原生权限选择器');
       if (isFullAccessOnly(this.kindOf(binding.harness)) && request.permission !== 'default') throw new Error(`${this.labelOf(binding.harness)} 仅支持完全访问`);
-      if (binding.delegation?.discussion) throw new Error('讨论会话权限已锁定，不能切换权限模式');
+      if (binding.delegation?.discussion) throw new Error('只读会话权限已锁定，不能切换权限模式');
       if (this.hasPendingRequest(agent) || binding.pending || binding.fileRewind) throw new Error('请等待当前请求结束');
       const inspection = await this.inspection(binding);
       if ('error' in inspection) throw new Error(inspection.error);
@@ -1880,7 +1940,7 @@ export class HarnessService extends TypertRemoteService {
       const agent = await this.agent(request.sessionId);
       const binding = await this.bindings.read(request.sessionId);
       if (!binding) throw new Error('关联项目仅支持 Codex / Claude Code 会话');
-      if (binding.delegation?.discussion) throw new Error('讨论会话不能关联项目');
+      if (binding.delegation?.discussion) throw new Error('只读会话不能关联项目');
       if (this.hasPendingRequest(agent) || binding.pending || binding.fileRewind) throw new Error('请等待当前请求结束');
       // A worktree delegation works in a checkout of its source repository; linking that repository would bypass the merge.
       const own = [binding.cwd, binding.delegation?.worktree?.repo];
@@ -1931,7 +1991,7 @@ export class HarnessService extends TypertRemoteService {
       const agent = await this.agent(request.sessionId);
       const binding = await this.bindings.read(request.sessionId);
       if (!binding) throw new Error('请使用 DSH 原生配置');
-      if (binding.delegation?.discussion) throw new Error('讨论会话不能修改 Harness 配置');
+      if (binding.delegation?.discussion) throw new Error('只读会话不能修改 Harness 配置');
       if (this.hasPendingRequest(agent) || binding.pending || binding.fileRewind) throw new Error('请等待当前请求结束');
       if (!supportsModelConfig(binding.harness, binding.model?.id, request.configId, this.kindOf(binding.harness))) throw new Error('当前模型不支持这个配置');
       const catalog = await this.catalog(binding);
@@ -1978,7 +2038,7 @@ export class HarnessService extends TypertRemoteService {
     if (args === 'off' && attachments.length) throw new Error('/plan off 不能附带附件');
     const binding = await this.bindings.read(sessionId);
     if (!binding) throw new Error('请使用 DSH 原生计划模式');
-    if (binding.delegation?.discussion) throw new Error('讨论会话权限已锁定，不能切换计划模式');
+    if (binding.delegation?.discussion) throw new Error('只读会话权限已锁定，不能切换计划模式');
     const inspection = await this.inspection(binding);
     if ('error' in inspection) throw new Error(inspection.error);
     const modes = inspection.permissionModes;
@@ -2126,7 +2186,7 @@ export class HarnessService extends TypertRemoteService {
 
   async quota(raw: unknown): Promise<Quota> {
     const { sessionId, provider: requestedProvider } = quotaRequest.parse(raw);
-    const agent = await this.agent(sessionId);
+    const agent = await this.loadedAgent(sessionId);
     const binding = await this.bindings.read(sessionId);
     let provider = requestedProvider;
     let selectedModel: string | undefined;
@@ -2145,6 +2205,7 @@ export class HarnessService extends TypertRemoteService {
         return this.harnessQuota(binding.harness)?.read() ?? null;
       }
     }
+    if (!agent) return null; // An unloaded Team member's own route is read again once it runs.
     const selection = this.ctx.get('sessionProjections')?.stateOf(agent.session, 'modelSelection');
     provider ??= selection?.pending?.provider ?? selection?.lastUsed?.provider ?? agent.session.requestHeader()?.config.provider
       ?? this.ctx.get('agentDefaultModel')?.currentSelection().provider;
@@ -2235,6 +2296,14 @@ export class HarnessService extends TypertRemoteService {
     await this.state({ sessionId });
     return !!await this.bindings.read(sessionId);
   }
+  /**
+   * For reads only: undefined for a Team member the host has unloaded (an idle teammate, or any after a restart), which it
+   * routes only through its Team; the next message to it restores it.
+   */
+  private async loadedAgent(id: string) {
+    try { return await this.agent(id); }
+    catch (error) { if ((error as { code?: unknown }).code === 'session/agent-busy') return undefined; throw error; }
+  }
   private async agent(id: string) {
     // The host refuses its generic routing for subagent children (Team members among them); read the live child instead.
     const child = this.ctx.agents.get(SessionId(id));
@@ -2308,7 +2377,7 @@ export class HarnessService extends TypertRemoteService {
           }
           return child;
         }
-        if (binding.delegation?.discussion) throw new Error('讨论会话不能创建分支');
+        if (binding.delegation?.discussion) throw new Error('只读会话不能创建分支');
         const agent = await this.agent(request.sessionId);
         if (binding.pending || binding.fileRewind || agent.status === 'running' || agent.inbox.nextTurn.length || agent.inbox.nextStep.length) throw new Error('请先等待当前请求结束或完成恢复');
         const events = agent.session.snapshotEvents();
