@@ -142,7 +142,7 @@ createRoot(document.querySelector('#root')).render(<App />);
     await page.addScriptTag({ content: bundle.outputFiles[0].text });
     const row = page.locator('.hp-set-row').filter({ hasText: '内置 Harness' });
     await expect(row).toHaveCount(1).catch(error => { throw new Error(`${error.message}\npage errors: ${errors.join('\n')}`); });
-    await expect(row.locator('.hp-set-builtin-name')).toHaveText(['DSH 原生', 'Codex', 'Claude Code', 'Antigravity', 'Pi']);
+    await expect(row.locator('.hp-set-builtin-name')).toHaveText(['DSH 原生', 'Codex', 'Claude Code', 'Antigravity', 'Pi', 'OpenCode']);
     const name = label => row.getByRole('textbox', { name: `${label} 显示名称`, exact: true });
     const shown = label => row.getByRole('switch', { name: `在选择列表中显示 ${label}`, exact: true });
     const last = () => page.evaluate(() => window.writes.at(-1));

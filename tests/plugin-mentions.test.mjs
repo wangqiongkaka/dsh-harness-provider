@@ -545,7 +545,8 @@ test('the Harness settings page follows Agent presets in Settings, renders the l
  assert.match(html,/role="switch" aria-checked="true" aria-label="setting.delegateReportBack"/);
  // Three settings switches (debug output waits in the folded Advanced group) plus one "shown" switch per built-in Harness.
  assert.doesNotMatch(html,/setting\.acpStderr/);
- assert.equal((html.match(/role="switch"/g)??[]).length,8);
+ assert.equal((html.match(/role="switch"/g)??[]).length,9);
+ assert.match(html,/placeholder="OpenCode"/);
  // Unwritable: every control is disabled and the page says why.
  const readOnly=renderToStaticMarkup(React.createElement(section.component,{useHarnessSettings:select=>select({...snapshot,writable:false}),form,t}));
  assert.match(readOnly,/settingsReadOnly/);assert.doesNotMatch(readOnly,/<input(?![^>]*disabled)/);

@@ -589,13 +589,14 @@ function remoteSettingsForm(api: Pick<Api, 'readSettings' | 'updateSettings'>): 
     unset: field => mutate([{ op: 'unset', path: [field] }]),
   };
 }
-const ALL_HARNESSES: readonly State['harness'][] = ['dsh', 'codex', 'claude-code', 'antigravity', 'pi'];
+const ALL_HARNESSES: readonly State['harness'][] = ['dsh', 'codex', 'claude-code', 'antigravity', 'pi', 'opencode'];
 const BUILTIN_HARNESS_META: readonly HarnessMeta[] = [
   { id: 'dsh', label: 'DSH 原生', kind: 'dsh' },
   { id: 'codex', label: 'Codex', kind: 'codex' },
   { id: 'claude-code', label: 'Claude Code', kind: 'claude-code' },
   { id: 'antigravity', label: 'Antigravity', kind: 'antigravity' },
   { id: 'pi', label: 'Pi', kind: 'pi' },
+  { id: 'opencode', label: 'OpenCode', kind: 'opencode' },
 ];
 let knownHarnessCatalog: readonly HarnessMeta[] = BUILTIN_HARNESS_META;
 let knownHarnessMeta = new Map<string, HarnessMeta>(BUILTIN_HARNESS_META.map(item => [item.id, item]));
@@ -2199,6 +2200,7 @@ const logos: Record<HarnessMeta['kind'], { mask: string; color: string }> = {
   antigravity: { color: '#4285F4', mask: svg('0 0 24 24', 'M2 20 10 4h4l8 16h-5l-5-11-5 11z') },
   // A plain π: crossbar with two legs.
   pi: { color: '#8B5CF6', mask: svg('0 0 24 24', 'M3 4h18v3.2h-3.6V20h-3.4V7.2h-4V20H6.6V7.2H3z') },
+  opencode: { color: '#8C7C70', mask: svg('0 0 24 24', 'M5 3h14v18H5zm4 4v10h6V7z') },
   'claude-code': { color: '#D97757', mask: svg('0 0 24 24', CLAUDE_PATH) },
 };
 const delegatedMask = `url("data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><mask id="m"><circle cx="5" cy="5" r="5" fill="#fff"/><path d="M3 3l4 4M7 4v3H4" stroke="#000" stroke-width="1.5" fill="none" stroke-linecap="round" stroke-linejoin="round"/></mask><circle cx="5" cy="5" r="5" mask="url(#m)"/></svg>')}")`;

@@ -48,7 +48,11 @@ export interface AcpProfile {
    * The agent program; throws a HarnessError-like `{ code, message }` when its executable is missing. A session's process
    * gets the Host's session instructions for agents that only take them at launch (Codex's developer instructions).
    */
-  spawn(environment: NodeJS.ProcessEnv, instructions?: string): { command: string; args: string[]; env: NodeJS.ProcessEnv };
+  spawn(environment: NodeJS.ProcessEnv, instructions?: string): { command: string; args: string[]; env: NodeJS.ProcessEnv; cleanup?: () => void };
+  /** A provider namespace the agent prepends to DSH gateway model ids. */
+  externalModelPrefix?: string;
+  /** The standard fork method copies the head, but this agent ignores historical fork boundaries. */
+  forkAtTurn?: false;
   /**
    * `_meta` for session/new and session/load: the agent's own options channel (system prompt, SDK options). A profile
    * that defines it carries the Host's session instructions there. Instructions never enter the user's prompt.
@@ -198,7 +202,8 @@ const isSelect = (option: acp.SessionConfigOption): option is SelectOption => op
 const selectOptions = (option: acp.SessionConfigOption): acp.SessionConfigSelectOption[] =>
   isSelect(option) ? option.options.flatMap(entry => 'group' in entry ? entry.options : [entry]) : [];
 /** Model, thought-level and mode selectors of the session; per-model effort support comes from the `models` extension. */
-export function catalogsOf(opened: Opened, additional: HarnessModelCatalog = { models: [], thinkingOptions: [] }, thinkingSelection?: string, splitModelEfforts = false): Catalogs {
+export function catalogsOf(opened: Opened, additional: HarnessModelCatalog = { models: [], thinkingOptions: [] }, thinkingSelection?: string, splitModelEfforts = false, externalModelPrefix?: string): Catalogs {
+  const modelId = (value: string) => externalModelPrefix && value.startsWith(`${externalModelPrefix}dsh~`) ? value.slice(externalModelPrefix.length) : value;
   const options = opened.configOptions ?? [];
   const model = options.filter(isSelect).find(option => option.category === 'model');
   const thinking = options.filter(isSelect).find(option => option.category === 'thought_level');
@@ -276,13 +281,13 @@ export function catalogsOf(opened: Opened, additional: HarnessModelCatalog = { m
     currentThinking = parts.get(model.currentValue)?.thinking;
   } else {
     models = rawModels.map(option => ({
-      ref: modelRef(option.value), label: option.name, ...(text(option.description, 256) ? { resolvedModelLabel: text(option.description, 256)! } : {}),
+      ref: modelRef(modelId(option.value)), label: option.name, ...(text(option.description, 256) ? { resolvedModelLabel: text(option.description, 256)! } : {}),
       ...(efforts.has(option.value) ? { supportedThinkingOptionIds: thinkingOptions.filter(entry => efforts.get(option.value)!.has(entry.id)).map(entry => entry.id) }
         : additional.thinkingOptions.length ? { supportedThinkingOptionIds: thinkingOptions.map(entry => entry.id) } : {}),
     }));
-    defaultModel = model ? recommended(model) ?? model.currentValue : undefined;
-    currentModel = model?.currentValue;
-    const external = model && additional.models.find(entry => entry.ref.id === modelRef(model.currentValue).id);
+    defaultModel = model ? modelId(recommended(model) ?? model.currentValue) : undefined;
+    currentModel = model ? modelId(model.currentValue) : undefined;
+    const external = currentModel && additional.models.find(entry => entry.ref.id === currentModel);
     defaultThinking = external ? external.defaultThinkingOptionId : thinking ? recommended(thinking) ?? thinking.currentValue : undefined;
     currentThinking = external ? thinkingSelection && external.supportedThinkingOptionIds?.includes(harnessThinkingOptionIdSchema.parse(thinkingSelection))
       ? thinkingSelection : external.defaultThinkingOptionId : thinking?.currentValue;
@@ -303,9 +308,9 @@ export function catalogsOf(opened: Opened, additional: HarnessModelCatalog = { m
     ...(modes ? { currentMode: modes.currentModeId } : {}), ...(mode ? { modeConfigId: mode.id } : {}), configOptions: new Map(auxiliary.map(option => [option.id, option])),
   };
 }
-const capabilitiesOf = (agent: acp.AgentCapabilities | undefined, catalogs: Catalogs): HarnessSessionCapabilities => ({
+const capabilitiesOf = (agent: acp.AgentCapabilities | undefined, catalogs: Catalogs, profile: AcpProfile): HarnessSessionCapabilities => ({
   configuration: { selectModel: !!catalogs.modelConfigId, selectThinkingOption: !!catalogs.thinkingConfigId || catalogs.catalog.thinkingOptions.length > 0, selectPermissionMode: !!catalogs.permissionModes, permissionModeScope: 'live' },
-  history: { fork: !!agent?.sessionCapabilities?.fork, forkAcrossCwd: false, rollbackLastTurn: !!agent?.sessionCapabilities?.fork },
+  history: { fork: !!agent?.sessionCapabilities?.fork, forkAcrossCwd: false, rollbackLastTurn: !!agent?.sessionCapabilities?.fork && profile.forkAtTurn !== false },
 });
 
 // ── Elicitation forms → Host questions ──────────────────────────────────────────────────────────────────────────────
@@ -397,9 +402,12 @@ class AcpProcess {
     this.protocolVersion = protocolVersion;
   }
   static async connect(profile: AcpProfile, environment: NodeJS.ProcessEnv, cwd: string, handlers: Handlers, instructions?: string): Promise<AcpProcess> {
-    const { command, args, env } = profile.spawn(environment, instructions);
+    const { command, args, env, cleanup } = profile.spawn(environment, instructions);
     // stderr is not a protocol channel and may carry prompt text or credentials; it is discarded unless debugging asks for it.
-    const child = spawn(command, args, { cwd, env, stdio: ['pipe', 'pipe', limitsOf(profile).stderr ? 'inherit' : 'pipe'], windowsHide: true, detached: process.platform !== 'win32' });
+    let child: ChildProcess;
+    try { child = spawn(command, args, { cwd, env, stdio: ['pipe', 'pipe', limitsOf(profile).stderr ? 'inherit' : 'pipe'], windowsHide: true, detached: process.platform !== 'win32' }); }
+    catch (cause) { cleanup?.(); throw cause; }
+    if (cleanup) child.once('close', cleanup);
     child.stderr?.resume();
     const exited = new Promise<void>(resolve => { child.once('close', () => resolve()); child.once('error', () => resolve()); });
     const wire = ndJsonStream(Writable.toWeb(child.stdin!) as WritableStream<Uint8Array>, Readable.toWeb(child.stdout!) as ReadableStream<Uint8Array>);
@@ -511,7 +519,7 @@ async function waitFor<T>(work: () => T | undefined, timeoutMs: number): Promise
 }
 
 const withPermissionModes = <T extends Opened>(profile: AcpProfile, opened: T, discussion?: true): T =>
-  profile.permissionModes ? { ...opened, modes: profile.permissionModes(discussion) } : opened;
+  profile.permissionModes ? { ...opened, modes: profile.permissionModes(discussion), configOptions: opened.configOptions?.filter(option => option.category !== 'mode') } : opened;
 
 /** Appends `--dangerously-skip-permissions` as Antigravity's full-access mode and preserves it across config updates. */
 function withAntigravityPermission(catalogs: Catalogs, bypassPermissions = false): Catalogs {
@@ -989,7 +997,7 @@ class AcpSession implements HarnessSession {
     this.#catalogs = catalogs; this.#additionalCatalog = options.additionalCatalog ?? { models: [], thinkingOptions: [] }; this.#modes = opened.modes; this.#models = record(opened as unknown).models;
     this.#requestedThinking = options.input.thinkingOptionId;
     this.#commands = commands;
-    this.capabilities = capabilitiesOf(process_.initialized.agentCapabilities, catalogs);
+    this.capabilities = capabilitiesOf(process_.initialized.agentCapabilities, catalogs, options.profile);
     this.#titlePending = options.input.kind === 'create' && !!options.profile.titleCommand;
     this.#state = {
       nativeRef: nativeSessionRefSchema.parse({ harnessId: this.harnessId, nativeSessionId: sessionId, formatVersion: 1 }),
@@ -1014,8 +1022,8 @@ class AcpSession implements HarnessSession {
         throw new Error('请先选择完全访问');
       }
     }
-    // Fixed modes (pi-acp) are DSH's own: a session opens only on one the profile lists; `plan` belongs to discussions.
-    const fixedModes = !input.discussion ? profile.permissionModes?.().availableModes.filter(mode => mode.id !== 'plan').map(mode => mode.id) : undefined;
+    // Fixed modes are enforced at launch, so unknown permission ids must never fall back to an unrestricted launch.
+    const fixedModes = !input.discussion ? profile.permissionModes?.().availableModes.filter(mode => mode.id !== 'plan' || kind === 'opencode').map(mode => mode.id) : undefined;
     if (fixedModes && (!input.permissionModeId || !fixedModes.includes(input.permissionModeId))) throw new Error(`这个 Harness 不支持权限模式 ${input.permissionModeId}`);
     if (!input.discussion && input.permissionModeId === 'blocked') throw new Error('这个 Harness 不支持权限模式 blocked，请先选择权限模式');
     const gate = fixedModes ? input.permissionModeId !== 'default' : false;
@@ -1030,7 +1038,7 @@ class AcpSession implements HarnessSession {
     let authStatus: unknown;
     let sessionId = input.kind === 'resume' ? input.nativeRef.nativeSessionId : undefined;
     // The policy reaches the gate extension (Pi) or launch flags (Antigravity) through the environment.
-    const gateEnvironment = gate ? { DSH_PERMISSION_GATE: input.permissionModeId } : {};
+    const gateEnvironment = { DSH_PERMISSION_GATE: gate ? input.permissionModeId : undefined };
     const process_ = await AcpProcess.connect(profile, { ...options.environment, ...gateEnvironment, DSH_PERMISSION_MODE: bypass ? 'bypassPermissions' : undefined, DSH_DISCUSSION_READ_ONLY: input.discussion ? '1' : undefined }, input.cwd, {
       update: notification => {
         if (session) { session.#notify(notification); return; }
@@ -1060,7 +1068,7 @@ class AcpSession implements HarnessSession {
       }
       opened = withPermissionModes(profile, opened, input.discussion);
       await models.apply(opened, sessionId);
-      const rawCatalogs = catalogsOf(opened, options.additionalCatalog, input.thinkingOptionId, kind === 'antigravity');
+      const rawCatalogs = catalogsOf(opened, options.additionalCatalog, input.thinkingOptionId, kind === 'antigravity', profile.externalModelPrefix);
       const catalogs = kind === 'antigravity' ? withAntigravityPermission(rawCatalogs, bypass) : rawCatalogs;
       const responseCommands = record(opened).availableCommands;
       const skills = (Array.isArray(responseCommands) ? responseCommands as acp.AvailableCommand[] : await waitFor(() => commands, 3_000)) ?? [];
@@ -1153,8 +1161,12 @@ class AcpSession implements HarnessSession {
     let meta: Record<string, unknown> | undefined;
     if (throughTurn !== undefined) {
       const turn = this.#transcript.turns.find(entry => this.#transcript.key(entry) === throughTurn);
-      if (!turn?.lastAgentMessageId) return failed('invalidRequest', '无法确认分支末尾的原生边界');
-      meta = { jetbrains: { air: { fork: { version: 1, messageId: turn.lastAgentMessageId } } } };
+      if (this.#profile.forkAtTurn === false) {
+        if (!turn || turn !== this.#transcript.turns.at(-1)) return failed('unsupported', '这个 Harness 只支持从会话末尾分支');
+      } else {
+        if (!turn?.lastAgentMessageId) return failed('invalidRequest', '无法确认分支末尾的原生边界');
+        meta = { jetbrains: { air: { fork: { version: 1, messageId: turn.lastAgentMessageId } } } };
+      }
     }
     try {
       const process_ = await AcpProcess.connect(this.#profile, this.#environment, this.#cwd, IDLE_HANDLERS);
@@ -1169,7 +1181,7 @@ class AcpSession implements HarnessSession {
   async steer(input: HostInput[]): Promise<HarnessResult<{ accepted: true }>> {
     if (!this.#active || this.#fault) return failed('invalidState', '当前没有可插入的原生轮次');
     try {
-      const result = record(await request(this.#process, '_session/steering', { sessionId: this.#sessionId, prompt: blocksOf(input) }));
+      const result = record(await request(this.#process, '_session/steering', { sessionId: this.#sessionId, prompt: blocksOf(input, this.#profile.kind === 'opencode') }));
       if (result.outcome !== 'injected') throw new Error('原生轮次已结束，插入未被接收');
       return { ok: true, value: { accepted: true } };
     } catch (cause) { return { ok: false, error: toError(cause, '插入未被接收') }; }
@@ -1255,6 +1267,7 @@ class AcpSession implements HarnessSession {
   }
 
   async #setConfig(configId: string, value: string | boolean): Promise<void> {
+    if (configId === this.#catalogs.modelConfigId && typeof value === 'string' && value.startsWith('dsh~') && this.#profile.externalModelPrefix) value = this.#profile.externalModelPrefix + value;
     const response = await request<acp.SetSessionConfigOptionResponse>(this.#process, 'session/set_config_option', {
       sessionId: this.#sessionId, configId, value, ...(typeof value === 'boolean' ? { type: 'boolean' as const } : {}),
     });
@@ -1299,9 +1312,10 @@ class AcpSession implements HarnessSession {
   }
   #configChanged(options: acp.SessionConfigOption[]): void {
     const isAntigravity = (this.#profile.kind ?? this.#profile.harnessId) === 'antigravity';
-    const rawCatalogs = catalogsOf({ configOptions: options, ...(this.#modes ? { modes: this.#modes } : {}), ...(this.#models ? { models: this.#models } : {}) } as Opened, this.#additionalCatalog, this.#requestedThinking ?? this.#state.effectiveThinkingOptionId, isAntigravity);
+    const configOptions = this.#profile.permissionModes ? options.filter(option => option.category !== 'mode') : options;
+    const rawCatalogs = catalogsOf({ configOptions, ...(this.#modes ? { modes: this.#modes } : {}), ...(this.#models ? { models: this.#models } : {}) } as Opened, this.#additionalCatalog, this.#requestedThinking ?? this.#state.effectiveThinkingOptionId, isAntigravity, this.#profile.externalModelPrefix);
     const catalogs = this.#catalogs = isAntigravity ? withAntigravityPermission(rawCatalogs, this.#bypassPermissions) : rawCatalogs;
-    this.capabilities = capabilitiesOf(this.#process.initialized.agentCapabilities, catalogs);
+    this.capabilities = capabilitiesOf(this.#process.initialized.agentCapabilities, catalogs, this.#profile);
     const { effectiveModel: _model, resolvedModelLabel: _label, effectiveThinkingOptionId: _thinking, availableThinkingOptions: _options,
       effectivePermissionModeId: _mode, configValues: _configs, ...base } = this.#state;
     this.#publish({ ...base,
@@ -1332,7 +1346,7 @@ class AcpSession implements HarnessSession {
     if (this.#active) return failed('sessionBusy', 'Turn is active', true);
     if (command.continuation) return this.#continue(command.turnId);
     if (!command.input.some(part => part.type === 'image' ? part.base64Data.length > 0 : part.text.trim())) return failed('invalidRequest', 'A non-empty prompt is required');
-    const blocks = blocksOf(command.input);
+    const blocks = blocksOf(command.input, this.#profile.kind === 'opencode');
     const lead = blocks[0];
     if (lead?.type === 'text' && this.#profile.skillInvocation) {
       // A slash-menu pick arrives as `/name …`; the agent may need its own spelling for an explicit skill mention.
@@ -1838,7 +1852,7 @@ class AcpSession implements HarnessSession {
     const active = this.#active;
     // An approval the agent needs for its own follow-up waits for the turn that shows it instead of being refused unseen.
     if (!active && this.#detached) return this.#detached.adopted.promise.then(() => this.#permission(params, signal));
-    if (!active || !this.#owns(params.sessionId) || !params.options.length) return Promise.resolve({ outcome: { outcome: 'cancelled' } });
+    if (!active || !this.#owns(params.sessionId) || !params.options.length || (this.#profile.kind === 'opencode' && this.#catalogs.currentMode === 'plan')) return Promise.resolve({ outcome: { outcome: 'cancelled' } });
     const meta = record(params._meta);
     const presentation = record(record(record(meta.jetbrains).air).permission ?? meta.permission);
     const command = commandOf(params.toolCall.rawInput);
@@ -1962,7 +1976,13 @@ class AcpSession implements HarnessSession {
   #emit(event: HostEvent): void { this.#channel.emit({ kind: 'event', event: structuredClone(event) }); }
 }
 
-const blocksOf = (input: HostInput[]): acp.ContentBlock[] => input.map(part => part.type === 'text' ? { type: 'text', text: part.text } : { type: 'image', mimeType: part.mimeType, data: part.base64Data });
+function blocksOf(input: HostInput[], joinText = false): acp.ContentBlock[] {
+  const blocks = input.map(part => part.type === 'text' ? { type: 'text' as const, text: part.text } : { type: 'image' as const, mimeType: part.mimeType, data: part.base64Data });
+  if (!joinText) return blocks;
+  // OpenCode puts newlines between text blocks on disk; keep the replay key equal to DSH's direct concatenation.
+  const text = blocks.flatMap(block => block.type === 'text' ? [block.text] : []).join('');
+  return [...(text ? [{ type: 'text' as const, text }] : []), ...blocks.filter(block => block.type === 'image')];
+}
 function skillsOf(profile: AcpProfile, commands: acp.AvailableCommand[]): HarnessSkill[] {
   return commands.flatMap(command => {
     const name = profile.skillName ? profile.skillName(command) : command.name;
@@ -1998,10 +2018,10 @@ export class AcpAdapter implements HarnessAdapter {
       try {
         return await this.#probe(input.cwd ?? process.cwd(), async (process_, opened): Promise<HarnessInspection> => {
           const isAntigravity = (this.#options.profile.kind ?? this.#options.profile.harnessId) === 'antigravity';
-          const rawCatalogs = catalogsOf(opened, await this.#options.profile.modelCatalog?.(), undefined, isAntigravity);
+          const rawCatalogs = catalogsOf(opened, await this.#options.profile.modelCatalog?.(), undefined, isAntigravity, this.#options.profile.externalModelPrefix);
           const catalogs = isAntigravity ? withAntigravityPermission(rawCatalogs) : rawCatalogs;
           return { status: 'ready', catalog: catalogs.catalog, ...(catalogs.permissionModes ? { permissionModes: catalogs.permissionModes } : {}),
-            capabilities: capabilitiesOf(process_.initialized.agentCapabilities, catalogs) };
+            capabilities: capabilitiesOf(process_.initialized.agentCapabilities, catalogs, this.#options.profile) };
         });
       } catch (cause) {
         const failure = toError(cause, 'Harness could not start');

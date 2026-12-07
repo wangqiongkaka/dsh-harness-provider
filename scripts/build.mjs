@@ -192,5 +192,6 @@ for (const [source, target] of [
   ['node_modules/@agentclientprotocol/codex-acp/LICENSE', 'codex-acp.txt'],
   ['node_modules/@agentclientprotocol/claude-agent-acp/LICENSE', 'claude-agent-acp.txt'],
   ['node_modules/pi-acp/LICENSE', 'pi-acp.txt'],
+  ['node_modules/jsonc-parser/LICENSE.md', 'jsonc-parser.txt'],
   ['licenses/codexhost.txt', 'codexhost.txt'],
 ]) await copyFile(source, resolve('dist/licenses', target));

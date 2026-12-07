@@ -20,6 +20,8 @@ import { ClaudeInspector, ClaudeNotInstalledError, isCommandInstalled, resolveCl
 import type { AcpLimits, AcpProfile } from './acp-adapter.js';
 import { fetchOneApiQuota, type OneApiCredentials } from './oneapi-quota.js';
 import type { ComateModels } from './comate-models.js';
+import { opencodeConfig, OPENCODE_RELAY } from './opencode-config.js';
+import { readAccount } from './pi-account-usage.mjs';
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 const bundled = (name: string) => fileURLToPath(new URL(`./${name}`, import.meta.url));
@@ -326,6 +328,83 @@ export function antigravityProfile(settings: SettingsSource = defaultSettings, e
     }),
     // `--dangerously-skip-permissions` is a launch flag, so entering or leaving full access restarts the process; native modes switch live.
     permissionRestarts: (from, to) => (from === 'bypassPermissions') !== (to === 'bypassPermissions'),
+    limits: limitsOf(settings),
+  };
+}
+
+// ── OpenCode ────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+const opencodeCodexCredentials = z.array(z.object({
+  integrationID: z.string(), active: z.boolean(), value: z.unknown(),
+}));
+const opencodeCodexOAuth = z.object({
+  type: z.literal('oauth'), methodID: z.enum(['chatgpt-browser', 'chatgpt-headless']), access: z.string().min(1),
+  metadata: z.object({ accountID: z.string().min(1).optional() }).optional(),
+});
+
+export function opencodeProfile(settings: SettingsSource = defaultSettings, environment = process.env, dshModels?: ClaudeDshModels): AcpProfile {
+  const command = (env: NodeJS.ProcessEnv) => env.OPENCODE_BIN?.trim() || 'opencode';
+  const modes = [
+    { id: 'default', name: 'OpenCode 原生权限', _meta: { kind: 'full_access' } },
+    { id: 'auto-read', name: '只读免问' }, { id: 'ask', name: '逐条确认' }, { id: 'plan', name: '只读' },
+  ];
+  return {
+    harnessId: 'opencode',
+    kind: 'opencode',
+    externalModelPrefix: OPENCODE_RELAY + '/',
+    forkAtTurn: false,
+    isInstalled: () => {
+      const env = withUserShellEnvironment({ ...environment });
+      return isCommandInstalled(command(env), env);
+    },
+    ...(dshModels ? {
+      modelCatalog: () => dshModels.catalog(),
+      modelEnvironment: async (model, thinking) => {
+        if (!isDshModel(model)) return {};
+        const gateway = await dshModels.piEnvironment(model!.id, thinking);
+        return {
+          DSH_OPENCODE_MODEL: gateway.DSH_PI_MODEL, DSH_OPENCODE_MODEL_NAME: gateway.DSH_PI_MODEL_NAME,
+          DSH_OPENCODE_GATEWAY_URL: gateway.DSH_PI_GATEWAY_URL, DSH_OPENCODE_GATEWAY_TOKEN: gateway.DSH_PI_GATEWAY_TOKEN,
+          DSH_OPENCODE_CONTEXT_WINDOW: gateway.DSH_PI_CONTEXT_WINDOW,
+          DSH_OPENCODE_MAX_TOKENS: gateway.DSH_PI_MAX_TOKENS, DSH_OPENCODE_TEXT_ONLY: gateway.DSH_PI_TEXT_ONLY,
+        };
+      },
+      close: async () => { await dshModels.close(); },
+    } : {}),
+    spawn: (raw, instructions) => {
+      const env = withUserShellEnvironment({ ...raw });
+      const { DSH_OPENCODE_MODEL: model, DSH_OPENCODE_MODEL_NAME: name, DSH_OPENCODE_GATEWAY_URL: url,
+        DSH_OPENCODE_CONTEXT_WINDOW: context, DSH_OPENCODE_MAX_TOKENS: output, DSH_OPENCODE_TEXT_ONLY: textOnly, ...rest } = env;
+      const relay = model && url && rest.DSH_OPENCODE_GATEWAY_TOKEN ? {
+        model: OPENCODE_RELAY + '/' + model,
+        provider: { [OPENCODE_RELAY]: { npm: '@ai-sdk/anthropic', name: 'DSH', options: {
+          baseURL: url + '/v1', apiKey: '{env:DSH_OPENCODE_GATEWAY_TOKEN}',
+        }, models: { [model]: { name: name ?? model, limit: { context: Number(context) || 128000, output: Number(output) || 8192 },
+          modalities: { input: textOnly ? ['text'] : ['text', 'image'], output: ['text'] } } } } },
+      } : undefined;
+      if (!relay) delete rest.DSH_OPENCODE_GATEWAY_TOKEN;
+      // Catalog probes use the same workspace policy as an unconfigured OpenCode session.
+      if (!Object.hasOwn(raw, 'DSH_PERMISSION_GATE')) rest.DSH_PERMISSION_GATE = 'ask';
+      return { command: command(env), args: ['acp'], ...opencodeConfig(relay ? withLoopbackNoProxy(rest) : rest,
+        interactionInstructions + '\n\n' + feedbackOf(settings()) + (instructions ?? ''), relay) };
+    },
+    permissionModes: discussion => ({ currentModeId: discussion ? 'plan' : 'ask', availableModes: discussion ? modes.filter(mode => mode.id === 'plan') : modes }),
+    permissionRestarts: (from, to) => from !== to,
+    inspectAccount: async () => {
+      const env = withUserShellEnvironment({ ...environment });
+      try {
+        // OpenCode v2's scoped export selects this integration and marks its active credential. Never log or persist it.
+        const { stdout } = await promisify(execFile)(command(env), ['auth', 'export', 'openai', '--standalone'],
+          { env, encoding: 'buffer', timeout: Math.min(10, settings().requestTimeoutSeconds) * 1000, maxBuffer: 1024 * 1024 });
+        try {
+          const active = opencodeCodexCredentials.parse(JSON.parse(stdout.toString('utf8'))).filter(entry => entry.integrationID === 'openai' && entry.active);
+          if (active.length !== 1) return null;
+          const oauth = opencodeCodexOAuth.safeParse(active[0]!.value);
+          return oauth.success ? piAccountSnapshot(await readAccount(oauth.data.access, fetch, oauth.data.metadata?.accountID)) : null;
+        } finally { stdout.fill(0); }
+      } catch { return null; }
+    },
+    deletesProbes: true,
     limits: limitsOf(settings),
   };
 }

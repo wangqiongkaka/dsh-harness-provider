@@ -38,12 +38,12 @@ export function accountOf(headers) {
   return { ...(plan ? { plan } : {}), primary, ...(secondary ? { secondary } : {}) };
 }
 
-/** Read the signed-in Pi account without sending a model prompt or following redirects with its credential. */
-export async function readAccount(token, request = fetch) {
+/** Read a Codex OAuth account without sending a model prompt or following redirects with its credential. */
+export async function readAccount(token, request = fetch, storedAccountId) {
   try {
     if (typeof token !== 'string' || token.split('.').length !== 3) return null;
     const payload = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString('utf8'));
-    const accountId = payload?.['https://api.openai.com/auth']?.chatgpt_account_id;
+    const accountId = payload?.['https://api.openai.com/auth']?.chatgpt_account_id ?? storedAccountId;
     if (typeof accountId !== 'string' || !accountId.trim()) return null;
     const response = await request('https://chatgpt.com/backend-api/wham/usage', {
       headers: { authorization: `Bearer ${token}`, 'chatgpt-account-id': accountId },

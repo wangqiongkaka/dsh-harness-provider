@@ -37,7 +37,7 @@ import { BUILTIN_EXTERNAL_HARNESSES, isFullAccessOnly, harnessModelRefSchema, ha
 import { z } from 'zod';
 import { Bindings, DISCUSSION_PERMISSION, rememberedDefaults, type Binding, type StashedHarness } from './bindings.js';
 import { AcpAdapter, SUBAGENT_ENTRY_LIMIT, SUBAGENT_LIMIT, SUBAGENT_OUTPUT_LIMIT, modelValue } from './acp-adapter.js';
-import { antigravityProfile, claudeProfile, codexProfile, piProfile } from './acp-profiles.js';
+import { antigravityProfile, claudeProfile, codexProfile, opencodeProfile, piProfile } from './acp-profiles.js';
 import { ClaudeDshModels, isDshModel, dshModelRoute } from './claude-dsh-models.js';
 import { ComateModels, fetchComateModelMetadata } from './comate-models.js';
 import { DshRunner, linkedDirectories, linkedWorkspaces, unwrap } from './dsh-runner.js';
@@ -86,6 +86,7 @@ export async function apply(ctx: Context, config: ReturnType<typeof Config> = Co
     const adapters: Record<string, HarnessAdapter> = {
       antigravity: new AcpAdapter({ profile: antigravityProfile(settings, environment), environment }),
       pi: new AcpAdapter({ profile: piProfile(settings, environment, dshModels), environment }),
+      opencode: new AcpAdapter({ profile: opencodeProfile(settings, environment, dshModels), environment }),
       codex: new AcpAdapter({ profile: codexProfile({ environment, settings, dshModels }), environment }),
       'claude-code': new AcpAdapter({ profile: claudeProfile({ environment, settings, dshModels }), environment }),
     };
@@ -158,14 +159,15 @@ function override<T extends object, K extends keyof T>(scope: Context, target: T
 const NATIVE_PERMISSION_MODES: Record<BuiltinExternalHarness, Record<string, string>> = {
   antigravity: { 'read-only': 'plan', 'danger-full-access': 'bypassPermissions' },
   pi: { 'danger-full-access': 'default' },
+  opencode: { 'read-only': 'plan', 'danger-full-access': 'default' },
   codex: { 'read-only': 'read-only', 'workspace-write': 'agent', 'danger-full-access': 'agent-full-access' },
   'claude-code': { 'read-only': 'plan', 'danger-full-access': 'bypassPermissions' },
 };
 /** Full access on either side maps to full access on the other. */
-const FULL_ACCESS: Record<BuiltinExternalHarness, string> = { antigravity: 'bypassPermissions', pi: 'default', codex: 'agent-full-access', 'claude-code': 'bypassPermissions' };
-const AUTOMATIC_PERMISSION: Record<BuiltinExternalHarness, string> = { antigravity: 'auto', pi: 'auto-read', codex: 'agent', 'claude-code': 'auto' };
+const FULL_ACCESS: Record<BuiltinExternalHarness, string> = { antigravity: 'bypassPermissions', pi: 'default', opencode: 'default', codex: 'agent-full-access', 'claude-code': 'bypassPermissions' };
+const AUTOMATIC_PERMISSION: Record<BuiltinExternalHarness, string> = { antigravity: 'auto', pi: 'auto-read', opencode: 'auto-read', codex: 'agent', 'claude-code': 'auto' };
 /** Each Harness's mode that asks before acting. */
-const MANUAL_PERMISSION: Record<BuiltinExternalHarness, string> = { antigravity: 'default', pi: 'ask', codex: 'read-only', 'claude-code': 'default' };
+const MANUAL_PERMISSION: Record<BuiltinExternalHarness, string> = { antigravity: 'default', pi: 'ask', opencode: 'ask', codex: 'read-only', 'claude-code': 'default' };
 export interface ExternalHarnessMetadata {
   label: string;
   kind: BuiltinExternalHarness;
@@ -180,6 +182,7 @@ const BUILTIN_HARNESS_METADATA: Record<BuiltinExternalHarness, ExternalHarnessMe
   'claude-code': { label: 'Claude Code', kind: 'claude-code', dshModels: true },
   antigravity: { label: 'Antigravity', kind: 'antigravity' },
   pi: { label: 'Pi', kind: 'pi', dshModels: true },
+  opencode: { label: 'OpenCode', kind: 'opencode', dshModels: true },
 };
 function redactCustomHarnessEnv(layer: unknown): unknown {
   if (!layer || typeof layer !== 'object' || Array.isArray(layer)) return layer;
@@ -720,18 +723,18 @@ export class HarnessService extends TypertRemoteService {
     const settings = this.settings().builtinHarnesses;
     return harness === 'dsh' || (BUILTIN_EXTERNAL_HARNESSES as readonly string[]).includes(harness) ? settings?.[harness as keyof typeof settings] : undefined;
   }
-  // Every codex / claude-code / pi adapter routes a bound DSH model; a custom Harness's `dshModels` only decides whether they are offered.
+  // A custom Harness's `dshModels` only decides whether DSH models are offered, not whether existing bindings work.
   private usesDshModels(harness: string): boolean {
     const kind = this.kindOf(harness);
-    return kind === 'codex' || kind === 'claude-code' || kind === 'pi';
+    return kind === 'codex' || kind === 'claude-code' || kind === 'pi' || kind === 'opencode';
   }
   private requireAdapter(harness: string): HarnessAdapter {
     const adapter = this.adapters[harness];
     if (!adapter) throw new Error(this.missingAdapterMessage(harness));
     return adapter;
   }
-  /** A managed session hands its owner's tools over as MCP servers; pi-acp accepts them but never passes them to pi. */
-  private managesTools(harness: string): boolean { return this.kindOf(harness) !== 'pi'; }
+  /** Managed sessions require forwarding the owner's MCP tools under that owner's permissions. */
+  private managesTools(harness: string): boolean { const kind = this.kindOf(harness); return kind !== 'pi' && kind !== 'opencode'; }
   private registeredExternalHarnesses(): Binding['harness'][] {
     const builtins = BUILTIN_EXTERNAL_HARNESSES.filter(id => Object.hasOwn(this.adapters, id));
     const custom = Object.keys(this.adapters).filter(id => !(BUILTIN_EXTERNAL_HARNESSES as readonly string[]).includes(id));
@@ -899,13 +902,14 @@ export class HarnessService extends TypertRemoteService {
             const parentBinding = await this.bindings.read(source);
             const parentKind = parentBinding ? this.kindOf(parentBinding.harness) : undefined;
             const current = parentBinding ? undefined : presets.current(parent.session);
-            const sandbox = parentBinding ? ((parentKind && parentBinding.permission === FULL_ACCESS[parentKind]) ? 'danger-full-access'
+            const sandbox = parentBinding ? (parentKind === 'opencode' ? 'read-only'
+              : (parentKind && parentBinding.permission === FULL_ACCESS[parentKind]) ? 'danger-full-access'
               : parentBinding.permission === 'read-only' || parentBinding.permission === 'plan' ? 'read-only' : 'workspace-write')
               : this.ctx.get('sessionProjections')?.stateOf(parent.session, 'permissions')?.sandbox ?? this.ctx.get('shell')?.sandboxMode;
             preset = current && presets.names.includes(current) ? current : presets.names.find(name => presets.resolve(name).sandbox === sandbox);
             if (!preset) throw new Error('DSH 原生不支持来源会话的权限模式');
           }
-          if (admitted?.worktree && request.harness === 'dsh') throw new Error('独立 worktree 仅支持 Codex / Claude Code / Antigravity / Pi 及自定义外部 Harness');
+          if (admitted?.worktree && request.harness === 'dsh') throw new Error('独立 worktree 仅支持 Codex / Claude Code / Antigravity / Pi / OpenCode 及自定义外部 Harness');
           if (request.harness !== 'dsh') {
             const inspection = await this.inspection({ version: 1, sessionId, harness: request.harness, cwd, locked: false });
             if ('error' in inspection) throw new Error(inspection.error);
@@ -917,6 +921,7 @@ export class HarnessService extends TypertRemoteService {
               : isFullAccessOnly(targetKind) ? FULL_ACCESS[targetKind]
               : !parentBinding && nativeSandbox ? NATIVE_PERMISSION_MODES[targetKind][nativeSandbox] ?? AUTOMATIC_PERMISSION[targetKind]
               : parentBinding?.harness === request.harness ? parentBinding.permission ?? AUTOMATIC_PERMISSION[targetKind]
+              : parentBinding && (targetKind === 'opencode' || parentKind === 'opencode') ? this.mapPermission(parentBinding.harness, parentBinding.permission, targetKind)
               : parentBinding && parentKind && parentBinding.permission === FULL_ACCESS[parentKind] ? FULL_ACCESS[targetKind] : AUTOMATIC_PERMISSION[targetKind];
             if (permission && !inspection.permissionModes?.modes.some(mode => mode.id === permission)) throw new Error('目标 Harness 不支持来源会话的权限模式');
             const starting = await this.startingModel(request.harness, cwd, request);
@@ -1294,7 +1299,8 @@ export class HarnessService extends TypertRemoteService {
     const fromKind = this.kindOf(fromHarness);
     // One base offers the same modes, so the exact pick carries over.
     if (fromKind === toKind && fromPermission && fromPermission !== 'blocked') return fromPermission;
-    if (fromKind && fromPermission && fromPermission === FULL_ACCESS[fromKind]) return FULL_ACCESS[toKind];
+    // OpenCode's native mode follows user rules; it does not prove the source has full access.
+    if (fromKind && fromKind !== 'opencode' && fromPermission && fromPermission === FULL_ACCESS[fromKind]) return FULL_ACCESS[toKind];
     if (fromPermission === 'read-only' || fromPermission === 'plan') return isFullAccessOnly(toKind) ? 'blocked' : DISCUSSION_PERMISSION[toKind];
     // Only a mode that already approves on its own becomes the target's automatic one; one that asks first keeps asking.
     if (!fromPermission || (fromKind && !isFullAccessOnly(fromKind) && fromPermission === AUTOMATIC_PERMISSION[fromKind])) return AUTOMATIC_PERMISSION[toKind];
@@ -1488,8 +1494,8 @@ export class HarnessService extends TypertRemoteService {
     const seeded = permissionHint ?? (sandbox && kind ? NATIVE_PERMISSION_MODES[kind][sandbox] : undefined);
     const remembered = rememberedDefaults(await this.bindings.readDefaults(), harness);
     if (isFullAccessOnly(kind)) binding.permission = harnessPermissionModeIdSchema.parse(seeded === 'default' ? 'default' : 'blocked');
-    // Pi keeps full access as its default; the asking modes are a choice made in the permission menu.
-    if (kind === 'pi' && !seeded) binding.permission = harnessPermissionModeIdSchema.parse(FULL_ACCESS.pi);
+    // Pi keeps its native full-access default; OpenCode starts with approval unless the session carries a mode.
+    if (!seeded && (kind === 'pi' || kind === 'opencode')) binding.permission = harnessPermissionModeIdSchema.parse(kind === 'opencode' ? MANUAL_PERMISSION[kind] : FULL_ACCESS[kind]);
     if (kind === 'claude-code' || kind === 'antigravity') binding.permission = harnessPermissionModeIdSchema.parse(AUTOMATIC_PERMISSION[kind]);
     if (seeded || remembered) {
       const inspection = await this.inspection(binding);
@@ -2048,10 +2054,12 @@ export class HarnessService extends TypertRemoteService {
       // An external Harness probe spawns a throwaway CLI process, so reads answer the cached snapshot and only a
       // missing or reset snapshot, or a finished turn of a Harness that pushes nothing (in the background), starts a probe.
       else {
-        if (this.kindOf(binding.harness) === 'pi') {
+        const kind = this.kindOf(binding.harness);
+        const prefix = kind === 'pi' ? 'openai-codex/' : kind === 'opencode' ? 'openai/' : undefined;
+        if (prefix) {
           const inspection = binding.model ? undefined : await this.inspection(binding);
           const model = binding.model ?? (inspection && !('error' in inspection) ? inspection.catalog.defaultModel : undefined);
-          if (!model || !modelValue(model).startsWith('openai-codex/')) return null;
+          if (!model || !modelValue(model).startsWith(prefix)) return null;
         }
         return this.harnessQuota(binding.harness)?.read() ?? null;
       }
@@ -2088,6 +2096,7 @@ export class HarnessService extends TypertRemoteService {
   private async refreshHarnessQuota(sessionId: string): Promise<void> {
     const binding = await this.bindings.read(sessionId);
     if (binding && this.usesDshModels(binding.harness) && isDshModel(binding.model)) return;
+    if (binding && this.kindOf(binding.harness) === 'opencode' && binding.model && !modelValue(binding.model).startsWith('openai/')) return;
     if (binding) this.harnessQuota(binding.harness)?.invalidate();
   }
 
