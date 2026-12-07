@@ -425,3 +425,48 @@ test('oneApiQuota 自定义 Harness 的额度是网关人民币余额：无会�
   assert.equal((await h.quota({sessionId:'bound'})).total,'1400');
  }finally{await ctx.fiber.dispose();await rm(root,{recursive:true,force:true});}
 });
+
+test('OneAPI 网关型 Harness（ducc / ducx）切换模型时关闭运行中的进程，由下一轮按新模型恢复，而不是在会话内切换',async()=>{
+ // 为什么：ducc 启动时按模型固化启动策略（1M 上下文、压缩窗口、白名单），其 PreModelSwitch hook 拒绝白名单外的模型；
+ // 以目标模型重新启动进程是唯一能切到该模型的方式，与 DSH 外部模型的切换路径一致。
+ const root=await mkdtemp(join(tmpdir(),'dsh-harness-service-gateway-model-'));
+ const ctx=new Context();
+ const agents=Object.fromEntries(['gw','plain'].map(id=>[id,{id,status:'idle',inbox:{nextTurn:[],nextStep:[]},session:{header:{cwd:root},snapshotEvents:()=>[]},requestHeader:()=>undefined}]));
+ class NativeCommands extends Service {
+  constructor(ctx){super(ctx,'sessionController');}
+  async resolveAgent(id){return {agent:agents[id]};}
+  async prompt(){return {accepted:true};} async fork(){return {};} async selectModel(){return {};} updateQueue(){return {};}
+ }
+ // 两个适配器行为相同；区别只在 HarnessService 收到的元数据：网关型带 oneApiQuota。
+ const catalog={status:'ready',capabilities:{},catalog:{models:[{ref:{id:'m1'},label:'A'},{ref:{id:'m2'},label:'B'}],thinkingOptions:[]},permissionModes:{modes:[],defaultModeId:null}};
+ const adapter={isInstalled:()=>true,async inspect(){return catalog;},async close(){}};
+ const meta=label=>({label,kind:'claude-code',dshModels:false});
+ // 假的运行中进程：记录是否被关闭、是否被要求在会话内切模型。
+ const liveOf=()=>{const state={closed:0,executed:[]};return [state,{session:{hasBackgroundTasks:()=>false,async execute(command){state.executed.push(command.type);return {ok:true,value:{accepted:true}};},async close(){state.closed++;}}}];};
+ const [gwState,gwLive]=liveOf(),[plainState,plainLive]=liveOf();
+ try{
+  await ctx.plugin(Typert);await ctx.plugin(NativeCommands);
+  ctx.provide('agents',{get:id=>agents[id]});ctx.provide('sessions',{});ctx.provide('userQuestions',{});
+  ctx.provide('sessionProjections',{stateOf:()=>undefined});
+  ctx.provide('attachments',{});ctx.provide('fileUploads',{});
+  await ctx.plugin({inject,apply(scope){new HarnessService(scope,root,{ducc:adapter,codex:adapter},undefined,{
+   ducc:{...meta('Ducc'),oneApiQuota:{credentials:async()=>null}},codex:{label:'Codex',kind:'codex'},
+  });}});
+  const h=ctx.harness;
+  await h.select({sessionId:'gw',harness:'ducc'});
+  await h.select({sessionId:'plain',harness:'codex'});
+  h.runner.live.set('gw',gwLive);h.runner.live.set('plain',plainLive);
+  // 网关型：关闭进程，不调会话内切换；绑定仍记录新模型，下一轮按它恢复。
+  const state=await h.selectModel({sessionId:'gw',model:'m2'});
+  assert.equal(state.model,'m2');
+  assert.equal(gwState.closed,1,'网关型 Harness 的进程应被关闭');
+  assert.equal(h.runner.live.has('gw'),false,'关闭后不再保留运行中会话');
+  assert.deepEqual(gwState.executed,[],'网关型 Harness 不应在会话内切换模型');
+  assert.equal((await h.bindings.read('gw')).model.id,'m2');
+  // 普通 Harness：保持会话内切换，进程不重启。
+  await h.selectModel({sessionId:'plain',model:'m2'});
+  assert.equal(plainState.closed,0,'普通 Harness 切换模型不应重启进程');
+  assert.deepEqual(plainState.executed,['model.select'],'普通 Harness 仍在会话内切换模型');
+  assert.equal(h.runner.live.has('plain'),true);
+ }finally{await ctx.fiber.dispose();await rm(root,{recursive:true,force:true});}
+});
