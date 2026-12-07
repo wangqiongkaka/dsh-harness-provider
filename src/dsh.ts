@@ -37,14 +37,14 @@ import { BUILTIN_EXTERNAL_HARNESSES, isFullAccessOnly, harnessModelRefSchema, ha
 import { z } from 'zod';
 import { Bindings, DISCUSSION_PERMISSION, rememberedDefaults, type Binding, type StashedHarness } from './bindings.js';
 import { AcpAdapter, SUBAGENT_ENTRY_LIMIT, SUBAGENT_LIMIT, SUBAGENT_OUTPUT_LIMIT, modelValue } from './acp-adapter.js';
-import { antigravityProfile, claudeProfile, codexProfile, opencodeProfile, piProfile } from './acp-profiles.js';
+import { antigravityProfile, applyCustomEnv, claudeProfile, codexProfile, opencodeProfile, piProfile } from './acp-profiles.js';
 import { ClaudeDshModels, isDshModel, dshModelRoute } from './claude-dsh-models.js';
 import { ComateModels, fetchComateModelMetadata } from './comate-models.js';
 import { DshRunner, linkedDirectories, linkedWorkspaces, unwrap } from './dsh-runner.js';
 import { QueuedTurns } from './queued-turns.js';
 import { fetchNativeQuota, fetchReclaudeSeat, nativeQuotaRoute, parseAccountBalance, type NativeRoute, type Quota, type QuotaWindow } from './native-quota.js';
 import { findDuccLoginCredentials, findDuccCredentials, findDucxCredentials, fetchOneApiQuota, fetchOneApiModelMetadata, parseOneApiModelMetadata, type OneApiCredentials, type OneApiModelMetadata } from './oneapi-quota.js';
-import { reclaudeOrgId, resolveClaudeExecutable, withUserShellEnvironment } from './claude-sdk.js';
+import { reclaudeOrgId, resolveClaudeExecutable } from './claude-sdk.js';
 import { address, contribution, quotaRequest, selectRequest, modelPick, modelRequest, modelsRequest, thinkingRequest, permissionRequest, configRequest, linkRequest, directoriesRequest, secretAnswerRequest, recoveryRequest, harnessesRequest, editRequest, delegateFromUserRequest, startDiscussionFromUserRequest, SETTINGS_ENTRY, updateSettingsRequest } from './remote.js';
 import { DelegationBridge, delegationRequest, delegationReadRequest, discussionRequest, renameRequest, directoryRequest } from './delegation.js';
 import { completionProjection } from './completion-projection.js';
@@ -98,7 +98,7 @@ export async function apply(ctx: Context, config: ReturnType<typeof Config> = Co
       const oneApiQuota = entry.oneApiQuota ? { credentials } : undefined;
       const apiKey = entry.reclaudeApiKey;
       const seatQuota = apiKey && entry.kind === 'claude-code' ? async () => {
-        const env = withUserShellEnvironment(environment);
+        const env = applyCustomEnv(environment, entry.env);
         let executable: string | undefined;
         try { executable = resolveClaudeExecutable(env, entry.command); } catch { /* No CLI: the server's current org stands in. */ }
         return fetchReclaudeSeat(apiKey, executable ? await reclaudeOrgId(executable, env) : undefined);
@@ -2312,6 +2312,8 @@ const settleResets = (quota: Quota, now: number): Quota => quota?.kind !== 'wind
   windows: quota.windows.map(window => window.resetsAt && Date.parse(window.resetsAt) <= now
     ? { ...window, usedPercent: 0, resetsAt: null, ...(window.amount ? { amount: { ...window.amount, used: '0' } } : {}) } : window) };
 
+const SEAT_QUOTA_REFRESH_MS = 60_000;
+
 /**
  * Account quota of an external Harness. Every probe spawns a throwaway CLI process (codex app-server or a Claude SDK
  * query), so a probe runs only when a read finds no value (the first one of a run) and after each finished turn in the
@@ -2328,19 +2330,23 @@ export class HarnessQuotaCache {
   #generation = 0;
   #supplied = false;
   #pushed?: Extract<Quota, { kind: 'windows' }>;
-  #extra?: { window: QuotaWindow | null };
+  #extra?: { window: QuotaWindow | null; fetchedAt: number };
   #extraRefreshing?: Promise<void>;
   #extraGeneration = 0;
   readonly #listeners = new Set<() => void>();
   subscribe(listener: () => void): () => void { this.#listeners.add(listener); return () => { this.#listeners.delete(listener); }; }
   #changed(): void { for (const listener of this.#listeners) listener(); }
-  /** `extra`: one more window from elsewhere (reclaude's seat), refreshed after every turn even once pushes stop the probes. */
+  /** `extra`: reclaude's seat, refreshed after each turn and on stale reads independently of CLI probes. */
   constructor(private readonly probe: () => Promise<Quota>, private readonly now: () => number = () => Date.now(),
     private readonly extra?: () => Promise<QuotaWindow | null>) {}
 
   /** The cached quota with passed resets applied; with none, waits for one probe that concurrent reads share. */
   read(): Promise<Quota> {
-    if (!this.#extra) this.#refreshExtra();
+    const extra = this.#extra;
+    const now = this.now();
+    const resetsAt = extra?.window?.resetsAt ? Date.parse(extra.window.resetsAt) : NaN;
+    // A fetch after the reset has already checked this boundary, even if the server still reports it.
+    if (!extra || now - extra.fetchedAt >= SEAT_QUOTA_REFRESH_MS || (extra.fetchedAt < resetsAt && resetsAt <= now)) this.#refreshExtra();
     const quota = this.#entry ? Promise.resolve(this.#entry.value) : this.#refreshing ?? this.#refresh();
     return quota.then(value => settleResets(this.#withExtra(value), this.now()));
   }
@@ -2364,9 +2370,11 @@ export class HarnessQuotaCache {
     const generation = this.#extraGeneration;
     const refreshing = this.extra().then(window => {
       if (generation !== this.#extraGeneration) return;
-      this.#extra = { window };
+      this.#extra = { window, fetchedAt: this.now() };
       this.#changed();
-    }, () => { if (generation === this.#extraGeneration) this.#extra ??= { window: null }; })
+    }, () => {
+      if (generation === this.#extraGeneration) this.#extra = { window: this.#extra?.window ?? null, fetchedAt: this.now() };
+    })
       .finally(() => { if (this.#extraRefreshing === refreshing) this.#extraRefreshing = undefined; });
     this.#extraRefreshing = refreshing;
   }

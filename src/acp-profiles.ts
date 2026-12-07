@@ -25,7 +25,7 @@ import { readAccount } from './pi-account-usage.mjs';
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 const bundled = (name: string) => fileURLToPath(new URL(`./${name}`, import.meta.url));
-function applyCustomEnv(raw: NodeJS.ProcessEnv, customEnv?: Readonly<Record<string, string>>): NodeJS.ProcessEnv {
+export function applyCustomEnv(raw: NodeJS.ProcessEnv, customEnv?: Readonly<Record<string, string>>): NodeJS.ProcessEnv {
   const env = withUserShellEnvironment({ ...raw });
   if (customEnv) for (const [key, value] of Object.entries(customEnv)) env[key] = value;
   return env;

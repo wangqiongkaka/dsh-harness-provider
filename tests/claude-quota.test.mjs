@@ -120,6 +120,66 @@ test('reclaude 席位额度按美元解析为一个窗口，未开通、无上�
   await assert.rejects(fetchReclaudeSeat('bad', undefined, async () => new Response('{}', { status: 401 })), /HTTP 401/);
 });
 
+const seatWindow = (usedPercent, resetsAt = null) => ({ ...window('reclaude_seat', usedPercent), resetsAt });
+const readSeat = async cache => (await cache.read()).windows.find(window => window.id === 'reclaude_seat');
+
+test('reclaude 空闲读取在满 60 秒后后台刷新，保留旧值直到通知', async () => {
+  let now = 0, fetches = 0, changes = 0, finish;
+  const cache = new HarnessQuotaCache(async () => probed(), () => now, () => ++fetches === 1
+    ? Promise.resolve(seatWindow(5)) : new Promise(resolve => { finish = resolve; }));
+  await cache.read(); await drain();
+  cache.subscribe(() => changes++);
+  now = 59_999;
+  assert.equal((await readSeat(cache)).usedPercent, 5);
+  assert.equal(fetches, 1);
+  now = 60_000;
+  assert.deepEqual((await Promise.all([readSeat(cache), readSeat(cache)])).map(seat => seat.usedPercent), [5, 5]);
+  assert.equal(fetches, 2);
+  assert.equal(changes, 0);
+  finish(seatWindow(20)); await drain();
+  assert.equal(changes, 1);
+  assert.equal((await readSeat(cache)).usedPercent, 20);
+  assert.equal(fetches, 2);
+});
+
+test('reclaude 重置时间已到时无需等满 60 秒，已检查但仍过期时不连续重取', async () => {
+  let now = 0, fetches = 0;
+  const seat = seatWindow(5, new Date(5_000).toISOString());
+  const cache = new HarnessQuotaCache(async () => probed(), () => now, async () => { fetches++; return seat; });
+  await cache.read(); await drain();
+  now = 4_999;
+  assert.equal((await readSeat(cache)).usedPercent, 5);
+  assert.equal(fetches, 1);
+  now = 5_000;
+  assert.equal((await readSeat(cache)).usedPercent, 0);
+  assert.equal(fetches, 2);
+  await drain();
+  assert.equal((await readSeat(cache)).usedPercent, 0);
+  assert.equal(fetches, 2);
+});
+
+test('reclaude 空闲刷新失败后满 60 秒重试，首次不显示、已有数据则保留', async () => {
+  for (const initial of [undefined, seatWindow(5)]) {
+    let now = 0, fetches = 0;
+    const cache = new HarnessQuotaCache(async () => probed(), () => now, async () => {
+      fetches++;
+      if (fetches === 1 && initial) return initial;
+      if (fetches === (initial ? 2 : 1)) throw new Error('offline');
+      return seatWindow(20);
+    });
+    await cache.read(); await drain();
+    if (initial) { now = 60_000; await cache.read(); await drain(); }
+    const afterFailure = fetches;
+    now += 59_999;
+    assert.deepEqual(await readSeat(cache), initial);
+    assert.equal(fetches, afterFailure);
+    now++;
+    await cache.read(); await drain();
+    assert.equal(fetches, afterFailure + 1);
+    assert.equal((await readSeat(cache)).usedPercent, 20);
+  }
+});
+
 test('reclaude 席位窗口在 Claude 推送接管后仍每轮刷新，失败保留旧值，过期清零，账户切换清空', async () => {
   let probes = 0, seat = 30, fail = false, resetsAt = null;
   const seatWindow = used => ({ id: 'reclaude_seat', label: 'reclaude_seat', usedPercent: used / 6, resetsAt, amount: { used: String(used), limit: '600' } });
