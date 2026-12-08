@@ -134,7 +134,7 @@
 - 外部会话的说明是在进程启动时注入的，而团队开关可能在会话中途变化。所以团队开启时，在每轮输入末尾追加“智能体团队协作已开启”提示；讨论会话和受控会话不追加。
 - 验证：`tests/agent-team.test.mjs` 在本地参考宿主 0.2.3-alpha.3 和从 App 解包的 0.2.2-rc.5 上都通过。覆盖范围包括：关闭时被拒、外部队友继承权限和目录、队友自己的那一轮通过 CLI 认领并完成任务、结果唤醒外部 Lead 和原生 Lead、消息唤醒队友并带发送方、Lead 当前轮进行中派出的队友结果插入同一轮（不取消该轮）、只读 Codex Lead 派出的 Claude Code 队友得到 `plan`、DSH 队友拒绝模型参数、未知 Harness 被拒、原生 Lead 的工具只在团队开启时出现、外部 Lead 派出的原生队友预设、启动失败时清除预写绑定。全量 `npm test` 的失败清单与改动前的 HEAD 相同（67 项既有失败，来自参考宿主版本差异），没有新增失败。最终改动后重跑全量 `npm test`：471 项中 67 项失败，与 HEAD 的失败清单逐条一致。`npm run typecheck` 只剩改动前已存在的错误（`dsh.ts` 的 `sandbox`/`pending`/`lastUsed` 与第 1545 行、`client.tsx` 模型标签槽位、`completion-projection.ts`、`agent-board-view.tsx`），新代码没有引入新错误。
 - 桌面宿主探针（App 内置 CLI 0.2.2-rc.5，Codex 使用 fixture 模型，无界面浏览器）：Codex 根会话的模型菜单显示开关，打开后成功保存、没有报错；390 px 深色窄屏下菜单完整，页面没有横向溢出。
-- 未验证：真实 Codex 或 Claude Code CLI 加真实模型的端到端运行；队友子会话内的审批提示（宿主对委派子会话固定 `approval/policy: never`）；真实宿主重启后冷恢复团队成员（单测已用宿主子智能体服务覆盖空闲卸载后的恢复）；worktree 合并卡片能否在运行中的 Lead 页面弹出并作答（未跑桌面探针）；空闲（已卸载）队友页面上的写操作（切模型、切权限等）仍会报 subagent 路由错误，属已知限制；插件开关保存失败时的报错路径（仓库内没有对应测试）；中文界面下开关的视觉效果（探针只用了英文界面）。外部 Lead 的插件子代理侧栏仍然显示外部 Harness 自己的子代理，团队成员请在宿主标题栏的子智能体菜单中查看。
+- 未验证：真实 Codex 或 Claude Code CLI 加真实模型的端到端运行；队友子会话内的审批提示（宿主对委派子会话固定 `approval/policy: never`）；真实宿主重启后冷恢复团队成员（单测已用宿主子智能体服务覆盖空闲卸载后的恢复）；worktree 合并卡片能否在运行中的 Lead 页面弹出并作答（未跑桌面探针）；空闲（已卸载）队友页面上切模型、推理强度、权限、配置已改为直接写绑定（见“团队协作复核修复”一节）；插件开关保存失败时的报错路径（仓库内没有对应测试）；中文界面下开关的视觉效果（探针只用了英文界面）。外部 Lead 的插件子代理侧栏仍然显示外部 Harness 自己的子代理，团队成员请在宿主标题栏的子智能体菜单中查看。
 
 ## 兼容 DSH 0.2.2-rc.5（2026-11-19，插件 0.2.8）
 
@@ -725,4 +725,28 @@ Codex app-server 初始化现在声明标准及扩展 MCP 表单能力。MCP 工
 - 前端（`src/subagent-cleanup.tsx`）：宿主行上没有会话 id，从 React fiber 读取（行节点的 key 是子会话 id，弹层组件的 props 带 `rootSessionId`）；“清理全部”走宿主扩展槽 `conversation.session.header.actions.subagent.footer`，确认框挂在 `shell.overlay` 并复用 Agent 卡片的 `ActionDialogView`；打开确认框前，在弹层外派发一次 `pointerdown` 关闭弹层（弹层位于顶层，会盖住对话框；不用 Escape，以免触发停止运行等全局快捷键）。没有可见条目且没有任务板内容时，按宿主自己的规则隐藏计数按钮。
 - 已知限制：宿主目录仍保留这些条目，同名队友再次派出会因名称已占用被拒；计数按钮悬停提示仍显示宿主原数字；子会话面包屑切换器里的弹层也会出现删除按钮，未截图核对；依赖宿主 0.2.2-rc.5 的 DOM 与 fiber 结构，宿主改版后可能失效。
 - 验证：`tests/agent-team.test.mjs` 新增删除场景：非子会话拒绝删除、进程与绑定释放、墓碑持久化、`send_message` 不再唤醒、运行中的 worktree 队友先被取消再删除 worktree、一键清理。分别去掉 pre-step 拦截和 `removeWorktree` 后，该测试都会失败。在桌面版自带 CLI 的隔离环境中，用真实会话副本在浅色 1440 与深色 760 宽度下截图核对：4→3→0，清理后计数按钮隐藏。全量 467 项，失败 62 项，与改动前的失败集合一致。
+
+## 团队协作复核修复（2026-12-08）
+
+用团队协作模式（Antigravity、Pi 队友加 Lead）复核了三个遗留问题，三个都确认存在，修复如下。
+
+### 空闲队友切换报错
+- 根因：宿主在队友空闲结算后卸载子会话，之后 `resolveAgent` 对它返回 `session/agent-busy`。`selectModel`、`selectThinking`、`selectPermission`、`selectConfig` 以及 `usage`、`subagents`、`viewing`、`watchQuota` 都用 `this.agent()`，所以在队友页面上报 `session "<id>" is owned by subagent routing`。
+- 修复：这些入口改用 `loadedAgent()`（会话不存在仍报错；宿主 `resolveAgent` 路径上 `session/agent-busy` 只来自子会话归属拒绝 `apiSessionSubagentOwnershipError`，其余同码错误出自 prompt/continue，不经此路径）；未加载的队友按空闲处理（`hasPendingRequest(undefined)` 为 false），直接写绑定，下一轮按新绑定打开或恢复。`watchQuota` 每次判断运行状态时重新读取已加载的 agent。
+- 宿主 `subagents.selectModelByUser` 原先没有拦截：在主视图以外打开外部队友时，宿主模型菜单会给子会话记一个 Harness 看不到的模型。现在与 `sessionController.selectModel` 一样，有绑定的会话会被拒绝，并提示“请使用 Harness 模型选择器”。DSH 原生队友仍走宿主路径。宿主网关每次调用时用 `Reflect.get` 从服务实例取方法，与 `sessionController.selectModel` 的包装同理生效。
+- 遗留：关联项目（`linkProjects`、`directories`）仍用 `this.agent()`，空闲队友页面上会报同样的路由错误。
+- 已知限制（用户决定保持现状）：DSH 原生队友页面切换权限不生效，选项弹回。宿主 `/permission` 经 `commands.execute` 的 agent 查找，对所有 `origin: 'subagent'` 的会话（不论是否加载）一律拒绝，宿主原生团队模式同样如此。队友权限在“派发默认设置”中配置。
+
+### 合并期间原生会话可以开始新一轮
+- 根因：`closingWorktrees` 只在外部 Harness 的 `runTurn` 里检查；DSH 原生会话没有绑定，`agent/pre-step` 直接放行。worktree 队友派出的 DSH 原生队友就在检出目录中工作：合并的忙碌检查通过之后到删除完成之前，它可以开始新一轮写入正在合并的目录；删除之后，它也仍能在已不存在的目录里继续。
+- 修复：`pre-step` 的无绑定分支按会话工作目录检查：位于正在合并或删除的 worktree 中则拒绝，位于插件 `worktrees/` 下但目录已不存在也拒绝，提示文案与外部队友一致。判断合并为 `DshRunner.closingWorktree(cwd)`。
+
+### `harness_teammate` / `harness_models` 结果编码两次
+- 根因：两个工具声明字符串输出，执行时返回 `JSON.stringify(...)`，会话 CLI 再编码一次，外部成员拿到 `"{\"name\":…}"`；宿主团队工具返回的是对象。
+- 修复：改为返回对象，输出声明为开放对象，并以 JSON 文本呈现给模型（同宿主 `jsonOutput`）。DSH 原生 Lead 看到的文本不变。
+
+### 验证
+- 新增 `tests/team-idle-teammate.test.mjs`（真实宿主子智能体服务）：队友卸载后四项切换都写进绑定，`viewing`、`usage`、`subagents` 不报错，未知会话仍被拒绝；宿主模型菜单对外部队友被拒，对原生队友照常；工作目录在正在合并的 worktree 中时原生一轮被拒，删除后同样被拒。`tests/agent-team.test.mjs` 的 CLI 辅助函数不再兼容二次编码，改为断言结果是对象。
+- 旧源码上两项测试都失败（二次编码、`session/agent-busy`）；分别在构建产物中去掉 `selectModelByUser` 拦截和 pre-step 检查，对应断言失败。
+- 全量 469 项：除 `tests/quota-live.test.mjs` 一个直接调用 `watchQuota` 的夹具改名为 `loadedAgent` 外，失败集合与改动前一致（62 项）。类型检查错误与改动前相同。没有在真实宿主中截图核对。
 

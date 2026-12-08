@@ -41,7 +41,7 @@ test('Agy 可见订阅只在运行中按实时配置查询，回合结束共用�
   let probes = 0, setting = 30, binding = { harness: 'antigravity' };
   const agent = { status: 'running' };
   const cache = new HarnessQuotaCache(async () => quota(++probes));
-  const service = { agent: async () => agent, bindings: { read: async () => binding },
+  const service = { loadedAgent: async () => agent, bindings: { read: async () => binding },
     settings: () => ({ antigravityQuotaSeconds: setting }), harnessQuota: () => cache,
     kindOf: id => id, usesDshModels: () => false };
   const abort = new AbortController();

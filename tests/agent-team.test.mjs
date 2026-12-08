@@ -50,7 +50,9 @@ test('an external Harness Lead runs a Team of external and native teammates thro
   const cli = async (env, value) => {
     const { stdout } = await exec(process.execPath, [resolve('dist/delegate-cli.mjs'), 'team', JSON.stringify(value)], { env: { ...process.env, ...env } });
     const result = JSON.parse(stdout);
-    return typeof result === 'string' ? JSON.parse(result) : result;
+    // Team tools answer with JSON values, not JSON text the CLI would encode a second time.
+    assert.equal(typeof result, 'object', `double-encoded: ${stdout}`);
+    return result;
   };
   const failure = (env, value) => cli(env, value).then(() => assert.fail('expected rejection'), error => JSON.parse(error.stdout).error);
   // What each external member does in its turn, keyed by the text that opens it.
@@ -319,7 +321,7 @@ test('an external Harness Lead runs a Team of external and native teammates thro
     await ctx.agentTeams.setEnabled(nativeLead, true);
     if (ctx.tools.resolve) assert.equal(await offered(), true);
     assert.ok(ctx.tools.get('harness_teammate', nativeLead));
-    const nativeTeammate = async () => JSON.parse(await ctx.tools.get('harness_teammate', nativeLead).execute({ harness: 'dsh', task: 'Help the native Lead' }, { agent: nativeLead, signal: AbortSignal.timeout(5000) })).sessionId;
+    const nativeTeammate = async () => (await ctx.tools.get('harness_teammate', nativeLead).execute({ harness: 'dsh', task: 'Help the native Lead' }, { agent: nativeLead, signal: AbortSignal.timeout(5000) })).sessionId;
     const unsetChild = await nativeTeammate();
     assert.equal(presetSets.find(([id]) => id === unsetChild), undefined, 'unset under a native Lead leaves the host to hand its policy down');
     dispatchPermissions = { dsh: 'read-only' };
@@ -328,7 +330,7 @@ test('an external Harness Lead runs a Team of external and native teammates thro
     assert.deepEqual(presetSets.find(([id]) => id === setChild), [setChild, 'read-only']);
     dispatchPermissions = {};
     scripts.push({ when: 'Write the docs', run: async () => 'docs written' });
-    const writer = JSON.parse(await ctx.tools.get('harness_teammate', nativeLead).execute({ harness: 'codex', task: 'Write the docs' }, { agent: nativeLead, signal: AbortSignal.timeout(5000) }));
+    const writer = await ctx.tools.get('harness_teammate', nativeLead).execute({ harness: 'codex', task: 'Write the docs' }, { agent: nativeLead, signal: AbortSignal.timeout(5000) });
     assert.equal((await h.bindings.read(writer.sessionId)).harness, 'codex');
     await waitFor(() => turns.some(turn => turn.text.includes('Write the docs')), 'the writer turn');
     await waitFor(() => nativeInputs.some(input => input.id === 'native-lead' && input.text.includes('docs written')), 'the result in the native Lead');

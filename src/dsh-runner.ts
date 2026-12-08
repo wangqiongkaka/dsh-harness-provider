@@ -105,6 +105,8 @@ export class DshRunner {
   /** Worktree sessions whose checkout is being merged or removed; a new turn there would write past the merge. */
   /** Checkouts being merged or removed: no turn starts in one, whoever's session it is. */
   readonly closingWorktrees = new Set<string>();
+  /** Whether `cwd` lies in a worktree being merged or removed, where no turn may start. */
+  closingWorktree(cwd: string): boolean { return [...this.closingWorktrees].some(path => cwd === path || cwd.startsWith(path + sep)); }
   /** Steered messages the native turn refused, already in the log, that the next turn sends without logging again. */
   private readonly resent = new Set<string>();
   readonly managed = new Map<string, ManagedSession>();
@@ -236,7 +238,7 @@ export class DshRunner {
     const managedKey = managed ? JSON.stringify(managed) : undefined;
     const worktree = binding.delegation?.worktree;
     if (worktree?.removed) throw new Error('该会话的独立 worktree 已合并或删除，无法继续对话；如需继续，请派出新的队友。');
-    if ([...this.closingWorktrees].some(path => binding.cwd === path || binding.cwd.startsWith(path + sep))) throw new Error('该会话所在的独立 worktree 正在合并或删除，本轮未执行；请稍后再试。');
+    if (this.closingWorktree(binding.cwd)) throw new Error('该会话所在的独立 worktree 正在合并或删除，本轮未执行；请稍后再试。');
     // A worktree delegation keeps its DSH session in the source workspace while the Harness works in the checkout.
     const directory = workingDirectory(agent);
     if (directory && !worktree) binding.cwd = directory.get(agent.session);

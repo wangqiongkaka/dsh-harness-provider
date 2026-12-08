@@ -377,6 +377,10 @@ export class HarnessService extends TypertRemoteService {
       if ((await this.removedSubagents()).has(payload.agent.id)) throw new Error('该子智能体已被删除，不能继续工作');
       const binding = await this.bindings.read(payload.agent.id);
       if (!binding) {
+        // A DSH native member started by a worktree teammate works in its checkout but has no binding for the runner to check.
+        const cwd = this.sessionCwd(payload.agent);
+        if (cwd && this.runner.closingWorktree(cwd)) throw new Error('该会话所在的独立 worktree 正在合并或删除，本轮未执行；请稍后再试。');
+        if (cwd?.startsWith(this.worktrees + sep) && !await stat(cwd).catch(() => undefined)) throw new Error('该会话所在的独立 worktree 已合并或删除，无法继续对话；如需继续，请派出新的队友。');
         const selection = await this.bindings.readNativeSelection(payload.agent.id);
         if (selection?.clearedThroughSeq !== undefined) await this.clearNativeHistory(payload.agent, selection.clearedThroughSeq);
         return next();
@@ -409,14 +413,14 @@ export class HarnessService extends TypertRemoteService {
         name: TEAMMATE_TOOL, description: '智能体团队协作开启时，派出一名可继续的队友加入当前团队。harness 可选 dsh（DSH 原生）或已安装的外部 Harness；队友能修改代码，模型、推理强度和权限按设置中该 Harness 的派发默认设置，未设置的项使用该 Harness 的默认配置；与团队共用同一工作目录。返回的 name 用于 send_message、list_agents 和任务负责人。队友完成后结果会自动送回；需要它继续时用 send_message。可按分工复杂度填写 model 与 thinking（先用 harness_models 查询）。改动可能与其他人冲突时设 worktree：外部队友在独立 worktree 中修改，每轮结束后由用户在你的会话中决定是否合并，合并或放弃后该队友不能继续。',
         parameters: { harness: { type: 'string', required: true, enum: ['dsh', ...this.registeredExternalHarnesses()] }, task: { type: 'string', required: true },
           name: { type: 'string' }, model: { type: 'string' }, thinking: { type: 'string' }, worktree: { type: 'boolean' } },
-        output: { schema: { type: 'string' }, render: (_args, text) => [{ type: 'text', text }] },
-        execute: async (args, exec) => { if (!exec.agent) throw new Error('派出队友需要来源会话'); return JSON.stringify(await this.spawnTeammate(exec.agent, args, exec.signal)); },
+        output: { schema: { type: 'object', additionalProperties: true }, render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }] },
+        execute: async (args, exec) => { if (!exec.agent) throw new Error('派出队友需要来源会话'); return this.spawnTeammate(exec.agent, args, exec.signal); },
       }), { when: ({ agent }: { agent: Agent }) => teamEnabled(agent) });
       scope.tools.register(defineTool({
         name: 'harness_models', description: '查询 DSH 原生和各可用外部 Harness 在当前工作区可用的模型与推理强度，供 harness_teammate 为队友填写 model 与 thinking。',
         parameters: {},
-        output: { schema: { type: 'string' }, render: (_args, text) => [{ type: 'text', text }] },
-        execute: async (_args, exec) => { if (!exec.agent) throw new Error('查询需要来源会话'); return JSON.stringify(await this.delegationModels(exec.agent.id)); },
+        output: { schema: { type: 'object', additionalProperties: true }, render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }] },
+        execute: async (_args, exec) => { if (!exec.agent) throw new Error('查询需要来源会话'); return this.delegationModels(exec.agent.id); },
       }));
     });
     this.wrapCommands(ctx);
@@ -1240,8 +1244,9 @@ export class HarnessService extends TypertRemoteService {
     });
   }
 
-  private hasPendingRequest(agent: Awaited<ReturnType<HarnessService['agent']>>): boolean {
-    // Permission changes inject a next-step notice without waking the agent.
+  private hasPendingRequest(agent: Awaited<ReturnType<HarnessService['agent']>> | undefined): boolean {
+    // A teammate the host unloaded is idle with an empty inbox. Permission changes inject a next-step notice without waking the agent.
+    if (!agent) return false;
     return agent.status === 'running' || agent.inbox.nextTurn.length > 0
       || agent.inbox.nextStep.some(message => message.source?.kind !== 'user-approval');
   }
@@ -1531,7 +1536,7 @@ export class HarnessService extends TypertRemoteService {
   async selectModel(raw: unknown) {
     const request = modelRequest.parse(raw);
     return this.bindings.serial(request.sessionId, async () => {
-      const agent = await this.agent(request.sessionId);
+      const agent = await this.loadedAgent(request.sessionId);
       const binding = await this.bindings.read(request.sessionId);
       if (!binding) throw new Error('请使用 DSH 原生模型选择器');
       if (this.hasPendingRequest(agent) || binding.pending || binding.fileRewind) throw new Error('请等待当前请求结束');
@@ -1562,7 +1567,7 @@ export class HarnessService extends TypertRemoteService {
   async selectThinking(raw: unknown) {
     const request = thinkingRequest.parse(raw);
     return this.bindings.serial(request.sessionId, async () => {
-      const agent = await this.agent(request.sessionId);
+      const agent = await this.loadedAgent(request.sessionId);
       const binding = await this.bindings.read(request.sessionId);
       if (!binding) throw new Error('请使用 DSH 原生模型选择器');
       if (this.hasPendingRequest(agent) || binding.pending || binding.fileRewind) throw new Error('请等待当前请求结束');
@@ -1608,7 +1613,7 @@ export class HarnessService extends TypertRemoteService {
   async selectPermission(raw: unknown) {
     const request = permissionRequest.parse(raw);
     return this.bindings.serial(request.sessionId, async () => {
-      const agent = await this.agent(request.sessionId);
+      const agent = await this.loadedAgent(request.sessionId);
       const binding = await this.bindings.read(request.sessionId);
       if (!binding) throw new Error('请使用 DSH 原生权限选择器');
       if (isFullAccessOnly(this.kindOf(binding.harness)) && request.permission !== 'default') throw new Error(`${this.labelOf(binding.harness)} 仅支持完全访问`);
@@ -1683,7 +1688,7 @@ export class HarnessService extends TypertRemoteService {
   async selectConfig(raw: unknown) {
     const request = configRequest.parse(raw);
     return this.bindings.serial(request.sessionId, async () => {
-      const agent = await this.agent(request.sessionId);
+      const agent = await this.loadedAgent(request.sessionId);
       const binding = await this.bindings.read(request.sessionId);
       if (!binding) throw new Error('请使用 DSH 原生配置');
       if (binding.delegation?.discussion) throw new Error('只读会话不能修改 Harness 配置');
@@ -1763,7 +1768,7 @@ export class HarnessService extends TypertRemoteService {
 
   async usage(raw: unknown) {
     const { sessionId } = address.parse(raw);
-    await this.agent(sessionId);
+    await this.loadedAgent(sessionId);
     const live = this.runner.live.get(sessionId);
     // Claude Code only reads its context window when asked (the adapter rate-limits repeats); the reading lands as a usage event.
     await live?.session.refreshUsage?.().catch(() => {});
@@ -1798,7 +1803,7 @@ export class HarnessService extends TypertRemoteService {
 
   async subagents(raw: unknown): Promise<HarnessSubagent[]> {
     const { sessionId } = address.parse(raw);
-    await this.agent(sessionId);
+    await this.loadedAgent(sessionId);
     if (await this.bindings.read(sessionId)) {
       const live = this.runner.live.get(sessionId);
       return (live ? live.session.subagents?.() : this.runner.retainedSubagents.get(sessionId)) ?? [];
@@ -1871,14 +1876,14 @@ export class HarnessService extends TypertRemoteService {
   /** A client shows this session; its Harness process is not reclaimed while it stays on screen. */
   async viewing(raw: unknown): Promise<null> {
     const { sessionId } = address.parse(raw);
-    await this.agent(sessionId);
+    await this.loadedAgent(sessionId);
     this.runner.viewed(sessionId);
     return null;
   }
 
   /** A visible page watches cache changes; only Antigravity needs periodic native probes while its turn runs. */
   async *watchQuota(raw: unknown, signal: AbortSignal): AsyncIterable<null> {
-    const { sessionId } = address.parse(raw), agent = await this.agent(sessionId);
+    const { sessionId } = address.parse(raw), agent = await this.loadedAgent(sessionId);
     const binding = await this.bindings.read(sessionId);
     const cache = binding && this.harnessQuota(binding.harness);
     if (!cache || signal.aborted) return;
@@ -1893,7 +1898,7 @@ export class HarnessService extends TypertRemoteService {
     const poll = async () => {
       try {
         const current = await this.bindings.read(sessionId);
-        if (!closed && !signal.aborted && !this.stopped && current?.harness === binding.harness && agent.status === 'running') cache.invalidate();
+        if (!closed && !signal.aborted && !this.stopped && current?.harness === binding.harness && (agent ?? this.ctx.agents.get(SessionId(sessionId)))?.status === 'running') cache.invalidate();
       } catch { /* The next interval retries; a failed query never discards the cache. */ }
       finally { if (!closed && !signal.aborted && !this.stopped) schedule(); }
     };
@@ -2209,6 +2214,24 @@ export class HarnessService extends TypertRemoteService {
         }
       };
     }, 'harness: original Session command integration');
+    // A teammate opened outside the main view gets the host's model menu, which picks for its child Session, not the Harness.
+    ctx.inject(['subagents'], scope => {
+      const service = scope.subagents;
+      const original = Object.getOwnPropertyDescriptor(service, 'selectModelByUser');
+      const native = service.selectModelByUser.bind(service);
+      const selectModelByUser: typeof service.selectModelByUser = async (request, signal) => {
+        if (await this.bindings.read(request.childSessionId)) throw new RemoteError('gateway/bad-request', '请使用 Harness 模型选择器', {});
+        return native(request, signal);
+      };
+      scope.effect(() => {
+        service.selectModelByUser = selectModelByUser;
+        return () => {
+          if (Object.getOwnPropertyDescriptor(service, 'selectModelByUser')?.value !== selectModelByUser) return;
+          if (original) Object.defineProperty(service, 'selectModelByUser', original);
+          else Reflect.deleteProperty(service, 'selectModelByUser');
+        };
+      }, 'harness: subagent model selection');
+    });
   }
 }
 
