@@ -23,6 +23,7 @@ import type { ChatNodeViewProps } from '@deepseek-ai/dsh-client-ui-chat/client';
 import type { Settings } from './settings.js';
 import type { UiWorkspace } from '@deepseek-ai/dsh-client-ui-workspace/client';
 import { AgentBoard, agentsEn, agentsZh, type AgentBoardInjected } from './agent-board-view.js';
+import { SubagentCleanup, SubagentCleanupFooter, subagentCleanupEn, subagentCleanupStyles, subagentCleanupZh, type SubagentCleanupInjected } from './subagent-cleanup.js';
 import { parseLocalFileUrl, sessionFileResource } from './file-links.js';
 import { contribution, SETTINGS_ENTRY, type stateSchema, type modelsSchema, type usageSchema, type quotaSchema, type secretStatusSchema, type subagentsSchema, type pluginsSchema, type settingsViewSchema, type updateSettingsRequest, type workspacesSchema, type directoriesSchema } from './remote.js';
 import type { z } from 'zod';
@@ -65,6 +66,8 @@ type Api = {
   watchQuota(request: {sessionId: string}, signal?: AbortSignal): AsyncIterable<null>;
   viewing(request: {sessionId: string}): Promise<RemoteResult<null>>;
   subagents(request: {sessionId: string}): Promise<RemoteResult<Subagents>>;
+  subagentCleanup(request: {sessionId: string}): Promise<RemoteResult<{removed: string[]; direct: string[]}>>;
+  removeSubagents(request: {sessionId: string; all?: boolean}): Promise<RemoteResult<{removed: string[]; direct: string[]}>>;
   plugins(request: {sessionId: string}): Promise<RemoteResult<Plugin[]>>;
   readSettings(request: Record<string, never>): Promise<RemoteResult<SettingsView>>;
   updateSettings(request: z.input<typeof updateSettingsRequest>): Promise<RemoteResult<SettingsView>>;
@@ -137,6 +140,7 @@ const zh = {
   'setting.recoveryCheckSeconds': '恢复核对间隔', 'setting.recoveryCheckSeconds.hint': '暂停的会话打开时自动核对原生记录的最短间隔。',
   'setting.acpStderr': 'ACP 调试输出', 'setting.acpStderr.hint': '把 Agent 进程的 stderr 输出到 DSH 日志，仅用于排查启动问题；可能包含提示词或凭据。',
   ...agentsZh,
+  ...subagentCleanupZh,
 };
 const en: Record<keyof typeof zh,string> = {
   workingDirectory: 'Working directory', noWorkingDirectory: 'No working directory connected', collapseAllProjects: 'Collapse all projects',
@@ -203,6 +207,7 @@ const en: Record<keyof typeof zh,string> = {
   'setting.recoveryCheckSeconds':'Recovery check interval', 'setting.recoveryCheckSeconds.hint':'Minimum gap between automatic native-record checks of a paused session.',
   'setting.acpStderr':'ACP debug output', 'setting.acpStderr.hint':'Sends the agent process stderr to the DSH log, for startup problems only; it may contain prompts or credentials.',
   ...agentsEn,
+  ...subagentCleanupEn,
 };
 type Key = keyof typeof zh;
 /** The Session Controller call ui-workspace's rename dialog makes. */
@@ -2231,7 +2236,7 @@ export async function apply(ctx: Context): Promise<void> {
   ctx.effect(() => {
     const style=document.createElement('style');
     style.setAttribute('data-plugin', 'dsh-harness-provider');
-    style.textContent=styles;
+    style.textContent=styles+subagentCleanupStyles;
     document.head.append(style);return ()=>style.remove();
   }, 'harness: selector styles');
   ctx.effect(() => {
@@ -2596,6 +2601,16 @@ export async function apply(ctx: Context): Promise<void> {
         harnesses: sessionIds => value(scope.remote.harness.harnesses({ sessionIds })),
       }),
     }, AgentBoard)), 'harness: agent board');
+    // Delete one subagent or clear all from the host's catalog dropdown; its footer slot only exists on hosts that render it.
+    const cleanup: SubagentCleanupInjected = {
+      load: sessionId => value(scope.remote.harness.subagentCleanup({ sessionId })),
+      remove: request => value(scope.remote.harness.removeSubagents(request)),
+    };
+    scope.effect(() => scope.slots.inject('shell.overlay', () => scope.slots.register({ name: 'shell.overlay', id: 'harness-subagent-cleanup', locale: 'harness',
+      inject: () => cleanup }, SubagentCleanup as never)), 'harness: subagent cleanup');
+    const footer = 'conversation.session.header.actions.subagent.footer' as 'shell.overlay';
+    scope.effect(() => scope.slots.inject(footer, () => scope.slots.register({ name: footer, id: 'harness-subagent-cleanup', locale: 'harness',
+      inject: () => cleanup }, SubagentCleanupFooter as never)), 'harness: subagent cleanup footer');
   });
   // Optional: a DSH build without the right sidebar simply has no subagents tab.
   ctx.inject(['sidebarRightTabs', 'remote.harness'], scope => {

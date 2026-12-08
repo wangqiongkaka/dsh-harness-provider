@@ -46,7 +46,7 @@ class SessionQuery extends SessionQueryEngine {
 test('an external Harness Lead runs a Team of external and native teammates through the session CLI', { timeout: 30_000 }, async () => {
   const root = await mkdtemp(join(tmpdir(), 'dsh-team-'));
   const ctx = new Context();
-  const opens = [], turns = [], steers = [], presetSets = [];
+  const opens = [], turns = [], steers = [], presetSets = [], cancelled = new Set();
   const cli = async (env, value) => {
     const { stdout } = await exec(process.execPath, [resolve('dist/delegate-cli.mjs'), 'team', JSON.stringify(value)], { env: { ...process.env, ...env } });
     const result = JSON.parse(stdout);
@@ -76,6 +76,7 @@ test('an external Harness Lead runs a Team of external and native teammates thro
         async steer(input) { steers.push({ open, text: textOf(input) }); return { ok: true, value: {} }; },
         async execute(command) {
           if (command.type === 'interaction.respond') open.responses.push(command);
+          if (command.type === 'turn.cancel') cancelled.add(command.turnId);
           // The Harness withdrew this one just before the answer came.
           if (command.type === 'interaction.respond' && command.interactionId === 'i-late') return { ok: false, error: { code: 'invalidState', message: 'Interaction is no longer pending', retryable: false } };
           if (command.type !== 'turn.start') return { ok: true, value: {} };
@@ -594,6 +595,39 @@ test('an external Harness Lead runs a Team of external and native teammates thro
     const unguard = ctx.tools.guard(exec => exec.name === 'team_task_create' ? 'blocked by policy' : undefined);
     assert.match(await failure(leadEnv, { tool: 'team_task_create', arguments: { subject: 'x', description: 'y' } }), /blocked by policy/);
     unguard();
+
+    // Removing a teammate stops and releases it: only a subagent can be removed, its process and binding go, and the
+    // tombstone (kept on disk) refuses the turn a later message would start, natively or on its Harness.
+    const temp = await cli(leadEnv, { tool: 'harness_teammate', arguments: { harness: 'codex', task: 'Temporary helper', name: 'temp' } });
+    await waitFor(() => turns.some(turn => turn.text.includes('Temporary helper')), 'the temporary teammate turn');
+    await waitFor(() => ctx.agents.get(temp.sessionId)?.status !== 'running', 'the temporary teammate idle');
+    assert.ok((await h.subagentCleanup({ sessionId: 'lead' })).direct.includes(temp.sessionId));
+    await assert.rejects(h.removeSubagents({ sessionId: 'lead' }), /只能删除子智能体会话/);
+    const afterRemoval = await h.removeSubagents({ sessionId: temp.sessionId });
+    assert.ok(afterRemoval.removed.includes(temp.sessionId));
+    assert.equal(h.runner.live.has(temp.sessionId), false);
+    assert.equal(await h.bindings.read(temp.sessionId), undefined);
+    assert.ok((await h.bindings.readRemoved()).includes(temp.sessionId));
+    const turnsBefore = turns.length;
+    await cli(leadEnv, { tool: 'send_message', arguments: { agent: 'temp', message: 'come back' } }).catch(() => {});
+    await new Promise(resolve => setTimeout(resolve, 300));
+    assert.equal(turns.slice(turnsBefore).some(turn => turn.text.includes('come back')), false);
+    assert.equal(nativeInputs.some(input => input.id === temp.sessionId && input.text.includes('come back')), false);
+    // A running worktree teammate is interrupted first; its checkout and binding go only once it has stopped.
+    await ctx.agentTeams.setEnabled(repoLead, true);
+    scripts.push({ when: 'Stay busy', run: async (_env, _text, _open, turnId) => { while (!cancelled.has(turnId)) await new Promise(r => setTimeout(r, 20)); return 'stopped'; } });
+    const busy = await cli(repoEnv, { tool: 'harness_teammate', arguments: { harness: 'codex', task: 'Stay busy', worktree: true, name: 'busy' } });
+    const busyWorktree = (await h.bindings.read(busy.sessionId)).delegation.worktree;
+    await waitFor(() => ctx.agents.get(busy.sessionId)?.status === 'running' && turns.some(turn => turn.text.includes('Stay busy')), 'the busy teammate running');
+    assert.notEqual(await readFile(join(busyWorktree.path, '.git'), 'utf8').catch(() => null), null, 'the worktree exists before removal');
+    await h.removeSubagents({ sessionId: busy.sessionId });
+    assert.ok(cancelled.size > 0, 'the running turn was cancelled');
+    assert.notEqual(ctx.agents.get(busy.sessionId)?.status, 'running');
+    assert.equal(await readFile(join(busyWorktree.path, '.git'), 'utf8').catch(() => null), null, 'the worktree is gone');
+    assert.equal(await h.bindings.read(busy.sessionId), undefined);
+    // Clearing all removes every direct child the Lead's catalog still lists.
+    const cleared = await h.removeSubagents({ sessionId: 'lead', all: true });
+    assert.ok(cleared.direct.length > 1 && cleared.direct.every(id => cleared.removed.includes(id)));
 
     await ctx.agentTeams.setEnabled(lead, false);
     assert.match(await failure(leadEnv, { tool: 'team_task_list' }), /未开启/);

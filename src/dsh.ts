@@ -53,7 +53,7 @@ import { workingDirectory } from './working-directory.js';
 import { createWorktree, ignoredFiles, mergeWorktree, removeWorktree, worktreeChanged, worktreeContent } from './worktree.js';
 import { Config, defaultSettings, normalizeCustomHarnesses, settingsOf, type SettingsSource } from './settings.js';
 import { applyRestore, previewRestore, repository, restoreDiff, restorePosition, type RestorePlan } from './checkpoints.js';
-import { confirmRewindRequest, rewindRequest } from './remote.js';
+import { confirmRewindRequest, removeSubagentsRequest, rewindRequest } from './remote.js';
 
 /** DSH commands a Harness session keeps: the row stays DSH's, the work runs on the Harness's own command or mode. */
 const HARNESS_COMMANDS = new Set(['goal', 'plan', 'compact', 'clear']);
@@ -373,6 +373,8 @@ export class HarnessService extends TypertRemoteService {
       if (errors.length) throw new AggregateError(errors, 'Harness shutdown failed');
     }, 'harness: adapters');
     ctx.on('agent/pre-step', async (payload, next) => {
+      // The host resumes a catalog child on any message; a removed one must not run again, natively or on its Harness.
+      if ((await this.removedSubagents()).has(payload.agent.id)) throw new Error('该子智能体已被删除，不能继续工作');
       const binding = await this.bindings.read(payload.agent.id);
       if (!binding) {
         const selection = await this.bindings.readNativeSelection(payload.agent.id);
@@ -1796,6 +1798,68 @@ export class HarnessService extends TypertRemoteService {
     return this.nativeSubagents(sessionId);
   }
 
+  /** Tombstones of removed subagents, read once; every write goes through `bindings.serial('removed-subagents')`. */
+  private removed?: Promise<Set<string>>;
+  private removedSubagents(): Promise<Set<string>> {
+    return this.removed ??= this.bindings.readRemoved().then(ids => new Set(ids), (error: unknown) => { this.removed = undefined; throw error; });
+  }
+
+  /** What the client hides in the host's catalog and the session's direct children, so its count leaves the removed out. */
+  async subagentCleanup(raw: unknown): Promise<{ removed: string[]; direct: string[] }> {
+    const { sessionId } = address.parse(raw);
+    const runtime = this.ctx.get('subagents');
+    const direct = runtime ? (await runtime.listDescendants(SessionId(sessionId))).flatMap(entry => entry.kind === 'child' && entry.depth === 1 ? [entry.id as string] : []) : [];
+    return { removed: [...await this.removedSubagents()], direct };
+  }
+
+  /**
+   * Stop and release a subagent with its descendants, or (`all`) every descendant of a session: the tombstone is written
+   * first so no new turn starts, then running turns are interrupted, external processes closed, bindings and worktrees
+   * removed. The host's catalog keeps its rows (it has no removal); the client hides them. Session logs stay on disk.
+   */
+  async removeSubagents(raw: unknown): Promise<{ removed: string[]; direct: string[] }> {
+    const { sessionId, all } = removeSubagentsRequest.parse(raw);
+    const runtime = this.ctx.get('subagents'), query = this.ctx.get('sessionQuery');
+    if (!runtime || !query) throw new Error('DSH 子智能体服务不可用');
+    if (!all) {
+      const observation = await query.observeSession(SessionId(sessionId), { projectionMode: 'none' });
+      let origin: string | undefined;
+      try { origin = observation.header.origin; } finally { observation[Symbol.dispose](); }
+      if (origin !== 'subagent') throw new Error('只能删除子智能体会话');
+    }
+    const descendants = (await runtime.listDescendants(SessionId(sessionId))).flatMap(entry => entry.kind === 'child' ? [entry.id as string] : []);
+    const targets = all ? descendants : [sessionId, ...descendants];
+    await this.bindings.serial('removed-subagents', async () => {
+      const removed = await this.removedSubagents();
+      const next = new Set([...removed, ...targets]);
+      await this.bindings.writeRemoved([...next]);
+      for (const id of targets) removed.add(id);
+    });
+    const failures: string[] = [];
+    const each = (work: (id: string) => Promise<void>) => Promise.all(targets.map(id => work(id).catch((error: unknown) => {
+      failures.push(`${this.memberName(id)}：${error instanceof Error ? error.message : String(error)}`);
+    })));
+    // Every target stops before any checkout goes: a descendant may still be writing in its parent's worktree.
+    await each(async id => {
+      const agent = this.ctx.agents.get(SessionId(id));
+      if (agent && (agent.status === 'running' || agent.inbox.nextTurn.length || agent.inbox.nextStep.length)) {
+        try { runtime.interrupt(SessionId(id), { kind: 'user' }); } catch { agent.cancel({ kind: 'user' } as Parameters<Agent['cancel']>[0]); }
+        // A Harness that ignores cancellation must not hold the removal forever; its process is closed next anyway.
+        await Promise.race([agent.whenIdle(), new Promise(resolve => setTimeout(resolve, 10_000).unref())]);
+      }
+      const live = this.runner.live.get(id);
+      if (live) { await live.session.close(); this.runner.live.delete(id); }
+      this.runner.retainedSubagents.delete(id);
+    });
+    await each(async id => {
+      const worktree = (await this.bindings.readDelegated(id))?.delegation.worktree;
+      if (worktree && !worktree.removed) await removeWorktree(worktree);
+      await this.bindings.remove(id);
+    });
+    if (failures.length) throw new Error(`已删除，但部分资源未能释放：\n${failures.join('\n')}`);
+    return this.subagentCleanup({ sessionId });
+  }
+
   /** A client shows this session; its Harness process is not reclaimed while it stays on screen. */
   async viewing(raw: unknown): Promise<null> {
     const { sessionId } = address.parse(raw);
@@ -1863,7 +1927,8 @@ export class HarnessService extends TypertRemoteService {
   private async nativeSubagents(sessionId: string): Promise<HarnessSubagent[]> {
     const runtime = this.ctx.get('subagents'), query = this.ctx.get('sessionQuery');
     if (!runtime || !query) return [];
-    const children = (await runtime.listDescendants(SessionId(sessionId))).flatMap(entry => entry.kind === 'child' ? [entry] : []).slice(-SUBAGENT_LIMIT);
+    const removed = await this.removedSubagents();
+    const children = (await runtime.listDescendants(SessionId(sessionId))).flatMap(entry => entry.kind === 'child' && !removed.has(entry.id) ? [entry] : []).slice(-SUBAGENT_LIMIT);
     return Promise.all(children.map(async child => {
       const agent = this.ctx.agents.get(child.id), running = agent?.status === 'running';
       // A live child's session header times it even when its log cannot be read; a child that is gone falls back to now.

@@ -91,6 +91,10 @@ export const subagentsSchema = z.array(z.object({
     z.object({ kind: z.literal('tool'), title: z.string(), status: z.enum(['running', 'completed', 'failed']), output: z.string().nullable() }),
   ])),
 }));
+/** Removed subagent ids (hidden from the host's catalog) and the session's direct children, for its visible count. */
+export const subagentCleanupSchema = z.object({ removed: z.array(z.string()), direct: z.array(z.string()) });
+/** Remove one subagent session with its descendants, or (`all`) every descendant of the session. */
+export const removeSubagentsRequest = address.extend({ all: z.boolean().optional() }).strict();
 /** `@` menu entries of the session's Harness; empty for DSH sessions and Harnesses without plugins. */
 export const pluginsSchema = z.array(z.object({ name: z.string(), displayName: z.string(), description: z.string().nullable(), mention: z.string() }));
 export const editRequest = address.extend({ seq: z.number().int().nonnegative(), text: z.string().max(1_000_000), requestId: z.string().min(1).max(200) });
@@ -125,6 +129,7 @@ export const descriptors: InvocationDescriptor[] = [
   ['usage', address, usageSchema], ['harnesses', harnessesRequest, harnessesSchema], ['completions', harnessesRequest, completionsSchema], ['quota', quotaRequest, quotaSchema],
   ['workspaces', address, workspacesSchema],
   ['subagents', address, subagentsSchema], ['plugins', address, pluginsSchema], ['viewing', address, z.null()],
+  ['subagentCleanup', address, subagentCleanupSchema], ['removeSubagents', removeSubagentsRequest, subagentCleanupSchema],
   ['readSettings', z.object({}).strict(), settingsViewSchema], ['updateSettings', updateSettingsRequest, settingsViewSchema],
 ].map(([method, request, result]) => ({
   id: `dsh-harness-provider#harness/${method}`, service: 'harness', namespace: 'harness', method: method as string,

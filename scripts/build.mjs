@@ -80,8 +80,16 @@ const quietBypassNotice = {
       // pi-acp drops a failed reply's error (401, DSH quota, ...), leaving an empty turn; the last one standing at settle is shown.
       const settledSeam = '      case "agent_settled": {\n        void this.settleTurn();';
       if (source.split(settledSeam).length !== 2) throw new Error('pi-acp settled seam changed');
-      source = source.replace(settledSeam, '      case "message_end": {\n        if (ev.message?.role === "assistant") this.dshReplyError = ev.message.stopReason === "error" ? ev.message.errorMessage || "Unknown error" : void 0;\n        break;\n      }\n'
-        + '      case "agent_settled": {\n        if (this.dshReplyError && !this.cancelRequested) this.emit({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: `Error: ${this.dshReplyError}` } });\n        this.dshReplyError = void 0;\n        void this.settleTurn();');
+      // pi-acp answers session/prompt with a bare stopReason, so token totals never reach DSH; each assistant message carries
+      // its own usage, summed per turn and returned on the prompt response. A failed prompt that never settles carries over.
+      source = source.replace(settledSeam, '      case "message_end": {\n        if (ev.message?.role === "assistant") {\n          this.dshReplyError = ev.message.stopReason === "error" ? ev.message.errorMessage || "Unknown error" : void 0;\n'
+        + '          const u = ev.message.usage;\n          if (u) {\n            const t = this.dshTurnUsage ??= { inputTokens: 0, outputTokens: 0, cachedReadTokens: 0, cachedWriteTokens: 0, totalTokens: 0 };\n'
+        + '            t.inputTokens += u.input || 0; t.outputTokens += u.output || 0; t.cachedReadTokens += u.cacheRead || 0; t.cachedWriteTokens += u.cacheWrite || 0;\n'
+        + '            t.totalTokens = t.inputTokens + t.outputTokens + t.cachedReadTokens + t.cachedWriteTokens;\n          }\n        }\n        break;\n      }\n'
+        + '      case "agent_settled": {\n        if (this.dshReplyError && !this.cancelRequested) this.emit({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: `Error: ${this.dshReplyError}` } });\n        this.dshReplyError = void 0;\n        this.dshSettledUsage = this.dshTurnUsage;\n        this.dshTurnUsage = void 0;\n        void this.settleTurn();');
+      const promptReturnSeam = '    return { stopReason };\n  }\n  async cancel(params) {';
+      if (source.split(promptReturnSeam).length !== 2) throw new Error('pi-acp prompt return seam changed');
+      source = source.replace(promptReturnSeam, '    const usage = session.dshSettledUsage;\n    session.dshSettledUsage = void 0;\n    return usage ? { stopReason, usage } : { stopReason };\n  }\n  async cancel(params) {');
       return { contents: source, loader: 'js' };
     });
     pluginBuild.onLoad({ filter: /claude-agent-acp[\\/]dist[\\/]acp-agent\.js$/ }, async ({ path }) => {

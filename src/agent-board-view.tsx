@@ -463,7 +463,7 @@ function Row({ row, mark, pinned, unread, now, t, open, act }: {
 }
 
 /** A rename or stop-and-archive request; `draft` is present for rename. */
-interface ActionDialog {
+export interface ActionDialog {
   title: string
   description?: string
   draft?: string
@@ -472,7 +472,7 @@ interface ActionDialog {
 }
 
 /** One request's dialog: the draft, in-flight and error state die with it. */
-function ActionDialogView({ dialog, t, close }: { dialog: ActionDialog; t: Translate; close: () => void }) {
+export function ActionDialogView({ dialog, t, close }: { dialog: ActionDialog; t: Translate; close: () => void }) {
   const { Button, Modal } = ui()
   const [draft, setDraft] = useState(dialog.draft ?? '')
   const [busy, setBusy] = useState(false)

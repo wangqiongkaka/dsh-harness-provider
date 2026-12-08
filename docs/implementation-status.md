@@ -711,3 +711,18 @@ Codex app-server 初始化现在声明标准及扩展 MCP 表单能力。MCP 工
 - `src/agent-board.ts`（纯逻辑）与 `src/agent-board-view.tsx`（卡片）由原实现搬来，只改类名（`hp-agents-*`）与标记（`data-hp-agents`、`data-hp-agents-pick`）；历史记录沿用原存储键 `dsh-remote-control.agent-history.v1`，迁移后不丢失。卡片在 `shell.overlay` 中注册，置顶、重命名等调用宿主 ui-workspace 与 Session Controller，与侧栏会话菜单一致。
 - 宿主组件库（`@deepseek-ai/dsh-client-ui-primitives`）在渲染时经宿主模块加载器 `require`，构建设为 external：该包的产物导入 CSS 模块与 katex 字体，静态导入会让所有在 Node 或浏览器中打包 `client.tsx` 的测试打包失败。`react-dom`（`createPortal`）同样由宿主提供；类型检查补了宿主仓库的 `@types/react-dom` 路径映射，相关测试的打包配置加了 external 或 `react-dom` 别名。
 - 验证：原 dsh-remote-control 的 6 项逻辑测试与 29 项渲染测试移植为 `tests/agent-board.test.mjs`（渲染用例在无界面 Chromium 中运行，组件库用替身），临时改坏折叠阈值与行标记后 13 项失败、还原后通过；`npm run check` 全部 215 项测试通过。隔离 Profile（桌面版附带的 DSH CLI）装上三个插件的新包，在 1280×800 与 390×844（加远程代理标记）下截图核对：卡片位于「新会话」之后、旧卡片不再出现，手机抽屉中卡片占据「新会话」位置。隔离环境无法创建会话，只核对了空卡片的版式；当前使用中的 Profile 未重载。
+
+## Pi 用量上报与子智能体删除（2026-12-08）
+
+### Pi 用量为 0
+- 根因：`pi-acp` 0.0.35 的 `session/prompt` 只返回 `{ stopReason }`，`usage_update` 只带上下文占用（used/size）；适配器只从 `PromptResponse.usage` 累计 token，所以 Pi 会话和子智能体列表一直显示 0 tok。
+- 修复（`scripts/build.mjs` 的 pi-acp 补丁）：在已有的 `message_end` 分支里累加助手消息自带的 `usage`（`input / output / cacheRead / cacheWrite`），在 `agent_settled` 时转为本回合用量，由 `prompt` 随 `stopReason` 返回。失败而未结算的回合，其用量计入下一次结算。DSH 外部模型经转接层时，用量来自 `message_start` / `message_delta`。
+- 验证：`tests/pi-harness.test.mjs` 新增两轮累计用例（含缓存读写折算），6/6 通过。没有用真实 Pi 进程端到端核对。
+
+### 子智能体删除与一键清理
+- 用户决定：入口注入宿主的“N 个子智能体”弹层（不改宿主源码）；删除含义为“停止并释放”，会话记录保留、不归档。
+- 服务端（`src/dsh.ts`）：`removeSubagents({ sessionId, all? })` 先写墓碑（`removed-subagents.json`），然后分两段：先对全部目标中断运行中的子级（宿主 `interrupt`，最多等 10 秒）、关闭外部进程、清除保留的子代理快照，全部停下后才删除独立 worktree 与绑定（下级可能还在上级的 worktree 里写入）；单个删除只接受 `origin: 'subagent'` 的会话，并连同其后代。`agent/pre-step` 拒绝已删除子智能体的任何一步，防止宿主冷恢复后以 DSH 原生身份继续运行。`subagentCleanup` 返回墓碑和直接子级，供前端修正计数；插件“子代理”页同样过滤已删除的子智能体。
+- 前端（`src/subagent-cleanup.tsx`）：宿主行上没有会话 id，从 React fiber 读取（行节点的 key 是子会话 id，弹层组件的 props 带 `rootSessionId`）；“清理全部”走宿主扩展槽 `conversation.session.header.actions.subagent.footer`，确认框挂在 `shell.overlay` 并复用 Agent 卡片的 `ActionDialogView`；打开确认框前，在弹层外派发一次 `pointerdown` 关闭弹层（弹层位于顶层，会盖住对话框；不用 Escape，以免触发停止运行等全局快捷键）。没有可见条目且没有任务板内容时，按宿主自己的规则隐藏计数按钮。
+- 已知限制：宿主目录仍保留这些条目，同名队友再次派出会因名称已占用被拒；计数按钮悬停提示仍显示宿主原数字；子会话面包屑切换器里的弹层也会出现删除按钮，未截图核对；依赖宿主 0.2.2-rc.5 的 DOM 与 fiber 结构，宿主改版后可能失效。
+- 验证：`tests/agent-team.test.mjs` 新增删除场景：非子会话拒绝删除、进程与绑定释放、墓碑持久化、`send_message` 不再唤醒、运行中的 worktree 队友先被取消再删除 worktree、一键清理。分别去掉 pre-step 拦截和 `removeWorktree` 后，该测试都会失败。在桌面版自带 CLI 的隔离环境中，用真实会话副本在浅色 1440 与深色 760 宽度下截图核对：4→3→0，清理后计数按钮隐藏。全量 467 项，失败 62 项，与改动前的失败集合一致。
+

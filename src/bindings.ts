@@ -161,6 +161,14 @@ export class Bindings {
   async writeDefaults(defaults: HarnessDefaults): Promise<void> {
     await this.save(join(this.root, 'defaults.json'), defaultsSchema.parse(defaults));
   }
+  /** Subagent sessions the user removed: their turns are refused and their catalog rows stay hidden. */
+  async readRemoved(): Promise<string[]> {
+    try { return z.array(z.string()).parse(JSON.parse(await readFile(join(this.root, 'removed-subagents.json'), 'utf8'))); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []; throw error; }
+  }
+  async writeRemoved(ids: readonly string[]): Promise<void> {
+    await this.save(join(this.root, 'removed-subagents.json'), [...ids]);
+  }
   private async save(path: string, data: unknown): Promise<void> {
     await mkdir(this.root, { recursive: true, mode: 0o700 });
     const temp = `${path}.${randomUUID()}.tmp`;

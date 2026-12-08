@@ -82,6 +82,8 @@ createInterface({ input: process.stdin }).on('line', line => {
       // Like pi, each attempt ends its assistant message; a failed one carries the error, and a retry may follow.
       if (command.message === 'fail' || command.message === 'flaky') send({ type: 'message_end', message: { role: 'assistant', content: [], stopReason: 'error', errorMessage: '401 bad key' } });
       if (command.message === 'flaky') send({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text }], stopReason: 'stop' } });
+      // Like pi, every assistant message ends with its own token usage; a tool loop makes several in one turn.
+      if (command.message === 'usage') for (const usage of [{ input: 100, output: 20, cacheRead: 30, cacheWrite: 5 }, { input: 10, output: 2, cacheRead: 0, cacheWrite: 0 }]) send({ type: 'message_end', message: { role: 'assistant', content: [], stopReason: 'stop', usage } });
       send({ type: 'message_update', assistantMessageEvent: { type: 'thinking_delta', delta: 'think:' + command.message } });
       send({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: text } });
       send({ type: 'agent_end' });
@@ -220,6 +222,23 @@ test('Pi 回复失败时显示报错，重试成功的回合不显示', { timeou
     };
     assert.match(await replies('host-1', 'fail'), /Error: 401 bad key/);
     assert.doesNotMatch(await replies('host-2', 'flaky'), /Error/);
+    await session.close();
+  } finally { await f.adapter.close(); await f.close(); }
+});
+
+test('Pi 每轮的 token 用量按助手消息累加后上报，跨轮累计', { timeout: 30000 }, async () => {
+  const f = await fixture();
+  try {
+    const session = value(await f.adapter.open({ kind: 'create', cwd: f.root, permissionModeId: 'default' }));
+    const output = session.outputs[Symbol.asyncIterator]();
+    const usageAfter = async (turnId) => {
+      value(await session.execute({ type: 'turn.start', turnId, input: [{ type: 'text', text: 'usage' }] }));
+      return (await until(output, 'turn.completed')).filter(entry => entry.kind === 'event' && entry.event.type === 'session.usage.changed' && entry.event.usage.totalTokens !== undefined).at(-1)?.event.usage;
+    };
+    // HostUsage counts cached input inside inputTokens: 110 fresh + 30 read + 5 written.
+    assert.deepEqual((({ inputTokens, cachedInputTokens, cacheWriteInputTokens, outputTokens, totalTokens }) => ({ inputTokens, cachedInputTokens, cacheWriteInputTokens, outputTokens, totalTokens }))(await usageAfter('host-1')),
+      { inputTokens: 145, cachedInputTokens: 30, cacheWriteInputTokens: 5, outputTokens: 22, totalTokens: 167 });
+    assert.equal((await usageAfter('host-2')).totalTokens, 334);
     await session.close();
   } finally { await f.adapter.close(); await f.close(); }
 });
