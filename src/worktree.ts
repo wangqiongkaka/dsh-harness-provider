@@ -33,6 +33,11 @@ async function snapshot(dir: string): Promise<string> {
   } finally { await rm(temp, { recursive: true, force: true }); }
 }
 
+/** Whether `cwd` is inside a git repository, so an isolated worktree can be created. */
+export async function isGitRepo(cwd: string): Promise<boolean> {
+  try { await git(await realpath(cwd), ['rev-parse', '--show-toplevel']); return true; } catch { return false; }
+}
+
 /** Checks out a snapshot of `cwd`'s repository at `path`; returns the worktree and the matching subdirectory to work in. */
 export async function createWorktree(cwd: string, path: string): Promise<Worktree & { cwd: string }> {
   const real = await realpath(cwd);

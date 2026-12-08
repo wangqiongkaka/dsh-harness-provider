@@ -50,7 +50,7 @@ import { DelegationBridge, renameRequest, directoryRequest } from './delegation.
 import { completionProjection } from './completion-projection.js';
 import { TEAMMATE_REQUEST_PREFIX, TEAMMATE_TOOL, runTeamTool, teamEnabled, teamRequest, teammateRequest } from './team.js';
 import { workingDirectory } from './working-directory.js';
-import { createWorktree, ignoredFiles, mergeWorktree, removeWorktree, worktreeChanged, worktreeContent } from './worktree.js';
+import { createWorktree, ignoredFiles, isGitRepo, mergeWorktree, removeWorktree, worktreeChanged, worktreeContent } from './worktree.js';
 import { Config, defaultSettings, normalizeCustomHarnesses, settingsOf, type SettingsSource } from './settings.js';
 import { applyRestore, previewRestore, repository, restoreDiff, restorePosition, type RestorePlan } from './checkpoints.js';
 import { confirmRewindRequest, removeSubagentsRequest, rewindRequest } from './remote.js';
@@ -337,6 +337,8 @@ export class HarnessService extends TypertRemoteService {
   private readonly teammatePresets = new Map<string, string>();
   /** Fresh native sessions already put on the DSH config. */
   private readonly nativeConfigured = new Set<string>();
+  /** Per-Lead remembered choice for external teammates' directory mode (true = worktree, false = shared). */
+  private readonly teamWorktreeMode = new Map<string, boolean>();
   private readonly worktrees: string;
   private readonly registryMetadata: Record<string, ExternalHarnessMetadata>;
   constructor(ctx: Context, root: string, private readonly adapters: Record<string, HarnessAdapter>, private readonly settings: SettingsSource = defaultSettings, metadata: Record<string, ExternalHarnessMetadata> = {}) {
@@ -410,7 +412,7 @@ export class HarnessService extends TypertRemoteService {
     ctx.inject(['tools'], scope => {
       // Hosts with step-time conditions show it only while Team mode is on; older ones ignore the option, and execute still checks.
       (scope.tools.register as (tool: unknown, options?: unknown) => () => void)(defineTool({
-        name: TEAMMATE_TOOL, description: '智能体团队协作开启时，派出一名可继续的队友加入当前团队。harness 可选 dsh（DSH 原生）或已安装的外部 Harness；队友能修改代码，模型、推理强度和权限按设置中该 Harness 的派发默认设置，未设置的项使用该 Harness 的默认配置；与团队共用同一工作目录。返回的 name 用于 send_message、list_agents 和任务负责人。队友完成后结果会自动送回；需要它继续时用 send_message。可按分工复杂度填写 model 与 thinking（先用 harness_models 查询）。改动可能与其他人冲突时设 worktree：外部队友在独立 worktree 中修改，每轮结束后由用户在你的会话中决定是否合并，合并或放弃后该队友不能继续。',
+        name: TEAMMATE_TOOL, description: '智能体团队协作开启时，派出一名可继续的队友加入当前团队。harness 可选 dsh（DSH 原生）或已安装的外部 Harness；队友能修改代码，模型、推理强度和权限按设置中该 Harness 的派发默认设置，未设置的项使用该 Harness 的默认配置。返回的 name 用于 send_message、list_agents 和任务负责人。队友完成后结果会自动送回；需要它继续时用 send_message。可按分工复杂度填写 model 与 thinking（先用 harness_models 查询）。在 git 仓库中派出外部队友时，默认会弹出卡片由用户决定共用目录还是使用独立 worktree，通常无需传 worktree（仅在用户明确指定时再传 true 或 false）。',
         parameters: { harness: { type: 'string', required: true, enum: ['dsh', ...this.registeredExternalHarnesses()] }, task: { type: 'string', required: true },
           name: { type: 'string' }, model: { type: 'string' }, thinking: { type: 'string' }, worktree: { type: 'boolean' } },
         output: { schema: { type: 'object', additionalProperties: true }, render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }] },
@@ -916,9 +918,10 @@ export class HarnessService extends TypertRemoteService {
       if (dispatched && !modes.some(mode => mode.id === dispatched)) throw new Error(`设置中为 ${this.labelOf(request.harness)} 指定的队友权限 ${dispatched} 已不可用；请用户在设置的“派发默认设置”中改选`);
       const mode = dispatched ?? this.startingPermission(request.harness, modes) ?? inspection.permissionModes?.defaultModeId;
       const starting = await this.startingModel(request.harness, cwd, request, true);
-      if (request.worktree) worktree = await createWorktree(cwd, resolve(this.worktrees, childId));
-      // The Team root, not a teammate that spawned this one, is where a worktree merge is asked.
-      const lead = worktree ? (() => { try { return subagents.rootOf?.(parent).id ?? parent.id; } catch { return parent.id; } })() : parent.id;
+      // The Team root, not a teammate that spawned this one, is where worktree cards and merge questions go.
+      const lead = (() => { try { return subagents.rootOf?.(parent).id ?? parent.id; } catch { return parent.id; } })();
+      const useWorktree = await this.resolveTeammateWorktree(parent, lead, request, cwd, Boolean(parentBinding?.delegation?.worktree), signal);
+      if (useWorktree) worktree = await createWorktree(cwd, resolve(this.worktrees, childId));
       await this.bindings.write({ version: 1, sessionId: childId, harness: request.harness, cwd: worktree?.cwd ?? cwd, locked: false, ...starting,
         ...(mode ? { permission: harnessPermissionModeIdSchema.parse(mode) } : {}),
         ...(worktree ? { delegation: { parentSessionId: lead, requestHash: `${TEAMMATE_REQUEST_PREFIX}${childId}`, reportBack: false,
@@ -941,6 +944,39 @@ export class HarnessService extends TypertRemoteService {
       }
       throw error;
     }
+  }
+
+  /** Decides whether an external teammate starts in an isolated worktree, asking the Lead user when not explicitly set. */
+  private async resolveTeammateWorktree(parent: Agent, leadId: string, request: z.infer<typeof teammateRequest>, cwd: string, parentWorktree: boolean, signal: AbortSignal): Promise<boolean> {
+    if (request.worktree !== undefined) return request.worktree;
+    if (parentWorktree || !await isGitRepo(cwd)) return false;
+    const remembered = this.teamWorktreeMode.get(leadId);
+    if (remembered !== undefined) return remembered;
+    const asker = this.ctx.agents.get(SessionId(leadId)) ?? (parent.session.header.origin === 'subagent' ? undefined : parent);
+    if (!asker || typeof this.ctx.userQuestions?.ask !== 'function') return false;
+    const [shared, isolated, alwaysShared, alwaysIsolated] = ['共用当前目录', '使用独立 worktree', '本会话均共用目录', '本会话均用独立 worktree'];
+    const summary = request.task.split('\n').find(line => line.trim())?.trim().slice(0, 80) ?? '';
+    const who = request.name ? `${request.name}（${this.labelOf(request.harness)}）` : this.labelOf(request.harness);
+    const answer = await this.bindings.serial(`lead-question:${asker.id}`, () => this.ctx.userQuestions.ask({
+      agent: asker, signal,
+      questions: [{
+        id: 'worktree',
+        question: `派出队友 ${who}，是否使用独立 worktree？`,
+        detail: `分工：${summary}\n目录：${cwd}\n独立 worktree 会隔离修改，每轮结束后询问是否合并到主目录。`,
+        options: [
+          { label: shared, description: '直接在当前工作目录工作，适合只读调研或互不冲突的分工' },
+          { label: isolated, description: '在独立 git worktree 中修改，每轮结束后询问是否合并' },
+          { label: alwaysShared, description: '本次及本会话后续派出的队友都共用当前目录，不再询问' },
+          { label: alwaysIsolated, description: '本次及本会话后续派出的外部队友都使用独立 worktree，不再询问' },
+        ],
+      }],
+    }));
+    const choice = answer.answers.find(entry => entry.id === 'worktree')?.selected[0];
+    if (choice === shared) return false;
+    if (choice === isolated) return true;
+    if (choice === alwaysShared) { this.teamWorktreeMode.set(leadId, false); return false; }
+    if (choice === alwaysIsolated) { this.teamWorktreeMode.set(leadId, true); return true; }
+    throw new Error('已取消派出队友');
   }
 
   /** A registered project, by id. */

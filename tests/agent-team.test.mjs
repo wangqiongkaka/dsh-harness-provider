@@ -126,7 +126,7 @@ test('an external Harness Lead runs a Team of external and native teammates thro
       questions.push(request);
       const hook = beforeAnswer; beforeAnswer = undefined;
       if (hook) await hook(request);
-      return { answers: [{ id: request.questions[0].id, selected: [answerWith] }] };
+      return { answers: [{ id: request.questions[0].id, selected: answerWith ? [answerWith] : [] }] };
     } }); ctx.provide('fileUploads', {}); ctx.provide('workspaceRegistry', { list: () => [] });
     ctx.provide('permissionPresets', { names: ['read-only', 'workspace-write'], current: () => 'read-only', resolve: name => ({ sandbox: name }), set: (session, name) => { presetSets.push([session.id, name]); if (name !== 'danger-full-access') session.append('approval/policy', { policy: 'ask' }); } });
     // With approval present the host pins each delegated child to never ask.
@@ -544,6 +544,46 @@ test('an external Harness Lead runs a Team of external and native teammates thro
     await waitFor(() => questions.filter(entry => entry.questions[0].question.includes('reviser')).length >= 2, 'the question asked again for the newer changes');
     await waitFor(() => repoLead.session.snapshotEvents().some(event => JSON.stringify(event.data ?? '').includes('询问后又有改动')), 'the stale answer noticed');
     answerWith = '暂不处理';
+
+    // Spawning an external teammate in a git repo without specifying `worktree` asks via a Lead card (with session-level remember options).
+    const beforeCard = questions.length;
+    answerWith = '共用当前目录';
+    const cardShared = await cli(repoEnv, { tool: 'harness_teammate', arguments: { harness: 'codex', task: 'Inspect shared dir', name: 'card-shared' } });
+    assert.equal(questions.length, beforeCard + 1, 'card asked when worktree is omitted');
+    assert.match(questions.at(-1).questions[0].question, /card-shared.*是否使用独立 worktree/);
+    assert.equal((await h.bindings.read(cardShared.sessionId)).delegation?.worktree, undefined, 'shared choice skips worktree');
+    // Choosing a one-off option asks again next time; selecting isolated creates a worktree.
+    answerWith = '使用独立 worktree';
+    const cardIso = await cli(repoEnv, { tool: 'harness_teammate', arguments: { harness: 'codex', task: 'Edit in isolation', name: 'card-iso' } });
+    assert.equal(questions.length, beforeCard + 2, 'one-off choice asks again');
+    assert.ok((await h.bindings.read(cardIso.sessionId)).delegation?.worktree, 'isolated choice creates a worktree');
+    // Cancelling the card aborts the spawn without writing a binding.
+    answerWith = '';
+    assert.match(await failure(repoEnv, { tool: 'harness_teammate', arguments: { harness: 'codex', task: 'Cancelled task', name: 'card-cancel' } }), /已取消派出队友/);
+    // DSH native teammates never prompt for worktree.
+    const beforeNativeCard = questions.length;
+    await cli(repoEnv, { tool: 'harness_teammate', arguments: { harness: 'dsh', task: 'Native review', name: 'card-native' } });
+    assert.equal(questions.length, beforeNativeCard, 'DSH native teammate skips worktree card');
+    // Remembering "shared for this session" skips future cards on the same Lead.
+    answerWith = '本会话均共用目录';
+    const cardMemShared1 = await cli(repoEnv, { tool: 'harness_teammate', arguments: { harness: 'codex', task: 'Remember shared 1', name: 'card-mem-s1' } });
+    assert.equal((await h.bindings.read(cardMemShared1.sessionId)).delegation?.worktree, undefined);
+    const afterMemShared = questions.length;
+    const cardMemShared2 = await cli(repoEnv, { tool: 'harness_teammate', arguments: { harness: 'codex', task: 'Remember shared 2', name: 'card-mem-s2' } });
+    assert.equal(questions.length, afterMemShared, 'remembered shared skips subsequent cards');
+    assert.equal((await h.bindings.read(cardMemShared2.sessionId)).delegation?.worktree, undefined);
+    // Remembering "worktree for this session" on another Lead creates worktrees without prompting again.
+    const { agent: repoLead2 } = await ctx.agents.create({ agentOptions: { provider: 'fixture', model: 'fixture' }, sessionId: 'repo-lead-2', meta: { cwd: repo } });
+    await h.bindings.write({ version: 1, sessionId: 'repo-lead-2', harness: 'codex', cwd: repo, locked: true, permission: 'agent' });
+    ctx.agentTeams.setEnabled(repoLead2, true);
+    const repoEnv2 = await h.delegation.environment('repo-lead-2');
+    answerWith = '本会话均用独立 worktree';
+    const cardMemIso1 = await cli(repoEnv2, { tool: 'harness_teammate', arguments: { harness: 'codex', task: 'Remember iso 1', name: 'card-mem-w1' } });
+    assert.ok((await h.bindings.read(cardMemIso1.sessionId)).delegation?.worktree);
+    const afterMemIso = questions.length;
+    const cardMemIso2 = await cli(repoEnv2, { tool: 'harness_teammate', arguments: { harness: 'codex', task: 'Remember iso 2', name: 'card-mem-w2' } });
+    assert.equal(questions.length, afterMemIso, 'remembered worktree skips subsequent cards');
+    assert.ok((await h.bindings.read(cardMemIso2.sessionId)).delegation?.worktree);
     answerWith = '暂不处理';
 
     // Dispatch models: an unset Harness starts on its own config (no last pick); a set one starts on its setting, which an explicit
