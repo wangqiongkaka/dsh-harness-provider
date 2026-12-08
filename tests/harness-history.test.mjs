@@ -289,3 +289,29 @@ test('编辑消息支持可选同步恢复文件，有冲突时拒绝编辑', as
     assert.equal(followups[0].content[0].text, 'new prompt');
   } finally { await f.close(); }
 });
+
+test('原生 fork 无法确认分支边界或不支持按轮分支时，自动降级为 carry 历史重建并完成恢复', async () => {
+  const f = await checkpointFixture('codex');
+  try {
+    const h = f.ctx.harness;
+    const origOpen = h.adapters.codex.open.bind(h.adapters.codex);
+    h.adapters.codex.open = async input => {
+      const opened = await origOpen(input);
+      return {
+        ...opened,
+        value: {
+          ...opened.value,
+          async fork() { return { ok: false, error: { code: 'invalidRequest', message: '无法确认分支末尾的原生边界', retryable: false } }; },
+        },
+      };
+    };
+    const preview = await h.previewRewind({ sessionId: 'session', turn: 2 });
+    const res = await h.confirmRewind({ sessionId: 'session', token: preview.token, mode: 'both' });
+    assert.equal(await readFile(join(f.root, 'file.txt'), 'utf8'), 'before');
+    assert.deepEqual(res.supersededTurns, [2]);
+    const binding = await h.bindings.read('session');
+    assert.equal(binding.nativeRef, undefined);
+    assert.deepEqual(binding.turns, []);
+    assert.deepEqual(binding.carry, { throughSeq: 1, reason: 'branch' });
+  } finally { await f.close(); }
+});

@@ -532,32 +532,63 @@ export class HarnessService extends TypertRemoteService {
     });
   }
 
-  /** Moves the native context back to just before `binding.turns[index]` (the last turn when absent); workspace files stay. */
-  private async rewind(agent: Awaited<ReturnType<HarnessService['agent']>>, binding: Binding, index?: number) {
-    if (binding.pending || binding.fileRewind || agent.status === 'running' || agent.inbox.nextTurn.length || agent.inbox.nextStep.length) throw new Error('请先结束当前请求并处理未确认结果');
-    const ref = await this.forkBefore(binding, index);
-    const live = this.runner.live.get(binding.sessionId);
-    if (live) { await live.session.close(); this.runner.live.delete(binding.sessionId); }
-    if (ref) binding.nativeRef = ref; else delete binding.nativeRef;
-    binding.turns = (binding.turns ?? []).slice(0, index ?? -1);
+  private rewindCarry(binding: Binding, fromSeq: number | undefined): Binding['carry'] {
+    if (fromSeq === undefined) return binding.carry;
+    const minSeq = binding.carry?.fromSeq ?? binding.clearedThroughSeq ?? 0;
+    return fromSeq > minSeq ? { throughSeq: fromSeq, ...(minSeq > 0 ? { fromSeq: minSeq } : {}), reason: 'branch' } : undefined;
+  }
+  private applyRewindContext(binding: Binding, ref: Binding['nativeRef'] | undefined, carried: boolean, keep: number, fromSeq: number | undefined): void {
+    if (carried) {
+      delete binding.nativeRef;
+      binding.turns = [];
+      const carry = this.rewindCarry(binding, fromSeq);
+      if (carry) binding.carry = carry; else delete binding.carry;
+    } else {
+      if (ref) binding.nativeRef = ref; else delete binding.nativeRef;
+      binding.turns = (binding.turns ?? []).slice(0, keep);
+    }
     delete binding.usage;
     delete binding.stashed;
+  }
+  /** Moves the native context back to just before `binding.turns[index]` (the last turn when absent); workspace files stay. */
+  private async rewind(agent: Awaited<ReturnType<HarnessService['agent']>>, binding: Binding, index?: number, fromSeq?: number) {
+    if (binding.pending || binding.fileRewind || agent.status === 'running' || agent.inbox.nextTurn.length || agent.inbox.nextStep.length) throw new Error('请先结束当前请求并处理未确认结果');
+    const { ref, carried } = await this.forkBefore(binding, index, fromSeq !== undefined);
+    const live = this.runner.live.get(binding.sessionId);
+    if (live) { await live.session.close(); this.runner.live.delete(binding.sessionId); }
+    this.applyRewindContext(binding, ref, carried, index ?? -1, fromSeq);
     await this.bindings.write(binding);
   }
   private canSkipFork(binding: Binding, index?: number): boolean {
     return index === 0 && !binding.carry && binding.turns?.[0]?.turn === 1;
   }
-  private async forkBefore(binding: Binding, index?: number) {
-    if (this.canSkipFork(binding, index)) return undefined;
+  private async forkBefore(binding: Binding, index?: number, allowCarryFallback = false): Promise<{ ref: Binding['nativeRef'] | undefined; carried: boolean }> {
+    if (this.canSkipFork(binding, index)) return { ref: undefined, carried: false };
     return this.withSession(binding, async session => {
-      if (!session.fork || !session.readSnapshot) throw new Error('Harness 未提供历史操作');
+      if (!session.fork || !session.readSnapshot) {
+        if (allowCarryFallback) return { ref: undefined, carried: true };
+        throw new Error('Harness 未提供历史操作');
+      }
       const snapshot = unwrap(await session.readSnapshot());
-      if (!snapshot.turns.length) throw new Error('没有可回滚的对话');
+      if (!snapshot.turns.length) {
+        if (allowCarryFallback) return { ref: undefined, carried: true };
+        throw new Error('没有可回滚的对话');
+      }
       const key = binding.turns?.[index ?? binding.turns.length - 1]?.key;
       const native = key ? snapshot.turns.findIndex(turn => turn.nativeTurnRef.nativeTurnKey === key) : index === undefined ? snapshot.turns.length - 1 : -1;
-      if (native < 0) throw new Error('无法确认该轮的原生边界');
+      if (native < 0) {
+        if (allowCarryFallback) return { ref: undefined, carried: true };
+        throw new Error('无法确认该轮的原生边界');
+      }
       const previous = snapshot.turns[native - 1]?.nativeTurnRef.nativeTurnKey;
-      return unwrap(await session.fork(previous ?? null));
+      const result = await session.fork(previous ?? null);
+      if (!result.ok) {
+        if (allowCarryFallback && (result.error.code === 'unsupported' || result.error.code === 'invalidRequest')) {
+          return { ref: undefined, carried: true };
+        }
+        unwrap(result);
+      }
+      return { ref: result.ok ? result.value : undefined, carried: false };
     });
   }
   private async notice(agent: Awaited<ReturnType<HarnessService['agent']>>, summary: string, text: string, rewindFromSeq?: number, rewindToken?: string) {
@@ -627,7 +658,7 @@ export class HarnessService extends TypertRemoteService {
       if (!binding.fileRewind && mode === 'conversation') {
         const preview = this.rewindPreviews.get(sessionId);
         if (!preview || preview.token !== token || Date.now() - preview.at > 300_000 || preview.identity !== this.rewindIdentity(binding)) throw new Error('恢复预览已过期，请重新预览');
-        await this.rewind(agent, binding, preview.index);
+        await this.rewind(agent, binding, preview.index, preview.fromSeq);
         await this.notice(agent, '对话已恢复', '已撤销所选轮次及之后的原生对话上下文，工作区文件保持原状。', preview.fromSeq, token);
         this.rewindPreviews.delete(sessionId);
         return this.view(binding, false, agent.session.snapshotEvents());
@@ -654,7 +685,7 @@ export class HarnessService extends TypertRemoteService {
           if (preview.plan.conflicts.length) throw new Error('文件恢复存在冲突，未执行任何恢复');
           if (await restorePosition(binding.cwd, preview.plan) !== 'before') throw new Error('工作区已变化，请重新预览');
           const fast = this.canSkipFork(binding, preview.index);
-          const target = await this.forkBefore(binding, preview.index);
+          const { ref: target } = await this.forkBefore(binding, preview.index, true);
           const live = this.runner.live.get(sessionId);
           if (live) { await live.session.close(); this.runner.live.delete(sessionId); }
           if (fast && !live) {
@@ -672,10 +703,8 @@ export class HarnessService extends TypertRemoteService {
           const position = verifiedBefore ? 'before' : await restorePosition(binding.cwd, recovery.plan);
           if (position === 'changed') throw new Error('恢复期间工作区已变化，已暂停；请保留当前文件并核对恢复记录');
           if (position === 'before') await applyRestore(binding.cwd, recovery.plan, { verified: true });
-          if (recovery.target) binding.nativeRef = recovery.target; else delete binding.nativeRef;
-          binding.turns = (binding.turns ?? []).slice(0, recovery.keep);
-          delete binding.usage;
-          delete binding.stashed;
+          const carried = recovery.target === null && recovery.keep > 0;
+          this.applyRewindContext(binding, recovery.target ?? undefined, carried, recovery.keep, recovery.fromSeq);
           recovery.applied = true;
           await this.bindings.write(binding);
         }
@@ -740,22 +769,19 @@ export class HarnessService extends TypertRemoteService {
           const plan = await previewRestore(binding.cwd, turns.map(entry => entry.checkpoint!));
           if (plan.conflicts.length) throw new Error(`文件恢复存在冲突（${plan.conflicts.join('、')}），未执行编辑`);
           const fast = this.canSkipFork(binding, index);
-          const ref = await this.forkBefore(binding, index);
+          const { ref, carried } = await this.forkBefore(binding, index, true);
           const live = this.runner.live.get(binding.sessionId);
           if (live) { await live.session.close(); this.runner.live.delete(binding.sessionId); }
           if (!fast || live) {
             if (await restorePosition(binding.cwd, plan) !== 'before') throw new Error('工作区已变化，请重试编辑');
           }
           await applyRestore(binding.cwd, plan, { verified: true });
-          if (ref) binding.nativeRef = ref; else delete binding.nativeRef;
-          binding.turns = (binding.turns ?? []).slice(0, index);
-          delete binding.usage;
-          delete binding.stashed;
+          this.applyRewindContext(binding, ref, carried, index, fromSeq);
           await this.bindings.write(binding);
         });
         await this.notice(agent, '消息已编辑', '已撤销该消息及之后的原生对话上下文与文件改动，并按编辑后的内容重新执行。', fromSeq);
       } else {
-        await this.rewind(agent, binding, index);
+        await this.rewind(agent, binding, index, fromSeq);
         await this.notice(agent, '消息已编辑', '已撤销该消息及之后的原生对话上下文，并按编辑后的内容重新执行；工作区文件保持原状。', fromSeq);
       }
       prompt.forEach((event, offset) => {
