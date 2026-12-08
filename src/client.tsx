@@ -1326,7 +1326,8 @@ export function HarnessModel({ sessionId, locked, useSessions, read, models, sel
           {catalog?.error && <div className="hp-error"><span>{catalog.error}</span><button type="button" className="hp-retry" onClick={() => setReload(n => n + 1)}>{t('retry')}</button></div>}
           {catalog && !catalog.models.length && !catalog.error && <div className="hp-empty">{t('emptyModels')}</div>}
           {state.model && catalog && !modelEntry && <Option label={state.model} selected onClick={() => {}} />}
-          {catalog?.models.map(model => <Option key={model.id} label={model.label} hint={!['ducc', 'ducx'].includes(state.harness) && model.resolved && model.resolved !== model.label ? model.resolved : undefined}
+          {catalog?.models.map(model => <Option key={model.id} label={model.label}
+            hint={(model.id.startsWith('dsh~') || !['ducc', 'ducx'].includes(state.harness)) && model.resolved !== model.label ? model.resolved ?? undefined : undefined}
             status={<ModelStatusIndicator status={model.modelStatus} t={t} />}
             billing={model.billingMultiplier != null ? t('billingMultiplier', { value: `${model.billingMultiplier}×` }) : undefined}
             selected={model.id === (state.model ?? catalog.defaultModel?.id)}

@@ -262,7 +262,7 @@ test('百度完整倍率补全不向其它网关发送 Comate 认证', async t =
   assert.equal((await h.comateModelMetadata({ baseURL: 'https://comate.test', username: '', token: 'key' })).statuses.size, 0);
 });
 
-test('构建后的模型菜单显示计费倍数，桌面与窄屏不截断倍率，选择时仍使用原始模型 ID', async () => {
+test('构建后的模型菜单显示计费倍数和 DSH Provider，选择时仍使用原始模型 ID', async () => {
   const require = createRequire(resolve('node_modules/@deepseek-ai/dsh-client-ui-skill/package.json'));
   const runtime = await build({ stdin: { contents: `
 import * as React from 'react';
@@ -329,6 +329,7 @@ body{margin:24px;background:#202124;color:#eee;font:14px sans-serif}#root{positi
       { id: dshModelId('baidu-oneapi', 'Kimi-K2.7-Code'), label: 'Kimi-K2.7-Code', resolved: 'baidu-oneapi (DSH) · Kimi-K2.7-Code', billingMultiplier: 1 },
     ]);
     await mkdir('.cache', { recursive: true });
+    const providerHints = ['baidu-oneapi (DSH) · ERNIE-Light-DT-1.0', 'baidu-oneapi (DSH) · Kimi-K2.7-Code'];
     for (const width of [900, 414]) {
       await page.setViewportSize({ width, height: 640 });
       await page.locator('.hp-chip').click();
@@ -336,14 +337,14 @@ body{margin:24px;background:#202124;color:#eee;font:14px sans-serif}#root{positi
       await expect(page.getByRole('menuitemradio', { name: /ERNIE-Light-DT-1.0.*计费 0.5×/ })).toBeVisible();
       await expect(page.getByRole('menuitemradio', { name: /Kimi-K2.7-Code.*计费 1×/ })).toBeVisible();
       await expect(page.getByRole('menuitemradio', { name: /GLM-5.3-Flash.*计费 0.2×/ })).toBeVisible();
-      await expect(page.locator('.hp-option-hint'), 'Ducx 模型列表不显示模型说明').toHaveCount(0);
+      await expect(page.locator('.hp-option-hint'), 'Ducx 只显示 DSH Provider，不显示 Comate 原生模型说明').toHaveText(providerHints);
       await expect(page.getByRole('menuitemradio', { name: /6.1 Sol 满血版.*计费 0.1×/ })).toBeVisible();
       await expect(page.getByRole('menuitemradio', { name: /未知倍数模型/ }).locator('.hp-option-billing')).toHaveCount(0);
       await expect(page.getByRole('img', { name: '繁忙', exact: true })).toHaveAttribute('title', '繁忙 · 更新于 2026-12-05 16:00:00');
       for (const status of ['green', 'yellow', 'red', 'gray']) await expect(page.locator('.hp-model-status[data-status=' + status + ']')).toBeVisible();
       assert.equal(await page.locator('.hp-option-billing').evaluateAll(nodes => nodes.every(node => node.scrollWidth <= node.clientWidth)), true);
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
-      await page.screenshot({ path: resolve(`.cache/comate-rates-harness-${width === 414 ? 'mobile' : 'desktop'}.png`) });
+      await page.locator('.hp-menu').screenshot({ path: resolve(`.cache/ducx-model-provider-${width === 414 ? 'mobile' : 'desktop'}.png`) });
       await page.keyboard.press('Escape');
     }
     await page.locator('.hp-chip').click();
@@ -356,8 +357,10 @@ body{margin:24px;background:#202124;color:#eee;font:14px sans-serif}#root{positi
       await page.locator('.hp-chip').click();
       await page.locator('.hp-menu .hp-cell').first().click();
       await expect(page.getByRole('menuitemradio', { name: /GLM-5.3-Flash.*计费 0.2×/ })).toBeVisible();
-      await expect(page.locator('.hp-option-hint')).toHaveCount(harness === 'ducc' ? 0 : 6);
-      if (harness === 'ducc') await page.screenshot({ path: resolve('.cache/comate-no-hints-ducc.png') });
+      if (harness === 'ducc') {
+        await expect(page.locator('.hp-option-hint'), 'Ducc 同样只显示 DSH Provider').toHaveText(providerHints);
+        await page.locator('.hp-menu').screenshot({ path: resolve('.cache/ducc-model-provider-mobile.png') });
+      } else await expect(page.locator('.hp-option-hint')).toHaveCount(6);
       await page.keyboard.press('Escape');
     }
     await page.setViewportSize({ width: 414, height: 640 });
