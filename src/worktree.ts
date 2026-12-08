@@ -7,9 +7,13 @@ import { promisify } from 'node:util';
 const run = promisify(execFile);
 // Snapshot commits are plumbing objects; they must not depend on the user's git identity.
 const identity = { GIT_AUTHOR_NAME: 'DSH', GIT_AUTHOR_EMAIL: 'dsh@localhost', GIT_COMMITTER_NAME: 'DSH', GIT_COMMITTER_EMAIL: 'dsh@localhost' };
-async function git(cwd: string, args: string[], env: Record<string, string> = {}, raw = false): Promise<string> {
+async function git(cwd: string, args: string[], env: Record<string, string> = {}): Promise<string> {
   const { stdout } = await run('git', ['-C', cwd, ...args], { env: { ...process.env, ...identity, ...env }, maxBuffer: 256 * 1024 * 1024 });
-  return raw ? stdout : stdout.trim();
+  return stdout.trim();
+}
+/** The raw output: a patch can hold text in any encoding, which a UTF-8 round trip would rewrite. */
+async function bytes(cwd: string, args: string[]): Promise<Buffer> {
+  return (await run('git', ['-C', cwd, ...args], { env: { ...process.env, ...identity }, maxBuffer: 256 * 1024 * 1024, encoding: 'buffer' })).stdout;
 }
 
 /** Where a delegated session works: `path` is checked out at `base`, a snapshot of `repo`'s working tree. */
@@ -42,6 +46,11 @@ export async function createWorktree(cwd: string, path: string): Promise<Worktre
   return { repo, path, base, cwd: join(path, relative(repo, real)) };
 }
 
+/** The worktree's content now, as a tree id: equal ids mean nothing in the checkout changed in between. */
+export async function worktreeContent(worktree: Worktree): Promise<string> {
+  return git(worktree.path, ['rev-parse', `${await snapshot(worktree.path)}^{tree}`]);
+}
+
 /** Whether the worktree's content differs from its base, including commits the session made. */
 export async function worktreeChanged(worktree: Worktree): Promise<boolean> {
   const [now, base] = await Promise.all([snapshot(worktree.path), git(worktree.repo, ['rev-parse', `${worktree.base}^{tree}`])]);
@@ -64,10 +73,10 @@ export async function mergeWorktree(worktree: Worktree): Promise<string[]> {
   const merged = output.split('\n')[0]!;
   const temp = await mkdtemp(join(tmpdir(), 'dsh-worktree-'));
   try {
-    const patch = join(temp, 'changes.patch'), diff = await git(worktree.repo, ['diff', '--binary', ours, merged], {}, true);
+    const patch = join(temp, 'changes.patch'), diff = await bytes(worktree.repo, ['diff', '--binary', ours, merged]);
     await writeFile(patch, diff);
     // All-or-nothing: a file the user edits after the snapshot fails the whole apply.
-    if (diff) await git(worktree.repo, ['apply', '--binary', patch]);
+    if (diff.length) await git(worktree.repo, ['apply', '--binary', patch]);
   } finally { await rm(temp, { recursive: true, force: true }); }
   return [];
 }

@@ -139,7 +139,8 @@ test('Pi 经内置 pi-acp 运行：DSH 说明进系统提示，思考档位不�
     assert.equal((await f.entries()).some(entry => entry.argv?.includes('--version')), false);
 
     const inspection = session.inspect();
-    assert.deepEqual(inspection.permissionModes.modes.map(mode => mode.id), ['default', 'auto-read', 'ask', 'plan']);
+    // Read-only is not offered outside a read-only session: nothing would enforce it there.
+    assert.deepEqual(inspection.permissionModes.modes.map(mode => mode.id), ['default', 'auto-read', 'ask']);
     assert.deepEqual(inspection.permissionModes.modes.filter(mode => mode.dangerous).map(mode => mode.id), ['default']);
     assert.deepEqual(inspection.catalog.thinkingOptions.map(option => option.id), ['off', 'low', 'high']);
     // The catalog keeps provider names; only the composer trigger shortens them.
@@ -172,6 +173,8 @@ test('Pi 经内置 pi-acp 运行：DSH 说明进系统提示，思考档位不�
     value(await session.execute({ type: 'thinking.select', thinkingOptionId: 'off' }));
     assert.equal(value(await session.execute({ type: 'permissionMode.select', permissionModeId: 'default' })).completed, true);
     assert.equal((await session.execute({ type: 'permissionMode.select', permissionModeId: 'bogus' })).ok, false);
+    // From full access no gate restarts Pi, so a read-only pick here would only relabel it.
+    assert.equal((await session.execute({ type: 'permissionMode.select', permissionModeId: 'plan' })).ok, false);
     const nativeRef = session.initialState.nativeRef;
     await session.close();
 

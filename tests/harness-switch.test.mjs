@@ -27,6 +27,7 @@ const inspectReady = (harness, extra = {}) => ({
   },
   permissionModes: harness === 'codex'
     ? { modes: [{ id: 'read-only', label: 'Ask' }, { id: 'agent', label: 'Auto' }, { id: 'agent-full-access', label: 'Full', dangerous: true }], defaultModeId: 'agent' }
+    : harness === 'pi' ? { modes: [{ id: 'default', label: 'Full', dangerous: true }, { id: 'auto-read', label: 'Auto read' }, { id: 'ask', label: 'Ask' }], defaultModeId: 'default' }
     : harness === 'antigravity'
       ? { modes: [{ id: 'default', label: 'Default' }, { id: 'accept-edits', label: 'Accept edits' }, { id: 'auto', label: 'Auto' }, { id: 'plan', label: 'Plan' }, { id: 'bypassPermissions', label: 'Full', dangerous: true }], defaultModeId: 'default' }
       : { modes: [{ id: 'plan', label: 'Plan' }, { id: 'default', label: 'Manual' }, { id: 'acceptEdits', label: 'Accept edits' }, { id: 'auto', label: 'Auto' }, { id: 'bypassPermissions', label: 'Full', dangerous: true }], defaultModeId: 'auto' },
@@ -823,7 +824,7 @@ test('切换时需要审批的权限保持审批：原生只读、人工审批�
   const adapter = (harness, down = () => false) => ({ isInstalled: () => true, async open() { return { ok: true, value: { async close() {} } }; }, async close() {},
     inspect: async () => down() ? { status: 'unavailable', error: { code: 'unavailable', message: 'timeout', retryable: true } } : inspectReady(harness) });
   const f = await createServiceFixture({
-    adapters: { codex: adapter('codex'), 'claude-code': adapter('claude-code', () => claudeDown), antigravity: adapter('antigravity'), ducx: adapter('codex'), ducc: adapter('claude-code') },
+    adapters: { codex: adapter('codex'), 'claude-code': adapter('claude-code', () => claudeDown), antigravity: adapter('antigravity'), ducx: adapter('codex'), ducc: adapter('claude-code'), pi: adapter('pi') },
     metadata: { ducc: { label: '百度 Claude', kind: 'claude-code' } },
   });
   try {
@@ -837,6 +838,8 @@ test('切换时需要审批的权限保持审批：原生只读、人工审批�
       ['antigravity', 'blocked', 'codex', 'read-only'],
       ['codex', 'agent', 'claude-code', 'auto'],
       ['codex', 'agent', 'antigravity', 'auto'],
+      // Pi has no read-only mode outside a read-only session; asking before every tool is the closest.
+      ['codex', 'read-only', 'pi', 'ask'],
     ];
     for (const [from, permission, to, expected] of cases) {
       const id = `${from}-${permission}-${to}`;

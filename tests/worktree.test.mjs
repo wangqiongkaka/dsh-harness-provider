@@ -40,12 +40,16 @@ test('a worktree starts from uncommitted work and merges back three-way as uncom
     await writeFile(join(worktree.path, 'a.txt'), 'one-user\ntwo\nthree\nfour\nfive-child\n');
     await git(worktree.path, 'commit', '-q', '-am', 'child');
     await writeFile(join(worktree.path, 'child.txt'), 'from child\n');
+    // Text Git diffs as text but that is not UTF-8 (Latin-1 "café") must arrive byte for byte.
+    const latin1 = Buffer.from([0x63, 0x61, 0x66, 0xe9, 0x0a]);
+    await writeFile(join(worktree.path, 'latin1.txt'), latin1);
     await rm(join(worktree.path, 'new.txt'));
     assert.equal(await worktreeChanged(worktree), true);
     await writeFile(join(repo, 'a.txt'), 'one-user\ntwo\nthree-user\nfour\nfive\n');
     assert.deepEqual(await mergeWorktree(worktree), []);
     assert.equal(await readFile(join(repo, 'a.txt'), 'utf8'), 'one-user\ntwo\nthree-user\nfour\nfive-child\n');
     assert.equal(await readFile(join(repo, 'child.txt'), 'utf8'), 'from child\n');
+    assert.deepEqual(await readFile(join(repo, 'latin1.txt')), latin1);
     assert.ok(!existsSync(join(repo, 'new.txt')));
     assert.equal(await git(repo, 'rev-parse', 'HEAD'), head, 'merging creates no commit');
     assert.equal(await git(repo, 'diff', '--cached', '--name-only'), staged, 'the user index is untouched');

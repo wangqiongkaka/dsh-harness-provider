@@ -38,13 +38,17 @@ export async function runTeamTool(ctx: Context, agent: Agent, name: (typeof TEAM
   if (!tools) throw new Error('DSH 工具服务不可用');
   // Hosts with step-time conditions admit per step; older ones keep per-Agent registrations that `get` already scopes.
   const resolver = tools as unknown as { resolve?(context: unknown): Promise<{ view(scope: Agent): ReadonlyMap<string, ToolDefinition>; dispose(): void }> };
-  const selection = ctx.get('sessionProjections')?.stateOf(agent.session, 'modelSelection') ?? ctx.get('agentDefaultModel')?.currentSelection();
+  type Selection = { provider: string; model: string };
+  const state = ctx.get('sessionProjections')?.stateOf(agent.session, 'modelSelection') as { pending: Selection | null; lastUsed: Selection | null } | undefined;
+  const selection = state?.pending ?? state?.lastUsed ?? ctx.get('agentDefaultModel')?.currentSelection();
   const toolSet = await resolver.resolve?.({ agent, modelSelection: selection ?? { provider: '', model: '' }, signal });
   try {
     const tool = toolSet ? toolSet.view(agent).get(name) : tools.get(name, agent);
     if (!tool) throw new Error(teamEnabled(agent) ? `当前会话不能使用 ${name}` : '智能体团队协作未开启；请让用户在模型菜单中开启后再试');
     // Through the host's own dispatch, so pre-execute policy, approval and guards apply as they do to a DSH member's call.
-    const batch = await tools.execute({ calls: [{ type: 'tool-call', id: ToolCallId(`harness-team-${randomUUID()}`), name, arguments: JSON.stringify(args) }], signal, agent });
+    // The admitted set goes along: a host that admits per step runs no conditional tool (every Team tool is one) without it.
+    const batch = await tools.execute({ calls: [{ type: 'tool-call', id: ToolCallId(`harness-team-${randomUUID()}`), name, arguments: JSON.stringify(args) }], signal, agent,
+      ...(toolSet ? { toolSet } : {}) } as Parameters<typeof tools.execute>[0]);
     const result = batch.results[0]!.result;
     if (result.isError) throw new Error(result.error.message);
     return result.value;

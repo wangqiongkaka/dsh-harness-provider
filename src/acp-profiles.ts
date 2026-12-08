@@ -453,9 +453,11 @@ export function piProfile(settings: SettingsSource = defaultSettings, environmen
     },
     // pi-acp's ACP modes are thinking levels (also offered as `thought_level`); the permission modes are DSH's own,
     // switched locally and enforced by the gate extension each asking mode loads at launch.
+    // Read-only (`plan`) exists only in a read-only session, whose tool list is cut at launch; elsewhere no gate enforces it.
     permissionModes: discussion => ({
       currentModeId: discussion ? 'plan' : 'default',
-      availableModes: [{ id: 'default', name: '完全访问', _meta: { kind: 'full_access' } }, { id: 'auto-read', name: '只读免问' }, { id: 'ask', name: '逐条确认' }, { id: 'plan', name: '只读' }],
+      availableModes: discussion ? [{ id: 'plan', name: '只读' }]
+        : [{ id: 'default', name: '完全访问', _meta: { kind: 'full_access' } }, { id: 'auto-read', name: '只读免问' }, { id: 'ask', name: '逐条确认' }],
     }),
     // A no-session Pi process owns credential refresh and exits after reading quota; no prompt or model request.
     inspectAccount: async () => {

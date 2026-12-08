@@ -1,6 +1,6 @@
 import { homedir } from 'node:os';
 import { createHash, randomUUID } from 'node:crypto';
-import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { readdir, realpath, stat } from 'node:fs/promises';
 import { Context } from '@deepseek-ai/cordis';
 import { TypertRemoteService, RemoteError } from '@deepseek-ai/dsh-typert-protocol';
@@ -50,7 +50,7 @@ import { DelegationBridge, renameRequest, directoryRequest } from './delegation.
 import { completionProjection } from './completion-projection.js';
 import { TEAMMATE_REQUEST_PREFIX, TEAMMATE_TOOL, runTeamTool, teamEnabled, teamRequest, teammateRequest } from './team.js';
 import { workingDirectory } from './working-directory.js';
-import { createWorktree, ignoredFiles, mergeWorktree, removeWorktree, worktreeChanged } from './worktree.js';
+import { createWorktree, ignoredFiles, mergeWorktree, removeWorktree, worktreeChanged, worktreeContent } from './worktree.js';
 import { Config, defaultSettings, normalizeCustomHarnesses, settingsOf, type SettingsSource } from './settings.js';
 import { applyRestore, previewRestore, repository, restoreDiff, restorePosition, type RestorePlan } from './checkpoints.js';
 import { confirmRewindRequest, rewindRequest } from './remote.js';
@@ -401,7 +401,13 @@ export class HarnessService extends TypertRemoteService {
     ctx.on('agent/created', async ({ agent }) => {
       // A DSH teammate of an external Lead takes the Lead's mapped preset before its first step reads it.
       const preset = this.teammatePresets.get(agent.id);
-      if (preset) { this.teammatePresets.delete(agent.id); ctx.get('permissionPresets')?.set(agent.session, preset); }
+      if (!preset) return;
+      this.teammatePresets.delete(agent.id);
+      const policy = () => (agent.session.snapshotEvents().findLast(event => event.type === 'approval/policy')?.data as { policy?: string } | undefined)?.policy;
+      const pinned = policy();
+      ctx.get('permissionPresets')?.set(agent.session, preset);
+      // The host pins a delegated child to never ask, as nobody can answer it there; the preset brings its sandbox, not its asking.
+      if (pinned === 'never' && policy() !== 'never') (agent.session.append as (type: string, data: unknown) => void)('approval/policy', { policy: 'never', source: 'delegation' });
     });
     ctx.inject(['tools'], scope => {
       // Hosts with step-time conditions show it only while Team mode is on; older ones ignore the option, and execute still checks.
@@ -933,8 +939,8 @@ export class HarnessService extends TypertRemoteService {
         : configured ? configured
         : parentBinding ? this.mapPermission(parentBinding.harness, parentBinding.permission, this.kindOf(request.harness)!)
         : this.inheritedPermission(parent, undefined, request.harness);
-      if (permission && !inspection.permissionModes?.modes.some(mode => mode.id === permission)) throw new Error(request.readOnly ? '目标 Harness 不支持只读模式'
-        : configured ? `设置中为 ${this.labelOf(request.harness)} 指定的队友权限 ${configured} 已不可用；请用户在设置的“派发默认设置”中改选`
+      // A read-only teammate's mode is locked at launch, outside the modes an ordinary session offers (Pi has none read-only there).
+      if (permission && !request.readOnly && !inspection.permissionModes?.modes.some(mode => mode.id === permission)) throw new Error(configured ? `设置中为 ${this.labelOf(request.harness)} 指定的队友权限 ${configured} 已不可用；请用户在设置的“派发默认设置”中改选`
         : '目标 Harness 不支持来源会话的权限模式');
       const starting = await this.startingModel(request.harness, cwd, request, true);
       const mode = permission ?? inspection.permissionModes?.defaultModeId;
@@ -994,12 +1000,16 @@ export class HarnessService extends TypertRemoteService {
       const worktree = delegation?.worktree;
       if (!delegation || !worktree || worktree.removed || !await worktreeChanged(worktree)) return;
       const teammate = delegation.requestHash.startsWith(TEAMMATE_REQUEST_PREFIX);
-      // A teammate the Lead has already set to work again is asked after that turn instead of merged mid-turn.
+      // A teammate the Lead has already set to work again is asked after that turn instead of merged mid-turn; so is one
+      // whose own teammates still work in its checkout.
+      const inside = (dir: string | undefined) => !!dir && (dir === worktree.path || dir.startsWith(worktree.path + sep));
+      const working = (member: Agent) => member.status === 'running' || member.inbox.nextTurn.length > 0 || member.inbox.nextStep.length > 0;
       const busy = () => {
         const member = this.ctx.agents.get(SessionId(id));
         // A Harness background task can still write to the checkout after the turn ends.
-        return !!member && (member.status === 'running' || member.inbox.nextTurn.length > 0 || member.inbox.nextStep.length > 0)
-          || !!this.runner.live.get(id)?.session.hasBackgroundTasks?.();
+        if (teammate && (member && working(member) || this.runner.live.get(id)?.session.hasBackgroundTasks?.())) return true;
+        if ([...this.runner.live].some(([sid, live]) => sid !== id && inside(live.cwd) && (live.turnId !== undefined || live.session.hasBackgroundTasks?.()))) return true;
+        return (this.ctx.agents.list?.() ?? []).some(other => other.id !== id && working(other) && inside(this.sessionCwd(other, undefined)));
       };
       if (teammate && busy()) return;
       const asker = teammate ? this.ctx.agents.get(SessionId(delegation.parentSessionId)) : await this.agent(id);
@@ -1007,6 +1017,7 @@ export class HarnessService extends TypertRemoteService {
       const [merge, discard, later] = ['合并并删除 worktree', '放弃改动并删除 worktree', '暂不处理'];
       const subject = teammate ? `队友 ${name} ` : '委派任务';
       const ignored = await ignoredFiles(worktree).catch(() => []);
+      const shown = await worktreeContent(worktree);
       const ignoredNote = ignored.length ? `\n以下被 git 忽略的新文件不会合并，删除 worktree 时会一并删除：\n${ignored.slice(0, 5).map(path => `- ${path}`).join('\n')}${ignored.length > 5 ? `\n…共 ${ignored.length} 项` : ''}` : '';
       const answer = await this.bindings.serial(`lead-question:${asker.id}`, () => this.ctx.userQuestions.ask({ agent: asker, questions: [{ id: 'worktree', question: `${subject}在独立 worktree 中有未合并的改动，如何处理？`,
         detail: `worktree：${worktree.path}\n合并会把改动作为未提交修改应用到 ${worktree.repo}，不会创建提交；有冲突时不应用任何改动。${teammate ? '\n合并或放弃后，该队友不能再继续工作。' : ''}${ignoredNote}`,
@@ -1017,10 +1028,15 @@ export class HarnessService extends TypertRemoteService {
       const notice = (summary: string, text: string) => teammate
         ? void asker.whenIdle().then(() => this.notice(asker, summary, text)).catch(() => {}) : this.notice(asker, summary, text);
       // From here until the checkout is gone, a turn that would write to it is refused (the busy check below sees one already started).
-      this.runner.closingWorktrees.add(id);
+      this.runner.closingWorktrees.add(worktree.path);
       try {
-        if (teammate && busy()) {
-          await notice('worktree 暂未处理', `队友 ${name} 已开始新一轮，worktree 改动暂未${choice === merge ? '合并' : '放弃'}；该轮结束后会再次询问。`);
+        if (busy()) {
+          await notice('worktree 暂未处理', `${subject}的 worktree 中仍有会话在工作，改动暂未${choice === merge ? '合并' : '放弃'}；该轮结束后会再次询问。`);
+          return;
+        }
+        // The answer is for the changes it was shown; a turn that ended meanwhile asks again with its own.
+        if (await worktreeContent(worktree) !== shown) {
+          await notice('worktree 暂未处理', `${subject}的 worktree 在询问后又有改动，这次的选择未执行；会按最新改动再次询问。`);
           return;
         }
         if (choice === merge) {
@@ -1041,7 +1057,7 @@ export class HarnessService extends TypertRemoteService {
         });
         await notice(choice === merge ? 'worktree 已合并' : 'worktree 已删除', choice === merge
           ? `改动已作为未提交修改应用到 ${worktree.repo}，worktree 已删除。` : '已放弃 worktree 中的改动并删除 worktree。');
-      } finally { this.runner.closingWorktrees.delete(id); }
+      } finally { this.runner.closingWorktrees.delete(worktree.path); }
     });
   }
 
@@ -1080,7 +1096,8 @@ export class HarnessService extends TypertRemoteService {
     if (fromKind === toKind && fromPermission && fromPermission !== 'blocked') return fromPermission;
     // OpenCode's native mode follows user rules; it does not prove the source has full access.
     if (fromKind && fromKind !== 'opencode' && fromPermission && fromPermission === FULL_ACCESS[fromKind]) return FULL_ACCESS[toKind];
-    if (fromPermission === 'read-only' || fromPermission === 'plan') return isFullAccessOnly(toKind) ? 'blocked' : DISCUSSION_PERMISSION[toKind];
+    // Pi has no read-only mode outside a read-only session; asking before every tool is the closest.
+    if (fromPermission === 'read-only' || fromPermission === 'plan') return isFullAccessOnly(toKind) ? 'blocked' : toKind === 'pi' ? MANUAL_PERMISSION.pi : DISCUSSION_PERMISSION[toKind];
     // Only a mode that already approves on its own becomes the target's automatic one; one that asks first keeps asking.
     if (!fromPermission || (fromKind && !isFullAccessOnly(fromKind) && fromPermission === AUTOMATIC_PERMISSION[fromKind])) return AUTOMATIC_PERMISSION[toKind];
     return MANUAL_PERMISSION[toKind];

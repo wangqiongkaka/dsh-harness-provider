@@ -76,6 +76,8 @@ test('an external Harness Lead runs a Team of external and native teammates thro
         async steer(input) { steers.push({ open, text: textOf(input) }); return { ok: true, value: {} }; },
         async execute(command) {
           if (command.type === 'interaction.respond') open.responses.push(command);
+          // The Harness withdrew this one just before the answer came.
+          if (command.type === 'interaction.respond' && command.interactionId === 'i-late') return { ok: false, error: { code: 'invalidState', message: 'Interaction is no longer pending', retryable: false } };
           if (command.type !== 'turn.start') return { ok: true, value: {} };
           const text = textOf(command.input);
           turns.push({ open, text });
@@ -120,12 +122,14 @@ test('an external Harness Lead runs a Team of external and native teammates thro
       if (request.agent.session.header.origin === 'subagent') throw new Error('DELEGATED_CALLER');
       questions.push(request);
       const hook = beforeAnswer; beforeAnswer = undefined;
-      if (hook) await hook();
+      if (hook) await hook(request);
       return { answers: [{ id: request.questions[0].id, selected: [answerWith] }] };
     } }); ctx.provide('fileUploads', {}); ctx.provide('workspaceRegistry', { list: () => [] });
-    ctx.provide('permissionPresets', { names: ['read-only', 'workspace-write'], current: () => 'read-only', resolve: name => ({ sandbox: name }), set: (session, name) => presetSets.push([session.id, name]) });
+    ctx.provide('permissionPresets', { names: ['read-only', 'workspace-write'], current: () => 'read-only', resolve: name => ({ sandbox: name }), set: (session, name) => { presetSets.push([session.id, name]); if (name !== 'danger-full-access') session.append('approval/policy', { policy: 'ask' }); } });
+    // With approval present the host pins each delegated child to never ask.
+    ctx.provide('approval', { config: {} });
     await ctx.plugin({ inject, apply(scope) { new HarnessService(scope, join(root, 'bindings'), { codex: adapter('codex', ['read-only', 'agent', 'agent-full-access']),
-      'claude-code': adapter('claude-code', ['default', 'plan', 'auto', 'bypassPermissions']), antigravity: adapter('antigravity', ['default', 'plan']) }, () => ({ ...defaultSettings(), dispatchModels, dispatchPermissions })); } });
+      'claude-code': adapter('claude-code', ['default', 'plan', 'auto', 'bypassPermissions']), antigravity: adapter('antigravity', ['default', 'plan']), pi: adapter('pi', ['default', 'auto-read', 'ask']) }, () => ({ ...defaultSettings(), dispatchModels, dispatchPermissions })); } });
     // Native members never reach a model in this test.
     const nativeInputs = [];
     ctx.on('agent/pre-step', async (payload, next) => {
@@ -152,6 +156,14 @@ test('an external Harness Lead runs a Team of external and native teammates thro
     assert.match(await failure(leadEnv, { tool: 'subagent', arguments: {} }), /Invalid/);
 
     await ctx.agentTeams.setEnabled(lead, true);
+    // Like the desktop host (0.2.2): step-admitted (conditional) tools, every Team tool among them, run only with the admitted set.
+    const hostTools = ctx.tools, hostExecute = hostTools.execute, hostResolve = hostTools.resolve;
+    const admitted = [];
+    hostTools.resolve = async context => (admitted.push(context.modelSelection), { view: scope => ({ get: name => hostTools.get(name, scope), has: name => !!hostTools.get(name, scope) }), dispose() {} });
+    hostTools.execute = function (input) {
+      return String(input.calls[0]?.id).startsWith('harness-team-') && !input.toolSet
+        ? Promise.reject(new Error(`unknown tool "${input.calls[0].name}"`)) : hostExecute.call(this, input);
+    };
     const task = await cli(leadEnv, { tool: 'team_task_create', arguments: { subject: 'Fix parser', description: 'Make the parser accept trailing commas', write_scopes: ['src/parser.ts'] } });
     let coderOwner;
     scripts.push({ when: 'Fix the parser', run: async env => {
@@ -188,6 +200,8 @@ test('an external Harness Lead runs a Team of external and native teammates thro
     assert.equal((await h.harnesses({ sessionIds: [coder.sessionId] }))[coder.sessionId].delegated, false);
     const done = await cli(leadEnv, { tool: 'team_task_get', arguments: { task_id: task.id } });
     assert.equal(done.status, 'completed'); assert.equal(coderOwner, 'coder');
+    assert.ok(admitted.length && admitted.every(selection => typeof selection.provider === 'string' && typeof selection.model === 'string'), 'admission reads a model selection');
+    hostTools.execute = hostExecute; if (hostResolve) hostTools.resolve = hostResolve; else delete hostTools.resolve;
     const members = JSON.stringify(await cli(leadEnv, { tool: 'list_agents' }));
     assert.match(members, /coder/);
 
@@ -228,6 +242,8 @@ test('an external Harness Lead runs a Team of external and native teammates thro
     assert.equal((await h.state({ sessionId: native.sessionId })).harness, 'dsh');
     assert.equal(await h.bindings.read(native.sessionId), undefined, 'reading a native teammate never binds it');
     assert.deepEqual(presetSets.find(([id]) => id === native.sessionId), [native.sessionId, 'workspace-write']);
+    const pinnedChild = ctx.agents.get(native.sessionId) ?? await waitFor(() => ctx.agents.get(native.sessionId), 'the native teammate');
+    assert.deepEqual(pinnedChild.session.snapshotEvents().filter(event => event.type === 'approval/policy').at(-1)?.data, { policy: 'never', source: 'delegation' }, 'the preset keeps the host pin');
     // DSH native is dispatched like any Harness: the host's models and efforts, a picked or set model on the child the host creates,
     // its presets from Settings, and its own switch.
     const llm = ctx.llm, original = { listProviders: llm.listProviders, listModels: llm.listModels, resolveModelInfo: llm.resolveModelInfo };
@@ -335,6 +351,12 @@ test('an external Harness Lead runs a Team of external and native teammates thro
     assert.equal(askedAbout('auditor').questions[0].question, '队友 auditor（Antigravity）请求授权', 'an approval naming no kind still says who asks');
     await waitFor(() => opens.find(o => o.harness === 'antigravity')?.responses.length, 'the read-only answer');
     assert.equal(opens.find(o => o.harness === 'antigravity').responses[0].response.actionId, 'once');
+    // Pi offers no read-only mode to an ordinary session, yet a read-only Pi teammate starts locked in one.
+    const surveyor = await cli(leadEnv, { tool: 'harness_teammate', arguments: { harness: 'pi', task: 'Survey the history', name: 'surveyor', readOnly: true } });
+    const surveyorBinding = await h.bindings.read(surveyor.sessionId);
+    assert.equal(surveyorBinding.permission, 'plan'); assert.equal(surveyorBinding.delegation.discussion, true);
+    const surveyed = await waitFor(() => opens.find(o => o.harness === 'pi' && turns.some(turn => turn.open === o && turn.text.includes('Survey the history'))), 'the read-only Pi turn');
+    assert.equal(surveyed.input.permissionModeId, 'plan'); assert.equal(surveyed.input.discussion, true);
     // An approval in the asker's own session names its Harness the same way.
     scripts.push({ when: 'Check the release', run: requesting('i-own') });
     await lead.whenIdle();
@@ -342,6 +364,57 @@ test('an external Harness Lead runs a Team of external and native teammates thro
     const own = await waitFor(() => questions.find(entry => entry.agent.id === 'lead' && entry.questions[0].detail === 'Run git show' && !entry.questions[0].question.includes('队友')), "the Lead's own approval");
     assert.equal(own.questions[0].question, 'Codex 请求授权');
     await lead.whenIdle();
+    // Two actions sharing a label stay apart: picking the second, a deny, never answers with the first.
+    scripts.push({ when: 'Tag the release', run: async (_env, _text, open, turnId) => {
+      open.channel.emit({ kind: 'interaction', interaction: { type: 'approval', interactionId: 'i-twin', turnId, title: 'Tag it', subject: { type: 'nativeAction' },
+        actions: [{ id: 'yes', label: 'Proceed', effect: 'allowOnce' }, { id: 'no', label: 'Proceed', effect: 'denyOnce' }] } });
+      for (let i = 0; i < 200 && !open.responses.some(r => r.interactionId === 'i-twin'); i++) await new Promise(r => setTimeout(r, 25));
+      return 'twin answered';
+    } });
+    answerWith = 'Proceed（2）';
+    lead.followup(createUserMessage({ content: [{ type: 'text', text: 'Tag the release' }], source: { kind: 'user' } }));
+    const twin = await waitFor(() => questions.find(entry => entry.questions[0].detail === 'Tag it'), 'the twin approval');
+    assert.deepEqual(twin.questions[0].options.map(option => option.label), ['Proceed', 'Proceed（2）']);
+    const twinAnswer = await waitFor(() => opens.flatMap(o => o.responses).find(r => r.interactionId === 'i-twin'), 'the twin answer');
+    assert.equal(twinAnswer.response.actionId, 'no');
+    await lead.whenIdle();
+    // A request the Harness withdraws takes its popup with it while the turn goes on.
+    let withdrawnSeen = false;
+    scripts.push({ when: 'Ship the release', run: async (_env, _text, open, turnId) => {
+      open.channel.emit({ kind: 'interaction', interaction: { type: 'approval', interactionId: 'i-gone', turnId, title: 'Push it', subject: { type: 'nativeAction' },
+        actions: [{ id: 'yes', label: 'Allow', effect: 'allowOnce' }, { id: 'no', label: 'Deny', effect: 'denyOnce' }] } });
+      await waitFor(() => questions.some(entry => entry.questions[0].detail === 'Push it'), 'the popup shown');
+      open.channel.emit({ kind: 'event', event: { type: 'interaction.closed', interactionId: 'i-gone', turnId, reason: 'cancelled' } });
+      await waitFor(() => withdrawnSeen, 'the popup withdrawn mid-turn');
+      return 'shipped';
+    } });
+    beforeAnswer = async request => {
+      await waitFor(() => request.signal?.aborted, 'the popup withdrawn');
+      withdrawnSeen = true;
+      throw request.signal.reason;
+    };
+    const shippedAt = lead.session.snapshotEvents().length;
+    lead.followup(createUserMessage({ content: [{ type: 'text', text: 'Ship the release' }], source: { kind: 'user' } }));
+    await waitFor(() => lead.session.snapshotEvents().slice(shippedAt).some(event => event.type === 'turn/end'), 'the shipped turn');
+    await lead.whenIdle();
+    const shippedEnds = lead.session.snapshotEvents().slice(shippedAt).filter(event => event.type === 'turn/end').map(event => event.data.reason.kind);
+    assert.ok(!shippedEnds.some(kind => /cancel|abort|error|fail/.test(kind)), `the turn goes on: ${shippedEnds}`);
+    assert.ok(!opens.flatMap(o => o.responses).some(r => r.interactionId === 'i-gone'), 'nothing answers a withdrawn request');
+    // An answer that arrives just after the Harness withdrew its request fails nothing either.
+    scripts.push({ when: 'Close the release', run: async (_env, _text, open, turnId) => {
+      open.channel.emit({ kind: 'interaction', interaction: { type: 'approval', interactionId: 'i-late', turnId, title: 'Close it', subject: { type: 'nativeAction' },
+        actions: [{ id: 'yes', label: 'Allow', effect: 'allowOnce' }, { id: 'no', label: 'Deny', effect: 'denyOnce' }] } });
+      await waitFor(() => open.responses.some(r => r.interactionId === 'i-late'), 'the late answer');
+      await new Promise(r => setTimeout(r, 100));
+      return 'closed';
+    } });
+    answerWith = 'Allow';
+    const closedAt = lead.session.snapshotEvents().length;
+    lead.followup(createUserMessage({ content: [{ type: 'text', text: 'Close the release' }], source: { kind: 'user' } }));
+    await waitFor(() => lead.session.snapshotEvents().slice(closedAt).some(event => event.type === 'turn/end'), 'the closed turn');
+    await lead.whenIdle();
+    const closedEnds = lead.session.snapshotEvents().slice(closedAt).filter(event => event.type === 'turn/end').map(event => event.data.reason.kind);
+    assert.ok(!closedEnds.some(kind => /cancel|abort|error|fail/.test(kind)), `a late answer cancels nothing: ${closedEnds}`);
     answerWith = '暂不处理';
 
     // A worktree teammate edits its own checkout; the merge question goes to the Team's Lead, and a merge lands in the repository.
@@ -386,7 +459,7 @@ test('an external Harness Lead runs a Team of external and native teammates thro
       moved = await exec(process.execPath, [resolve('dist/delegate-cli.mjs'), 'directory', JSON.stringify({ path: repo })], { env: { ...process.env, ...env } })
         .then(() => 'moved', error => JSON.parse(error.stdout).error);
       nested = await cli(env, { tool: 'harness_teammate', arguments: { harness: 'codex', task: 'x', worktree: true } }).then(() => 'started', error => JSON.parse(error.stdout).error);
-      await cli(env, { tool: 'harness_teammate', arguments: { harness: 'codex', task: 'Draft the helper' } });
+      await cli(env, { tool: 'harness_teammate', arguments: { harness: 'codex', task: 'Draft the helper', name: 'helper' } });
       return 'designed';
     } });
     scripts.push({ when: 'Draft the helper', run: async (_env, _text, open) => { helperCwd = open.input.cwd; return 'drafted'; } });
@@ -396,14 +469,56 @@ test('an external Harness Lead runs a Team of external and native teammates thro
     assert.match(nested, /不能再派出独立 worktree 队友/);
     assert.equal(helperCwd, (await h.bindings.read(architect.sessionId)).cwd, 'the helper works in the checkout, not the source repository');
 
-    // While its checkout is being merged or removed, a worktree teammate starts no turn that would write to it.
-    h.runner.closingWorktrees.add(architect.sessionId);
+    // While its checkout is being merged or removed, no turn starts that would write to it: the teammate's, or one it started there.
+    const checkout = (await h.bindings.read(architect.sessionId)).delegation.worktree.path;
+    h.runner.closingWorktrees.add(checkout);
     const refusedAt = turns.length;
     await cli(repoEnv, { tool: 'send_message', arguments: { agent: 'architect', message: 'Rename the module' } });
     const architectAgent = await waitFor(() => ctx.agents.get(architect.sessionId), 'the architect restored');
     await waitFor(() => architectAgent.session.snapshotEvents().some(event => event.type === 'turn/end' && JSON.stringify(event.data).includes('正在合并或删除')), 'the refused turn');
     assert.ok(!turns.slice(refusedAt).some(turn => turn.text.includes('Rename the module')), 'nothing reaches the Harness');
-    h.runner.closingWorktrees.delete(architect.sessionId);
+    h.runner.closingWorktrees.delete(checkout);
+
+    // A teammate still writing in a worktree teammate's checkout holds its merge back, though the owner itself is idle.
+    let release; const held = new Promise(r => { release = r; });
+    scripts.push({ when: 'Plan the docs', run: async (env, _text, open) => {
+      await cli(env, { tool: 'harness_teammate', arguments: { harness: 'codex', task: 'Write the slow docs', name: 'scribe' } });
+      await waitFor(() => readFile(join(open.input.cwd, 'docs.txt'), 'utf8').catch(() => ''), 'the scribe writing');
+      return 'planned';
+    } });
+    scripts.push({ when: 'Write the slow docs', run: async (_env, _text, open) => { await writeFile(join(open.input.cwd, 'docs.txt'), 'docs\n'); await held; return 'docs written'; } });
+    answerWith = '合并并删除 worktree';
+    const editor = await cli(repoEnv, { tool: 'harness_teammate', arguments: { harness: 'codex', task: 'Plan the docs', worktree: true, name: 'editor' } });
+    const editorAgent = await waitFor(() => ctx.agents.get(editor.sessionId), 'the editor');
+    await waitFor(() => editorAgent.session.snapshotEvents().some(event => event.type === 'turn/end'), 'the editor turn');
+    await h.bindings.serial(`worktree:${editor.sessionId}`, async () => {});
+    const editorCheckout = (await h.bindings.read(editor.sessionId)).delegation.worktree;
+    assert.ok(!questions.some(entry => entry.questions[0].detail?.includes(editorCheckout.path)), 'no merge question while the scribe writes');
+    assert.ok(!(await h.bindings.read(editor.sessionId)).delegation.worktree.removed, 'the checkout is kept while the scribe writes');
+    assert.equal(await readFile(join(repo, 'docs.txt'), 'utf8').catch(() => ''), '', 'nothing merged while the scribe writes');
+    // Once the scribe is done, the editor's next turn asks as usual.
+    answerWith = '暂不处理';
+    release();
+    scripts.push({ when: 'Wrap up the docs', run: async () => 'wrapped' });
+    await cli(repoEnv, { tool: 'send_message', arguments: { agent: 'editor', message: 'Wrap up the docs' } });
+    await waitFor(() => questions.some(entry => entry.questions[0].detail?.includes(editorCheckout.path)), 'the merge question once the scribe is done');
+
+    // An answer is for the changes it was shown: a turn that ended before it came asks again instead of being discarded with them.
+    let reviser;
+    scripts.push({ when: 'Write v1', run: async (_env, _text, open) => { await writeFile(join(open.input.cwd, 'notes.txt'), 'v1\n'); return 'v1'; } });
+    scripts.push({ when: 'Write v2', run: async (_env, _text, open) => { await writeFile(join(open.input.cwd, 'notes.txt'), 'v2\n'); return 'v2'; } });
+    answerWith = '放弃改动并删除 worktree';
+    beforeAnswer = async () => {
+      const ends = () => ctx.agents.get(reviser.sessionId)?.session.snapshotEvents().filter(event => event.type === 'turn/end').length ?? 0;
+      const before = ends();
+      await cli(repoEnv, { tool: 'send_message', arguments: { agent: 'reviser', message: 'Write v2' } });
+      await waitFor(() => ends() > before, 'the second revision');
+      await waitFor(() => { const member = ctx.agents.get(reviser.sessionId); return !member || member.status !== 'running' && !member.inbox.nextTurn.length && !member.inbox.nextStep.length; }, 'the reviser idle');
+    };
+    reviser = await cli(repoEnv, { tool: 'harness_teammate', arguments: { harness: 'codex', task: 'Write v1', worktree: true, name: 'reviser' } });
+    await waitFor(() => questions.filter(entry => entry.questions[0].question.includes('reviser')).length >= 2, 'the question asked again for the newer changes');
+    await waitFor(() => repoLead.session.snapshotEvents().some(event => JSON.stringify(event.data ?? '').includes('询问后又有改动')), 'the stale answer noticed');
+    answerWith = '暂不处理';
     answerWith = '暂不处理';
 
     // Dispatch models: an unset Harness keeps its last pick; a set one starts on its setting, which an explicit pick overrides

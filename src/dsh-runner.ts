@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
-import { basename } from 'node:path';
+import { basename, sep } from 'node:path';
 import type { Context } from '@deepseek-ai/cordis';
 import { agentEvents, type Agent } from '@deepseek-ai/dsh-agent';
 import { SessionId } from '@deepseek-ai/dsh-session';
@@ -26,6 +26,12 @@ import { checkpoint, repository, type Checkpoint } from './checkpoints.js';
 export function unwrap<T>(result: HarnessResult<T>): T {
   if (!result.ok) throw new Error(result.error.message);
   return result.value;
+}
+/** Answers a Harness request; one it withdrew meanwhile (no longer pending) needs no answer, and fails nothing. */
+async function respond(session: HarnessSession, interaction: HostInteraction, response: HostInteractionResponse): Promise<void> {
+  const result = await session.execute({ type: 'interaction.respond', interactionId: interaction.interactionId, response });
+  if (!result.ok && result.error.code === 'invalidState') return;
+  unwrap(result);
 }
 /** The other projects a session links, as registered now: one the Host no longer lists drops out, as does the session's own directory. */
 export function linkedWorkspaces(ctx: Context, binding: Pick<Binding, 'cwd' | 'linked'>) {
@@ -97,6 +103,7 @@ const APPROVAL_ACTIONS: Record<string, string> = { read: '读取文件', edit: '
 export class DshRunner {
   readonly live = new Map<string, Live>();
   /** Worktree sessions whose checkout is being merged or removed; a new turn there would write past the merge. */
+  /** Checkouts being merged or removed: no turn starts in one, whoever's session it is. */
   readonly closingWorktrees = new Set<string>();
   /** Steered messages the native turn refused, already in the log, that the next turn sends without logging again. */
   private readonly resent = new Set<string>();
@@ -229,7 +236,7 @@ export class DshRunner {
     const managedKey = managed ? JSON.stringify(managed) : undefined;
     const worktree = binding.delegation?.worktree;
     if (worktree?.removed) throw new Error('该会话的独立 worktree 已合并或删除，无法继续对话；如需继续，请派出新的队友。');
-    if (worktree && this.closingWorktrees.has(binding.sessionId)) throw new Error('该会话的独立 worktree 正在合并或删除，本轮未执行；请稍后再试。');
+    if ([...this.closingWorktrees].some(path => binding.cwd === path || binding.cwd.startsWith(path + sep))) throw new Error('该会话所在的独立 worktree 正在合并或删除，本轮未执行；请稍后再试。');
     // A worktree delegation keeps its DSH session in the source workspace while the Harness works in the checkout.
     const directory = workingDirectory(agent);
     if (directory && !worktree) binding.cwd = directory.get(agent.session);
@@ -388,13 +395,17 @@ export class DshRunner {
       if (signal.aborted) cancel();
       unwrap(await starting);
       let completed = false;
+      // A request the Harness withdraws takes its popup with it; an answer it no longer awaits is no failure of the turn.
+      const withdrawn = new Map<string, AbortController>();
       while (!completed) {
         const value = await take(current);
         if (!value) throw new Error('Harness disconnected before confirming the turn');
         if (value.kind === 'interaction') {
-          const task = this.answer(agent, value.interaction, questionSignal, current.session, output, binding.harness)
-            .catch(error => { if (!questionSignal.aborted) { interactionError = error; cancel(); } })
-            .finally(() => questions.delete(task));
+          const closing = new AbortController();
+          withdrawn.set(value.interaction.interactionId, closing);
+          const task = this.answer(agent, value.interaction, AbortSignal.any([questionSignal, closing.signal]), current.session, output, binding.harness)
+            .catch(error => { if (!questionSignal.aborted && !closing.signal.aborted) { interactionError = error; cancel(); } })
+            .finally(() => { questions.delete(task); withdrawn.delete(value.interaction.interactionId); });
           questions.add(task);
           continue;
         }
@@ -406,7 +417,10 @@ export class DshRunner {
         if (event.type === 'session.faulted') throw new Error(event.error.message);
         if (!('turnId' in event) || event.turnId !== turnId) continue;
         switch (event.type) {
-          case 'interaction.closed': this.secrets.cancel(agent.id, event.interactionId); break;
+          case 'interaction.closed':
+            this.secrets.cancel(agent.id, event.interactionId);
+            if (event.reason !== 'responded') withdrawn.get(event.interactionId)?.abort();
+            break;
           case 'turn.started':
             if (event.nativeTurnRef) { binding.pendingNative = event.nativeTurnRef.nativeTurnKey; await this.saveBinding(binding); }
             break;
@@ -531,23 +545,26 @@ export class DshRunner {
         if (!action) throw new Error(discussion ? '只读会话不支持安全拒绝本次权限请求，已停止' : '团队主会话不在运行，无法询问，也无法安全拒绝本次权限请求，已停止');
         response = { type: 'approval', actionId: action.id };
       } else response = { type: 'question', answers: {}, cancelled: true };
-      unwrap(await session.execute({ type: 'interaction.respond', interactionId: interaction.interactionId, response }));
+      await respond(session, interaction, response);
       return;
     }
     if (interaction.type === 'question' && interaction.questions.some(q => q.secret)) {
       const response = await this.secrets.ask(agent.id, interaction, signal);
       if (!response) return;
       signal.throwIfAborted();
-      unwrap(await session.execute({ type: 'interaction.respond', interactionId: interaction.interactionId, response }));
+      await respond(session, interaction, response);
       return;
     }
     const label = this.harnessLabel(harness);
     const who = teammate ? `队友 ${(() => { try { return this.ctx.get('subagents')?.namesOf(agent).self || agent.id; } catch { return agent.id; } })()}（${label}）` : '';
+    // The answer comes back as a label, so two actions sharing one (an allow and a deny) are told apart by their position.
+    const labels = interaction.type === 'approval'
+      ? interaction.actions.map((action, index, all) => all.findIndex(other => other.label === action.label) === index ? action.label : `${action.label}（${index + 1}）`) : [];
     // An approval names who asks and what for; the Harness's own wording, often a bare path or command, is the detail.
     const questions = interaction.type === 'approval' ? [{
       id: 'approval', question: `${who || `${label} `}请求${APPROVAL_ACTIONS[interaction.action ?? ''] ?? '授权'}`,
       detail: [interaction.title, interaction.description].filter(Boolean).join('\n'),
-      options: interaction.actions.map(action => ({ label: action.label })),
+      options: labels.map(label => ({ label })),
     }] : interaction.questions.map(question => ({
       id: question.id, question: who ? `${who}：${question.prompt}` : question.prompt,
       ...(question.type === 'choice' ? { options: question.options.map(option => ({ label: option.label,
@@ -563,7 +580,7 @@ export class DshRunner {
     let response: HostInteractionResponse;
     if (interaction.type === 'approval') {
       const result = answer.answers.find(a => a.id === 'approval');
-      const action = interaction.actions.find(a => result?.selected.length === 1 && result.selected[0] === a.label);
+      const action = result?.selected.length === 1 ? interaction.actions[labels.indexOf(result.selected[0]!)] : undefined;
       if (!action || result?.custom) throw new Error('请选择明确的审批选项');
       response = { type: 'approval', actionId: action.id };
     } else {
@@ -573,6 +590,6 @@ export class DshRunner {
         return [q.id, [...selected, ...(result?.custom ? [result.custom] : [])]];
       })) };
     }
-    unwrap(await session.execute({ type: 'interaction.respond', interactionId: interaction.interactionId, response }));
+    await respond(session, interaction, response);
   }
 }
