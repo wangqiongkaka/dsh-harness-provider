@@ -292,10 +292,11 @@ test('a Team teammate shows its permission disabled', async () => {
  const browser = await chromium.launch({ headless: true });
  try {
   const page = await browser.newPage();
-  await page.setContent('<div id="root"></div>');
+  await page.setContent('<style>:root{--dsw-alias-label-secondary:rgb(187, 187, 187);--dsw-alias-label-tertiary:rgb(153, 153, 153);--dsw-alias-label-caption:rgb(170, 170, 170);--dsw-alias-label-dimmed:rgb(85, 85, 85)}.host-trigger:disabled{color:var(--dsw-alias-label-dimmed)}.host-chevron{color:var(--dsw-alias-label-caption)}</style><div id="root"></div><fieldset disabled class="hp-fieldset"><button type="button" class="host-trigger"><span>Full access</span><span class="host-chevron">v</span></button></fieldset>');
   await page.addScriptTag({ content: script });
   await page.evaluate(() => {
-   const { createElement, createRoot, HarnessPermission } = window.HarnessProvider;
+   const { createElement, createRoot, HarnessPermission, styles } = window.HarnessProvider;
+   document.head.append(Object.assign(document.createElement('style'), { textContent: styles }));
    const view = { harness: 'claude-code', locked: true, subagent: true, model: null, thinking: null, permission: 'default', configs: {}, recoveryRequired: false, editableTurns: [], supersededTurns: [] };
    createRoot(document.getElementById('root')).render(createElement(HarnessPermission, {
     sessionId: 's1', locked: false, useSessions: selector => selector({ byId: {} }), t: key => key, subscribe: () => () => {}, read: async () => view,
@@ -309,6 +310,9 @@ test('a Team teammate shows its permission disabled', async () => {
   await page.waitForFunction(() => document.querySelector('[aria-label="permissionAria"]')?.textContent.includes('mode.default'));
   assert.equal(await chip.isDisabled(), true);
   assert.equal(await chip.getAttribute('title'), 'teammatePermission');
+  assert.equal(await chip.evaluate(node => getComputedStyle(node).color), 'rgb(153, 153, 153)');
+  assert.equal(await page.locator('.host-trigger').evaluate(node => getComputedStyle(node).color), 'rgb(153, 153, 153)');
+  assert.equal(await page.locator('.host-chevron').evaluate(node => getComputedStyle(node).color), 'rgb(85, 85, 85)');
  } finally { await browser.close(); }
 });
 

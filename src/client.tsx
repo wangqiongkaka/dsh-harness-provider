@@ -1151,7 +1151,7 @@ export function HarnessSelect({ sessionId, useSessions, read, select, quota, sub
   return <div className="hp-root" aria-busy={busy || !state}>
     <div ref={root} className="hp-anchor">
       <button type="button" className="hp-chip" aria-label={t('harness')} aria-haspopup="menu" aria-expanded={open} title={disabled ? disabledTitle : undefined}
-        data-teammate={state?.subagent || undefined} disabled={disabled} onClick={() => setOpen(v => !v)}>
+        disabled={disabled} onClick={() => setOpen(v => !v)}>
         <span className="hp-chip-label">{harnessLabel(current, t)}</span><Chevron open={open} />
       </button>
       {open && <div className="hp-menu hp-menu-left" role="menu" aria-label={t('harness')}>
@@ -1221,7 +1221,7 @@ export function HarnessPermission({ sessionId, locked, useSessions, read, models
   return <div ref={root} className="hp-root">
     <div className="hp-anchor">
       <button type="button" className="hp-chip" aria-label={t('permissionAria')} aria-haspopup={selectable ? 'menu' : undefined} aria-expanded={selectable ? open : undefined}
-        title={state.subagent ? t('teammatePermission') : label(current.id, current.label)} data-teammate={state.subagent || undefined} disabled={disabled} onClick={() => setOpen(v => !v)}>
+        title={state.subagent ? t('teammatePermission') : label(current.id, current.label)} disabled={disabled} onClick={() => setOpen(v => !v)}>
         <span className="hp-chip-icon"><Shield kind={shieldKind(current.id, current.dangerous)} /></span>
         <span className="hp-chip-label">{label(current.id, current.label)}</span>
         {selectable && <Chevron open={open} />}
@@ -1836,7 +1836,7 @@ ${nativeContextColors}
 .hp-sub-text{margin:0;white-space:pre-wrap;word-break:break-word}
 .hp-sub-tool summary{display:flex;align-items:center;gap:6px;cursor:pointer;font-size:12px;color:var(--dsw-alias-label-secondary);overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .hp-sub-tool pre{max-height:240px;margin:4px 0 0;padding:8px;overflow:auto;border-radius:8px;background:var(--dsw-specific-menu);font-size:12px;line-height:18px;white-space:pre-wrap;word-break:break-word}
-.hp-secret{position:absolute;bottom:100%;left:0;z-index:110;max-height:60vh;overflow:auto;width:340px;padding:16px;border-radius:12px;background:var(--dsw-specific-menu);box-shadow:var(--dsw-elevation-prominent);font-size:14px;-webkit-backdrop-filter:var(--dsw-menu-backdrop-filter);backdrop-filter:var(--dsw-menu-backdrop-filter)}.hp-secret input,.hp-secret select{display:block;box-sizing:border-box;width:100%;margin-top:4px}.hp-secret p{font-size:12px}.hp-fieldset{display:contents;border:0;margin:0;padding:0;min-width:0}.hp-chip[data-teammate]:disabled,.hp-chip[data-teammate]:disabled .hp-chevron{color:var(--dsw-alias-label-dimmed)}.hp-alert{max-width:360px;font-size:12px;line-height:18px;color:var(--dsw-alias-state-error-primary)}
+.hp-secret{position:absolute;bottom:100%;left:0;z-index:110;max-height:60vh;overflow:auto;width:340px;padding:16px;border-radius:12px;background:var(--dsw-specific-menu);box-shadow:var(--dsw-elevation-prominent);font-size:14px;-webkit-backdrop-filter:var(--dsw-menu-backdrop-filter);backdrop-filter:var(--dsw-menu-backdrop-filter)}.hp-secret input,.hp-secret select{display:block;box-sizing:border-box;width:100%;margin-top:4px}.hp-secret p{font-size:12px}.hp-fieldset{display:contents;border:0;margin:0;padding:0;min-width:0}.hp-fieldset button:disabled{color:var(--dsw-alias-label-tertiary)}.hp-fieldset button:disabled [class*="chevron"]{color:var(--dsw-alias-label-dimmed)}.hp-alert{max-width:360px;font-size:12px;line-height:18px;color:var(--dsw-alias-state-error-primary)}
 .hp-user-editable{position:relative}
 .hp-user-editable>div>div:last-child{padding-right:calc(36px + var(--dsh-content-font-delta,0px))}
 .hp-edit-action{position:absolute;right:0;bottom:0;display:inline-flex;align-items:center;justify-content:center;width:calc(28px + var(--dsh-content-font-delta,0px));height:calc(28px + var(--dsh-content-font-delta,0px));padding:6px;border:none;border-radius:28px;background:transparent;color:var(--dsw-alias-label-tertiary);cursor:pointer}

@@ -735,10 +735,10 @@ Codex app-server 初始化现在声明标准及扩展 MCP 表单能力。MCP 工
 - 修复：这些入口改用 `loadedAgent()`（会话不存在仍报错；宿主 `resolveAgent` 路径上 `session/agent-busy` 只来自子会话归属拒绝 `apiSessionSubagentOwnershipError`，其余同码错误出自 prompt/continue，不经此路径）；未加载的队友按空闲处理（`hasPendingRequest(undefined)` 为 false），直接写绑定，下一轮按新绑定打开或恢复。`watchQuota` 每次判断运行状态时重新读取已加载的 agent。
 - 宿主 `subagents.selectModelByUser` 原先没有拦截：在主视图以外打开外部队友时，宿主模型菜单会给子会话记一个 Harness 看不到的模型。现在与 `sessionController.selectModel` 一样，有绑定的会话会被拒绝，并提示“请使用 Harness 模型选择器”。DSH 原生队友仍走宿主路径。宿主网关每次调用时用 `Reflect.get` 从服务实例取方法，与 `sessionController.selectModel` 的包装同理生效。
 - 遗留：关联项目（`linkProjects`、`directories`）仍用 `this.agent()`，空闲队友页面上会报同样的路由错误。
-- 权限与 Harness 置灰（2026-12-08，用户实测后决定，取代上面“四项切换”中的权限一项和“原生队友权限保持现状”）：队友（`origin: 'subagent'`，含外部和 DSH 原生）的权限与 Harness 都不支持切换，页面直接置灰。
+- 权限与 Harness 禁用切换（2026-12-08，用户实测后决定，取代上面“四项切换”中的权限一项和“原生队友权限保持现状”）：队友（`origin: 'subagent'`，含外部和 DSH 原生）的权限与 Harness 都不支持切换，页面正常展示但禁用选择，样式与正常会话运行中一致（文字 `label-tertiary`，箭头 `label-dimmed`，点击不弹出菜单）。
   - 服务端：`state` 对子会话返回 `locked: true, subagent: true`；`selectPermission` 和 `select` 拒绝子会话（“团队队友不能切换权限/Harness”）。
   - 外部队友：插件自己的权限芯片按 `state.subagent` 禁用，提示“团队队友不支持切换权限，请在设置的派发默认设置中配置”。
-  - 原生队友：权限芯片由宿主渲染（宿主 `/permission` 经 `commands.execute` 对所有子会话一律拒绝，选项会弹回），插件就地包装 `conversation.input.permission` 槽位条目，在子会话页面套一层 `fieldset disabled`，保留宿主条目注入的 props。
+  - 原生队友：权限芯片由宿主渲染（宿主 `/permission` 经 `commands.execute` 对所有子会话一律拒绝，选项会弹回），插件就地包装 `conversation.input.permission` 槽位条目，在子会话页面套一层 `fieldset disabled`，保留宿主条目注入的 props，并覆盖禁用态配色与插件运行中样式一致。
   - 模型、推理强度、配置仍可切换。队友权限在“派发默认设置”中配置。
 
 ### 合并期间原生会话可以开始新一轮
