@@ -73,7 +73,7 @@ type Api = {
   plugins(request: {sessionId: string}): Promise<RemoteResult<Plugin[]>>;
   readSettings(request: Record<string, never>): Promise<RemoteResult<SettingsView>>;
   updateSettings(request: z.input<typeof updateSettingsRequest>): Promise<RemoteResult<SettingsView>>;
-  edit(request: {sessionId: string; seq: number; text: string; requestId: string; restoreFiles?: boolean}): Promise<RemoteResult<State>>;
+  edit(request: {sessionId: string; seq: number; text: string; requestId: string; restoreFiles?: boolean; keepAttachmentIndices?: number[]; images?: Array<{mimeType: string; base64Data: string}>}): Promise<RemoteResult<State>>;
   previewRewind(request: {sessionId: string; turn: number}): Promise<RemoteResult<RewindPreview>>;
   rewindDiff(request: {sessionId: string; token: string}): Promise<RemoteResult<RewindDiff>>;
   confirmRewind(request: {sessionId: string; token: string; mode?: RewindMode}): Promise<RemoteResult<State>>;
@@ -108,7 +108,7 @@ const zh = {
   subagentsRunning: '{count} 个子代理正在运行', subagentStarting: '等待首个动作', subagentSince: '已运行 {time}', subagentTook: '耗时 {time}',
   'time.seconds': '{seconds} 秒', 'time.minutes': '{minutes} 分 {seconds} 秒', 'time.hours': '{hours} 小时 {minutes} 分', 'time.ago': '{time}前',
   plugins: '插件',
-  edit: '编辑', editCancel: '取消', editSend: '发送', editSending: '正在重发…', editSendingFiles: '正在恢复并重发…', editRestoreFiles: '同时恢复文件', editRestoreFilesHint: '撤销本轮及之后的文件改动后再重新发送', editAttachments: '将保留原消息中的 {count} 个附件',
+  edit: '编辑', editCancel: '取消', editSend: '发送', editSending: '正在重发…', editSendingFiles: '正在恢复并重发…', editAddImage: '添加图片', editRestoreFiles: '同时恢复文件', editRestoreFilesOn: '已开启：发送前同时恢复本轮及之后的文件改动', editRestoreFilesOff: '同时恢复文件（当前：仅撤销对话）', editRestoreFilesNone: '当前轮次无文件检查点，仅支持撤销对话', editAttachmentItem: '原附件 {index}', editRemoveAttachment: '移除附件',
   rewind: '回退到此轮之前', rewindTitle: '回退到此轮之前', rewindLoading: '正在检查文件改动…', rewindApplying: '正在恢复…',
   rewindModeBoth: '恢复文件与对话', rewindModeBothDesc: '撤销本轮及之后的文件改动与对话上下文',
   rewindModeConversation: '仅恢复对话', rewindModeConversationDesc: '撤销对话上下文，保留当前工作区文件',
@@ -180,7 +180,7 @@ const en: Record<keyof typeof zh,string> = {
   subagentsRunning:'{count} running', subagentStarting:'Waiting for its first step', subagentSince:'Running for {time}', subagentTook:'Took {time}',
   'time.seconds':'{seconds}s', 'time.minutes':'{minutes}m {seconds}s', 'time.hours':'{hours}h {minutes}m', 'time.ago':'{time} ago',
   plugins:'Plugins',
-  edit:'Edit', editCancel:'Cancel', editSend:'Send', editSending:'Resending…', editSendingFiles:'Restoring & resending…', editRestoreFiles:'Also restore files', editRestoreFilesHint:'Revert file changes from this turn onward before resending', editAttachments:'Keeping {count} attachment(s) from the original message',
+  edit:'Edit', editCancel:'Cancel', editSend:'Send', editSending:'Resending…', editSendingFiles:'Restoring & resending…', editAddImage:'Add image', editRestoreFiles:'Also restore files', editRestoreFilesOn:'Enabled: revert files from this turn onward before resending', editRestoreFilesOff:'Also restore files (currently: conversation only)', editRestoreFilesNone:'No file checkpoint for this turn (conversation only)', editAttachmentItem:'Attachment {index}', editRemoveAttachment:'Remove attachment',
   rewind: 'Rewind to before this turn', rewindTitle: 'Rewind to before this turn', rewindLoading: 'Checking file changes…', rewindApplying: 'Restoring…',
   rewindModeBoth: 'Restore files & conversation', rewindModeBothDesc: 'Undo file changes and conversation from this turn onward',
   rewindModeConversation: 'Conversation only', rewindModeConversationDesc: 'Undo conversation context and keep workspace files',
@@ -1907,13 +1907,28 @@ ${nativeContextColors}
 [data-chat-flow-kind='user']:has(~ :is([data-chat-flow-kind='user'],[data-chat-flow-kind='steering'])) .hp-edit-action{opacity:0;transition:opacity 80ms ease}
 [data-chat-flow-kind='user']:has(~ :is([data-chat-flow-kind='user'],[data-chat-flow-kind='steering'])):is(:hover,:focus-within) .hp-edit-action{opacity:1}
 }
-.hp-edit{display:flex;flex-direction:column;gap:8px;margin-left:auto;width:min(calc(var(--dsh-chat-content-width,748px) * 0.702),86%)}
-.hp-edit textarea{box-sizing:border-box;width:100%;min-height:44px;max-height:260px;padding:10px 14px;border:1px solid var(--dsw-alias-border-l2);border-radius:14px;background:var(--dsw-specific-bubble);color:var(--dsw-alias-label-primary);font:inherit;font-size:var(--dsh-content-font-size,14px);line-height:calc(22px + var(--dsh-content-font-delta,0px));resize:none;outline:none;transition:border-color 120ms ease}
-.hp-edit textarea:focus{border-color:var(--dsw-alias-border-l3)}
-.hp-edit-meta{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px}
-.hp-edit-check{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--dsw-alias-label-secondary);cursor:pointer;user-select:none}
-.hp-edit-check input{margin:0;cursor:pointer}
-.hp-edit-attach{font-size:12px;color:var(--dsw-alias-label-tertiary)}
+.hp-edit{display:flex;flex-direction:column;gap:6px;margin-left:auto;width:min(100%,720px)}
+.hp-edit-card{display:flex;flex-direction:column;gap:10px;padding:14px 14px 10px 16px;border:1px solid var(--dsw-alias-border-l2);border-radius:16px;background:var(--dsw-specific-bubble);transition:border-color 120ms ease}
+.hp-edit-card:focus-within{border-color:var(--dsw-alias-border-l3)}
+.hp-edit textarea{box-sizing:border-box;width:100%;min-height:54px;max-height:260px;padding:0;border:none;background:transparent;color:var(--dsw-alias-label-primary);font:inherit;font-size:var(--dsh-content-font-size,14px);line-height:calc(22px + var(--dsh-content-font-delta,0px));resize:none;outline:none}
+.hp-edit-chips{display:flex;flex-wrap:wrap;gap:6px}
+.hp-edit-chip{display:inline-flex;align-items:center;gap:6px;max-width:200px;height:26px;padding:0 6px 0 8px;border:1px solid var(--dsw-alias-border-l2);border-radius:8px;background:rgba(127,127,127,.08);font-size:12px;color:var(--dsw-alias-label-secondary)}
+.hp-edit-chip img{width:18px;height:18px;object-fit:cover;border-radius:4px;flex-shrink:0}
+.hp-edit-chip-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.hp-edit-chip button{display:inline-flex;align-items:center;justify-content:center;width:16px;height:16px;padding:0;border:none;border-radius:8px;background:transparent;color:var(--dsw-alias-label-tertiary);cursor:pointer;font-size:13px;line-height:1}
+.hp-edit-chip button:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}
+.hp-edit-footer{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:2px}
+.hp-edit-tools{display:flex;align-items:center;gap:8px}
+.hp-edit-icon{display:inline-flex;align-items:center;justify-content:center;width:32px;height:32px;padding:0;border:none;border-radius:9px;background:transparent;color:var(--dsw-alias-label-secondary);cursor:pointer;transition:background-color 100ms ease,color 100ms ease,opacity 100ms ease}
+.hp-edit-icon:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}
+.hp-edit-icon:disabled{opacity:.38;cursor:default}
+.hp-edit-restore{display:inline-flex;align-items:center;justify-content:center;width:32px;height:32px;padding:0;border:1px solid var(--dsw-alias-border-l2);border-radius:9px;background:transparent;color:var(--dsw-alias-label-secondary);cursor:pointer;transition:border-color 120ms ease,background-color 120ms ease,color 120ms ease,opacity 100ms ease}
+.hp-edit-restore:hover:not(:disabled):not([aria-pressed='true']){background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}
+.hp-edit-restore[aria-pressed='true']{border-color:var(--dsw-alias-brand-primary,#4D6BFE);background:rgba(77,107,254,.16);color:var(--dsw-alias-brand-primary,#4D6BFE)}
+.hp-edit-restore:disabled{opacity:.35;cursor:not-allowed}
+.hp-edit-submit{display:inline-flex;align-items:center;justify-content:center;width:32px;height:32px;padding:0;border:none;border-radius:9px;background:var(--dsw-alias-label-primary);color:var(--dsw-specific-bubble);cursor:pointer;transition:background-color 100ms ease,opacity 100ms ease}
+.hp-edit-submit:hover:not(:disabled){background:var(--dsw-alias-label-secondary)}
+.hp-edit-submit:disabled{opacity:.38;cursor:default}
 .hp-edit-bar{display:flex;align-items:center;justify-content:flex-end;gap:8px;margin-left:auto}
 .hp-edit-bar button{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:30px;padding:0 14px;border:1px solid var(--dsw-alias-border-l2);border-radius:15px;background:transparent;color:var(--dsw-alias-label-primary);font-size:13px;cursor:pointer;transition:background-color 100ms ease,opacity 100ms ease}
 .hp-edit-bar button:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover)}
@@ -1921,7 +1936,7 @@ ${nativeContextColors}
 .hp-edit-bar .hp-edit-send:hover:not(:disabled){background:var(--dsw-alias-label-secondary)}
 .hp-edit-bar button:disabled{opacity:.5;cursor:default}
 .hp-edit-error{margin:0;font-size:12px;line-height:18px;color:var(--dsw-alias-state-error-primary)}
-@media (max-width:600px){.hp-edit{width:100%}.hp-rewind{padding:12px}}
+@media (max-width:600px){.hp-edit{width:100%}.hp-edit-card{padding:12px 12px 10px 14px}.hp-rewind{padding:12px}}
 [data-composer-seat] [role=status]:has(~ [data-composer-card]){box-sizing:border-box;width:calc(100% - 2*var(--dsw-radius-panel));max-width:calc(var(--dsh-composer-card-max-width) - 2*var(--dsw-radius-panel))}
 .hp-set{display:flex;flex-direction:column;gap:12px;max-width:880px;color:var(--dsw-alias-label-primary)}
 .hp-set-page{margin:0;font-size:22px;font-weight:600}
@@ -1998,10 +2013,11 @@ ${nativeContextColors}
 
 // ---- editable user messages: wraps the host's user bubble; registered only while the current session runs on a Harness ----
 const Pencil = () => <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden><path d="M10.2 3.3l2.5 2.5M3 13l.6-2.9 7.3-7.3a1.2 1.2 0 011.7 0l.6.6a1.2 1.2 0 010 1.7l-7.3 7.3L3 13z" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round"/></svg>;
+type EditOptions = { restoreFiles?: boolean; keepAttachmentIndices?: number[]; images?: Array<{ mimeType: string; base64Data: string }> };
 interface EditInjected {
   read(id: string): Promise<State>;
   cached?(id: string): State | undefined;
-  edit(id: string, seq: number, text: string, requestId: string, restoreFiles?: boolean): Promise<State>;
+  edit(id: string, seq: number, text: string, requestId: string, options?: EditOptions): Promise<State>;
   previewRewind(id: string, turn: number): Promise<RewindPreview>;
   rewindDiff?(id: string, token: string): Promise<RewindDiff>;
   confirmRewind(id: string, token: string, mode?: RewindMode): Promise<State>;
@@ -2087,6 +2103,8 @@ export function EditableUserMessage(props: ChatNodeViewProps<'user'> & InjectFac
   const [state, setState] = useState<State | undefined>(() => cached?.(sessionId));
   const [draft, setDraft] = useState<string>();
   const [editRestoreFiles, setEditRestoreFiles] = useState(false);
+  const [keptIndices, setKeptIndices] = useState<number[]>([]);
+  const [addedImages, setAddedImages] = useState<Array<{ id: string; name: string; mimeType: string; base64Data: string; previewUrl: string }>>([]);
   const [busy, setBusy] = useState(false), [error, setError] = useState('');
   const [rewindOpen, setRewindOpen] = useState(false);
   const [loadingPreview, setLoadingPreview] = useState(false);
@@ -2098,6 +2116,7 @@ export function EditableUserMessage(props: ChatNodeViewProps<'user'> & InjectFac
   const [reload, setReload] = useState(0);
   const requestId = useRef('');
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const previewReq = useRef(0);
   useEffect(() => subscribe?.(() => {
     const next = cached?.(sessionId);
@@ -2112,13 +2131,35 @@ export function EditableUserMessage(props: ChatNodeViewProps<'user'> & InjectFac
     const el = textareaRef.current;
     if (draft === undefined || !el) return;
     el.style.height = 'auto';
-    el.style.height = `${Math.min(260, Math.max(44, el.scrollHeight))}px`;
+    el.style.height = `${Math.min(260, Math.max(54, el.scrollHeight))}px`;
   }, [draft]);
+  const content = node.data.content;
+  const text = content.flatMap(part => part.type === 'text' ? [part.text] : []).join('');
+  const originalAttachments = content.filter(part => part.type !== 'text');
+  const addImageFiles = async (files: Iterable<File>) => {
+    const picked = [...files].filter(file => file.type.startsWith('image/'));
+    if (!picked.length) return;
+    const loaded = await Promise.all(picked.map(file => new Promise<{ id: string; name: string; mimeType: string; base64Data: string; previewUrl: string } | null>(resolve => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const result = typeof reader.result === 'string' ? reader.result : '';
+        const comma = result.indexOf(',');
+        if (comma < 0) { resolve(null); return; }
+        resolve({ id: crypto.randomUUID(), name: file.name || 'image', mimeType: file.type || 'image/png', base64Data: result.slice(comma + 1), previewUrl: result });
+      };
+      reader.onerror = () => resolve(null);
+      reader.readAsDataURL(file);
+    })));
+    const valid = loaded.filter((item): item is NonNullable<typeof item> => item !== null);
+    if (valid.length) setAddedImages(prev => [...prev, ...valid].slice(0, 8));
+  };
   const openEditor = () => {
     requestId.current = crypto.randomUUID();
     setError('');
     setRewindOpen(false);
     setEditRestoreFiles(false);
+    setKeptIndices(originalAttachments.map((_, i) => i));
+    setAddedImages([]);
     setDraft(text);
     requestAnimationFrame(() => {
       const el = textareaRef.current;
@@ -2136,10 +2177,7 @@ export function EditableUserMessage(props: ChatNodeViewProps<'user'> & InjectFac
     setDiffData(undefined);
     setError('');
   };
-  const content = node.data.content;
-  const text = content.flatMap(part => part.type === 'text' ? [part.text] : []).join('');
-  const attachmentCount = content.filter(part => part.type !== 'text').length;
-  const attached = attachmentCount > 0;
+  const hasAttachments = keptIndices.length > 0 || addedImages.length > 0;
   const turn = node.location.kind === 'turn' || node.location.kind === 'step' ? node.location.turn.turn : undefined;
   const editable = !running && !!state && !state.recoveryRequired && !state.rewindRecoveryToken && turn !== undefined && state.editableTurns.includes(turn);
   const rewindable = editable && state.rewindableTurns?.includes(turn!);
@@ -2193,35 +2231,70 @@ export function EditableUserMessage(props: ChatNodeViewProps<'user'> & InjectFac
     finally { setBusy(false); }
   }
   async function submit() {
-    if (draft === undefined || busy || (!draft.trim() && !attached)) return;
+    if (draft === undefined || busy || (!draft.trim() && !hasAttachments)) return;
     setBusy(true); setError('');
-    try { setState(await edit(sessionId, node.data.seq, draft, requestId.current, editRestoreFiles && rewindable)); setDraft(undefined); }
+    const options: EditOptions = {};
+    if (editRestoreFiles && rewindable) options.restoreFiles = true;
+    if (originalAttachments.length && keptIndices.length !== originalAttachments.length) options.keepAttachmentIndices = keptIndices;
+    if (addedImages.length) options.images = addedImages.map(({ mimeType, base64Data }) => ({ mimeType, base64Data }));
+    try { setState(await edit(sessionId, node.data.seq, draft, requestId.current, Object.keys(options).length ? options : undefined)); setDraft(undefined); setAddedImages([]); }
     catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
     finally { setBusy(false); }
   }
-  if (draft !== undefined) return <div className="hp-edit">
-    <textarea ref={textareaRef} autoFocus value={draft} disabled={busy} aria-label={ht('edit')} rows={1}
-      onChange={event => setDraft(event.target.value)}
-      onKeyDown={event => {
-        if (event.key === 'Escape' && !busy) setDraft(undefined);
-        else if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void submit(); }
-      }} />
-    {attached && <span className="hp-edit-attach">{ht('editAttachments', { count: String(attachmentCount) })}</span>}
-    {error && <p className="hp-edit-error" role="alert">{error}</p>}
-    <div className="hp-edit-meta">
-      {rewindable && <label className="hp-edit-check" title={ht('editRestoreFilesHint')}>
-        <input type="checkbox" checked={editRestoreFiles} disabled={busy} onChange={event => setEditRestoreFiles(event.target.checked)} />
-        <span>{ht('editRestoreFiles')}</span>
-      </label>}
-      <div className="hp-edit-bar">
-        <button type="button" disabled={busy} onClick={() => setDraft(undefined)}>{ht('editCancel')}</button>
-        <button type="button" className="hp-edit-send" disabled={busy || (!draft.trim() && !attached)} onClick={() => void submit()}>
-          {busy && <span className="hp-spinner" aria-hidden />}
-          {busy ? ht(editRestoreFiles && rewindable ? 'editSendingFiles' : 'editSending') : ht('editSend')}
-        </button>
+  if (draft !== undefined) {
+    const restoreTitle = !rewindable ? ht('editRestoreFilesNone') : editRestoreFiles ? ht('editRestoreFilesOn') : ht('editRestoreFilesOff');
+    return <div className="hp-edit">
+      <div className="hp-edit-card">
+        <textarea ref={textareaRef} autoFocus value={draft} disabled={busy} aria-label={ht('edit')} rows={2}
+          onChange={event => setDraft(event.target.value)}
+          onPaste={event => {
+            const files = event.clipboardData?.files;
+            if (files?.length) void addImageFiles(files);
+          }}
+          onKeyDown={event => {
+            if (event.key === 'Escape' && !busy) setDraft(undefined);
+            else if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void submit(); }
+          }} />
+        {hasAttachments && <div className="hp-edit-chips">
+          {keptIndices.map(index => {
+            const part = originalAttachments[index] as { name?: string; fileName?: string; attachment?: { name?: string } } | undefined;
+            const label = part?.name || part?.fileName || part?.attachment?.name || ht('editAttachmentItem', { index: String(index + 1) });
+            return <span key={`orig-${index}`} className="hp-edit-chip">
+              <span className="hp-edit-chip-name" title={label}>{label}</span>
+              <button type="button" disabled={busy} aria-label={ht('editRemoveAttachment')} onClick={() => setKeptIndices(prev => prev.filter(i => i !== index))}>×</button>
+            </span>;
+          })}
+          {addedImages.map(img => <span key={img.id} className="hp-edit-chip">
+            <img src={img.previewUrl} alt="" />
+            <span className="hp-edit-chip-name" title={img.name}>{img.name}</span>
+            <button type="button" disabled={busy} aria-label={ht('editRemoveAttachment')} onClick={() => setAddedImages(prev => prev.filter(item => item.id !== img.id))}>×</button>
+          </span>)}
+        </div>}
+        <div className="hp-edit-footer">
+          <input ref={fileInputRef} type="file" accept="image/*" multiple hidden onChange={event => { if (event.target.files) void addImageFiles(event.target.files); event.target.value = ''; }} />
+          <button type="button" className="hp-edit-icon" disabled={busy || addedImages.length >= 8} aria-label={ht('editAddImage')} title={ht('editAddImage')} onClick={() => fileInputRef.current?.click()}>
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden><path d="M8 3.2v9.6M3.2 8h9.6" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round"/></svg>
+          </button>
+          <div className="hp-edit-tools">
+            <button type="button" className="hp-edit-icon" disabled={busy} aria-label={ht('editCancel')} title={ht('editCancel')} onClick={() => setDraft(undefined)}>
+              <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round"/></svg>
+            </button>
+            <button type="button" className="hp-edit-restore" disabled={busy || !rewindable} aria-label={ht('editRestoreFiles')} aria-pressed={rewindable && editRestoreFiles} title={restoreTitle} onClick={() => setEditRestoreFiles(v => !v)}>
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden>
+                <path d="M5 2.5h4.5L12.5 5.5v7.5a1 1 0 01-1 1H9.8M9.5 2.5v3h3" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round"/>
+                <circle cx="5.5" cy="11" r="3" stroke="currentColor" strokeWidth="1.25"/>
+                <path d="M5.5 9.7V11l1 .7" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round"/>
+              </svg>
+            </button>
+            <button type="button" className="hp-edit-submit" disabled={busy || (!draft.trim() && !hasAttachments)} aria-label={ht('editSend')} title={busy ? ht(editRestoreFiles && rewindable ? 'editSendingFiles' : 'editSending') : ht('editSend')} onClick={() => void submit()}>
+              {busy ? <span className="hp-spinner" aria-hidden /> : <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden><path d="M8 12.5V3.5M4.2 7.2L8 3.4l3.8 3.8" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"/></svg>}
+            </button>
+          </div>
+        </div>
       </div>
-    </div>
-  </div>;
+      {error && <p className="hp-edit-error" role="alert">{error}</p>}
+    </div>;
+  }
   const stats = preview?.stats?.length ? preview.stats : (preview?.paths ?? []).map(path => ({ path, added: 0, removed: 0, binary: false, status: 'M' as const }));
   const totalAdded = stats.reduce((sum, item) => sum + item.added, 0);
   const totalRemoved = stats.reduce((sum, item) => sum + item.removed, 0);
@@ -2663,8 +2736,12 @@ export async function apply(ctx: Context): Promise<void> {
         }
         return read;
       },
-      edit: (sessionId, seq, text, requestId, restoreFiles) => value(scope.remote.harness.edit({ sessionId, seq, text, requestId, ...(restoreFiles ? { restoreFiles } : {}) }))
-        .then(state => notifyState(sessionId, state)),
+      edit: (sessionId, seq, text, requestId, options) => value(scope.remote.harness.edit({
+        sessionId, seq, text, requestId,
+        ...(options?.restoreFiles ? { restoreFiles: true } : {}),
+        ...(options?.keepAttachmentIndices ? { keepAttachmentIndices: options.keepAttachmentIndices } : {}),
+        ...(options?.images?.length ? { images: options.images } : {}),
+      })).then(state => notifyState(sessionId, state)),
       previewRewind: (sessionId, turn) => value(scope.remote.harness.previewRewind({ sessionId, turn })),
       rewindDiff: (sessionId, token) => value(scope.remote.harness.rewindDiff({ sessionId, token })),
       confirmRewind: (sessionId, token, mode) => value(scope.remote.harness.confirmRewind({ sessionId, token, ...(mode ? { mode } : {}) }))

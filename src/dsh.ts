@@ -704,7 +704,7 @@ export class HarnessService extends TypertRemoteService {
 
   /** Reruns a user prompt with new text from its native context boundary, optionally restoring workspace files. */
   async edit(raw: unknown) {
-    const { sessionId, seq, text, requestId, restoreFiles = false } = editRequest.parse(raw);
+    const { sessionId, seq, text, requestId, restoreFiles = false, keepAttachmentIndices, images } = editRequest.parse(raw);
     return this.bindings.serial(sessionId, async () => {
       const agent = await this.agent(sessionId), binding = await this.bindings.read(sessionId);
       if (!binding) throw new Error('只有外部 Harness 会话支持编辑消息');
@@ -721,7 +721,14 @@ export class HarnessService extends TypertRemoteService {
       for (let i = start; typed(events[i]); i++) prompt.push(events[i] as Extract<SessionEvent, { type: 'user/message' }>);
       const index = (binding.turns ?? []).findIndex(entry => entry.turn === head.data.turn);
       if (index < 0) throw new Error('该消息所在轮次的原生边界无法确认（可能已被回滚或编辑过），无法编辑');
-      const content = [...(text.trim() ? [{ type: 'text' as const, text }] : []), ...target.data.content.filter(part => part.type !== 'text')];
+      const existingAttachments = target.data.content.filter(part => part.type !== 'text');
+      const keptAttachments = keepAttachmentIndices
+        ? keepAttachmentIndices.filter(i => i >= 0 && i < existingAttachments.length).map(i => existingAttachments[i]!)
+        : existingAttachments;
+      const addedImages = images?.length
+        ? await this.ctx.attachments.admitPromptContent(images.map(img => ({ type: 'image' as const, mimeType: img.mimeType, base64Data: img.base64Data })))
+        : [];
+      const content = [...(text.trim() ? [{ type: 'text' as const, text }] : []), ...keptAttachments, ...addedImages];
       if (!content.length) throw new RemoteError('gateway/bad-request', '请输入文字或保留附件', {});
       const fromSeq = events.find(event => event.type === 'turn/start' && event.data.turn === head.data.turn)?.seq ?? head.seq;
       if (restoreFiles) {

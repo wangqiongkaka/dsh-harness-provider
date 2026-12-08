@@ -99,7 +99,15 @@ export const subagentCleanupSchema = z.object({ removed: z.array(z.string()), di
 export const removeSubagentsRequest = address.extend({ all: z.boolean().optional() }).strict();
 /** `@` menu entries of the session's Harness; empty for DSH sessions and Harnesses without plugins. */
 export const pluginsSchema = z.array(z.object({ name: z.string(), displayName: z.string(), description: z.string().nullable(), mention: z.string() }));
-export const editRequest = address.extend({ seq: z.number().int().nonnegative(), text: z.string().max(1_000_000), requestId: z.string().min(1).max(200), restoreFiles: z.boolean().optional() });
+export const editImageSchema = z.object({ mimeType: z.string().min(1).max(100), base64Data: z.string().min(1) }).strict();
+export const editRequest = address.extend({
+  seq: z.number().int().nonnegative(),
+  text: z.string().max(1_000_000),
+  requestId: z.string().min(1).max(200),
+  restoreFiles: z.boolean().optional(),
+  keepAttachmentIndices: z.array(z.number().int().nonnegative()).optional(),
+  images: z.array(editImageSchema).max(8).optional(),
+});
 export const rewindModeSchema = z.enum(['both', 'conversation', 'files']);
 export const rewindFileStatSchema = z.object({ path: z.string(), added: z.number().int().nonnegative(), removed: z.number().int().nonnegative(), binary: z.boolean(), status: z.enum(['M', 'A', 'D']) });
 export const rewindRequest = address.extend({ turn: z.number().int().nonnegative() });

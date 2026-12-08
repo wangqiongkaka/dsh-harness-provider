@@ -103,30 +103,36 @@ window.renderEditor('zh');`, resolveDir: resolve('src'), loader: 'tsx' }, bundle
     assert.deepEqual((await page.evaluate(() => window.rewinds)).at(-1), ['confirm', 'session', 'preview-token', 'both']);
     assert.deepEqual(await page.evaluate(() => window.drafts), [['session', '把主题改成蓝白']]);
 
-    // 编辑消息：检查中英文、可选勾选「同时恢复文件」、光标在末尾
-    for (const [locale, labels] of [['zh', ['编辑', '取消', '发送', '同时恢复文件']], ['en', ['Edit', 'Cancel', 'Send', 'Also restore files']]]) {
+    // 编辑消息：检查 zcode 风格一体化卡片、中英文图标按钮与文件回退开关
+    for (const [locale, labels] of [['zh', ['编辑', '取消', '发送', '同时恢复文件', '添加图片']], ['en', ['Edit', 'Cancel', 'Send', 'Also restore files', 'Add image']]]) {
       await page.evaluate(locale => window.renderEditor(locale), locale);
       await page.getByRole('button', { name: labels[0], exact: true }).click();
       const box = page.getByRole('textbox', { name: labels[0], exact: true });
       await expect(box).toHaveValue('把主题改成蓝白');
-      await expect(page.getByLabel(labels[3])).not.toBeChecked();
+      await expect(page.getByRole('button', { name: labels[4], exact: true })).toBeVisible();
+      const restoreBtn = page.getByRole('button', { name: labels[3], exact: true });
+      await expect(restoreBtn).toHaveAttribute('aria-pressed', 'false');
       if (locale === 'zh') {
         await page.screenshot({ path: resolve('.cache/edit-message-web.png') });
+        await restoreBtn.click();
+        await expect(restoreBtn).toHaveAttribute('aria-pressed', 'true');
+        await page.waitForTimeout(160);
+        await page.screenshot({ path: resolve('.cache/edit-message-restore-on-web.png') });
       }
       await page.getByRole('button', { name: labels[1], exact: true }).click();
       await expect(box).toHaveCount(0);
       assert.deepEqual(await page.evaluate(() => window.requests), []);
     }
 
-    // 勾选「同时恢复文件」并发送
+    // 开启「同时恢复文件」开关并点击发送按钮（↑）
     await page.getByRole('button', { name: 'Edit', exact: true }).click();
     await page.getByRole('textbox', { name: 'Edit', exact: true }).fill('改成蓝白主题');
-    await page.getByLabel('Also restore files').check();
+    await page.getByRole('button', { name: 'Also restore files', exact: true }).click();
     await page.getByRole('button', { name: 'Send', exact: true }).click();
     await expect(page.locator('.hp-edit')).toHaveCount(0);
     const [request] = await page.evaluate(() => window.requests);
     assert.deepEqual(request.slice(0, 3), ['session', 1, '改成蓝白主题']);
     assert.match(request[3], /^[0-9a-f-]{36}$/);
-    assert.equal(request[4], true);
+    assert.deepEqual(request[4], { restoreFiles: true });
   } finally { await browser.close(); }
 });
