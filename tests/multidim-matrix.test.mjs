@@ -155,8 +155,10 @@ async function createMatrixFixture({
   });
   ctx.provide('workspaceRegistry', { list: () => [{ id: 'ws-linked', title: 'Linked Repo', path: join(root, 'linked'), sessionIds: [] }] });
 
+  // Tests set a Harness's Settings config by mutating `configs`.
+  const configs = {};
   const settings = () => ({
-    defaultHarness: 'dsh', idleCloseSeconds: 60, catalogCacheSeconds: 60, recoveryCheckSeconds: 30,
+    harnessConfigs: configs, defaultHarness: 'dsh', idleCloseSeconds: 60, catalogCacheSeconds: 60, recoveryCheckSeconds: 30,
     branchContextChars: 60_000, quotaCacheSeconds: 60, pluginCacheSeconds: 30,
     toolOutputChars: 64_000, requestTimeoutSeconds: 60,
     sessionLoadTimeoutSeconds: 120, progressFeedback: true, progressFeedbackText: '', acpStderr: false,
@@ -172,7 +174,7 @@ async function createMatrixFixture({
   });
 
   return {
-    root, ctx, h: service, agents, makeAgent,
+    root, ctx, h: service, agents, makeAgent, configs,
     async close({ keepRoot = false } = {}) {
       await ctx.fiber.dispose();
       if (!keepRoot) await rm(root, { recursive: true, force: true });
@@ -554,7 +556,7 @@ test('维度2：Codex / Claude Code / Antigravity / 自定义 ducc&ducx 跨 Prov
   }
 });
 
-test('维度3：同会话五方多跳切换、误切无损恢复、跨 Harness 续聊、权限映射与冷重启一致性矩阵', async () => {
+test('维度3：同会话五方多跳切换、误切无损恢复、跨 Harness 续聊、按设置启动的权限与冷重启一致性矩阵', async () => {
   const openCalls = [];
   const makeStubAdapter = (id, kind = id) => ({
     isInstalled: () => true,
@@ -607,16 +609,16 @@ test('维度3：同会话五方多跳切换、误切无损恢复、跨 Harness �
     // 1. 多跳未发消息切换：codex → claude-code → antigravity → ducc → 误切回 codex
     const toClaude = await f.h.select({ sessionId: 's-hop', harness: 'claude-code' });
     assert.equal(toClaude.harness, 'claude-code');
-    assert.equal(toClaude.permission, 'bypassPermissions'); // 完全访问等价映射
+    assert.equal(toClaude.permission, 'auto'); // 来源的完全访问不带过去，使用 Claude Code 的初始默认
     assert.equal(await f.h.usage({ sessionId: 's-hop' }), null); // 切换后旧上下文环立即清零
 
     const toAgy = await f.h.select({ sessionId: 's-hop', harness: 'antigravity' });
     assert.equal(toAgy.harness, 'antigravity');
-    assert.equal(toAgy.permission, 'bypassPermissions'); // Antigravity 完全访问
+    assert.equal(toAgy.permission, 'auto');
 
     const toDucc = await f.h.select({ sessionId: 's-hop', harness: 'ducc' });
     assert.equal(toDucc.harness, 'ducc');
-    assert.equal(toDucc.permission, 'bypassPermissions');
+    assert.equal(toDucc.permission, 'auto');
 
     // 未发任何新消息前切回 codex：必须无损恢复原生会话、turns、usage 与权限
     const backCodex = await f.h.select({ sessionId: 's-hop', harness: 'codex' });
@@ -626,12 +628,14 @@ test('维度3：同会话五方多跳切换、误切无损恢复、跨 Harness �
     assert.equal((await f.h.usage({ sessionId: 's-hop' }))?.contextUsedTokens, 12_000);
     assert.equal((await f.h.bindings.read('s-hop'))?.nativeRef?.nativeSessionId, 'codex-orig');
 
-    // 2. 只读权限跨 Harness 映射（codex read-only → claude-code plan → antigravity plan）
+    // 2. 只读不跨 Harness 映射：目标按设置启动（claude-code 设为 plan，antigravity 未设置）
     await f.h.selectPermission({ sessionId: 's-hop', permission: 'read-only' });
+    f.configs['claude-code'] = { permission: 'plan' };
     const roClaude = await f.h.select({ sessionId: 's-hop', harness: 'claude-code' });
     assert.equal(roClaude.permission, 'plan');
     const roAgy = await f.h.select({ sessionId: 's-hop', harness: 'antigravity' });
-    assert.equal(roAgy.permission, 'plan');
+    assert.equal(roAgy.permission, 'auto');
+    delete f.configs['claude-code'];
 
     // 3. 切回 DSH 原生：自动修复非法外部模型路由，且保留 stashed 以便误切恢复
     const toDsh = await f.h.select({ sessionId: 's-hop', harness: 'dsh' });

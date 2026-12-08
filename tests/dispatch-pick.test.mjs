@@ -50,6 +50,33 @@ test('opening the dispatch model pick shows the model and effort its default res
   assert.equal(await page.locator('.hp-option-hint').first().textContent(), '低');
 }));
 
+// A Harness row's unset permission is the initial default the server names; a dispatch row's unset fields follow the Harness setting.
+test('an unset field reads as the default it falls to, or as following the Harness setting on a dispatch row', () => withDock(async page => {
+  await page.evaluate(() => {
+   const { createElement, createRoot, DispatchPick } = window.HarnessProvider;
+   const words = { pickDefault: '默认', pickHarness: '跟随 Harness 设置', menuModel: '模型', menuEffort: '强度', menuPermission: '权限', 'effort.low': '低', 'mode.auto': '自动', 'mode.default': '逐项询问' };
+   const catalog = { models: [{ id: 'fast', label: 'Fast', resolved: null, thinkingOptionIds: null }], defaultModel: { id: 'fast', label: 'Fast', resolved: null },
+    thinkingOptions: [{ id: 'low', label: 'Low' }], defaultThinkingOptionId: 'low',
+    permissionModes: [{ id: 'default', label: 'Default', dangerous: false }, { id: 'auto', label: 'Auto', dangerous: false }], defaultPermissionModeId: 'auto', configOptions: [], error: null };
+   const pick = props => createElement('div', { id: props.id }, createElement(DispatchPick, { harness: 'claude-code', pick: {}, load: async () => catalog, disabled: false, onChange() {},
+    permission: { value: undefined, select() {} }, t: key => words[key] ?? key, ...props }));
+   createRoot(document.getElementById('root')).render(createElement('div', null, pick({ id: 'harness' }), pick({ id: 'dispatch', unset: words.pickHarness })));
+  });
+  const cellsOf = async id => {
+   await page.locator(`#${id} .hp-chip`).click();
+   await page.waitForFunction(id => document.querySelectorAll(`#${id} .hp-cell-value`).length === 3, id, { timeout: 5_000 });
+   const values = await page.locator(`#${id} .hp-cell-value`).allTextContents();
+   await page.locator(`#${id} .hp-chip`).click();
+   return values;
+  };
+  assert.deepEqual(await cellsOf('harness'), ['默认 · Fast', '默认 · 低', '默认 · 自动']);
+  assert.equal((await page.locator('#dispatch .hp-chip').textContent()).trim(), '跟随 Harness 设置');
+  assert.deepEqual(await cellsOf('dispatch'), ['跟随 Harness 设置', '跟随 Harness 设置', '跟随 Harness 设置']);
+  await page.locator('#dispatch .hp-chip').click();
+  await page.locator('#dispatch .hp-cell').nth(2).click();
+  assert.deepEqual(await page.locator('#dispatch .hp-option-name').allTextContents(), ['跟随 Harness 设置', '逐项询问', '自动']);
+}));
+
 // The project chip names the session's own project until another is picked; the list is read only when the menu opens.
 test('on a phone-width row the quota panel stays on screen', () => withDock(async page => {
   await page.setViewportSize({ width: 390, height: 800 });

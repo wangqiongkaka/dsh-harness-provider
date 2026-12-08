@@ -129,7 +129,9 @@ async function createServiceFixture({
     ducx: { isInstalled: () => true, inspect: async () => inspectReady('codex'), async open() { return { ok: true, value: { async close() {} } }; }, async close() {} },
   };
   const mergedMeta = { ducx: { label: '百度 Codex', kind: 'codex' }, ...metadata };
-  const settings = () => ({ defaultHarness, idleCloseSeconds: 60, catalogCacheSeconds: 60, recoveryCheckSeconds: 30, branchContextChars: 60_000, quotaCacheSeconds: 60, pluginCacheSeconds: 30, toolOutputChars: 64_000, requestTimeoutSeconds: 60, sessionLoadTimeoutSeconds: 120, progressFeedback: true, progressFeedbackText: '', acpStderr: false, codexCommand: 'codex', customHarnesses: [] });
+  // Tests set a Harness's Settings config by mutating `configs`.
+  const configs = {};
+  const settings = () => ({ harnessConfigs: configs, defaultHarness, idleCloseSeconds: 60, catalogCacheSeconds: 60, recoveryCheckSeconds: 30, branchContextChars: 60_000, quotaCacheSeconds: 60, pluginCacheSeconds: 30, toolOutputChars: 64_000, requestTimeoutSeconds: 60, sessionLoadTimeoutSeconds: 120, progressFeedback: true, progressFeedbackText: '', acpStderr: false, codexCommand: 'codex', customHarnesses: [] });
 
   let service;
   await ctx.plugin({
@@ -144,6 +146,7 @@ async function createServiceFixture({
     ctx,
     h: service,
     agents,
+    configs,
     makeAgent,
     async close() {
       await ctx.fiber.dispose();
@@ -152,7 +155,7 @@ async function createServiceFixture({
   };
 }
 
-test('普通已开始会话支持全方向切换 Harness（含 Antigravity 与自定义 Harness），关闭旧进程、同步 cwd/关联项目与等价权限映射', async () => {
+test('普通已开始会话支持全方向切换 Harness（含 Antigravity 与自定义 Harness），关闭旧进程、同步 cwd/关联项目，权限按目标 Harness 的设置而非映射', async () => {
   const f = await createServiceFixture();
   try {
     const repo = join(f.root, 'repo');
@@ -208,14 +211,14 @@ test('普通已开始会话支持全方向切换 Harness（含 Antigravity 与�
     });
     f.h.runner.retainedSubagents.set('s1', [{ id: 'sub-1' }]);
 
-    // 1. Codex (agent) -> Claude Code (auto，保留 cwd / linked / linkedPaths，清空 usage / nativeRef / turns)
+    // 1. Codex (agent) -> Claude Code (初始默认 auto，保留 cwd / linked / linkedPaths，清空 usage / nativeRef / turns)
     const toClaude = await f.h.select({ sessionId: 's1', harness: 'claude-code' });
     assert.equal(liveClosed, 1);
     assert.equal(f.h.runner.live.has('s1'), false);
     assert.equal(f.h.runner.retainedSubagents.has('s1'), false);
     assert.equal(toClaude.harness, 'claude-code');
     assert.equal(toClaude.locked, false);
-    assert.equal(toClaude.permission, 'auto', '自动审批应映射到 Claude auto');
+    assert.equal(toClaude.permission, 'auto', '未设置时使用 Claude Code 的初始默认');
     assert.deepEqual(toClaude.linked, ['ws-other']);
     assert.deepEqual(toClaude.linkedPaths, [extraDir]);
     assert.deepEqual(toClaude.editableTurns, []);
@@ -229,24 +232,25 @@ test('普通已开始会话支持全方向切换 Harness（含 Antigravity 与�
     assert.equal(claudeBinding.carry?.throughSeq, 4);
     assert.equal(events.at(-1).data.source.summary, 'Harness 已切换');
 
-    // 2. Claude Code (auto) -> Antigravity：自动审批应等价映射为 auto，绝不静默提权为完全访问
+    // 2. Claude Code (auto) -> Antigravity：使用它的初始默认 auto
     const toAgyFromAuto = await f.h.select({ sessionId: 's1', harness: 'antigravity' });
     assert.equal(toAgyFromAuto.harness, 'antigravity');
-    assert.equal(toAgyFromAuto.permission, 'auto', '自动审批应映射到 Antigravity auto');
+    assert.equal(toAgyFromAuto.permission, 'auto');
 
-    // 3. Claude Code (plan) -> 自定义 Codex ducx (read-only)：不会命中最初 codex 的 stashed
+    // 3. Claude Code (plan) -> 自定义 Codex ducx：不会命中最初 codex 的 stashed，plan 不带过去，使用底座的初始默认 agent
     await f.h.select({ sessionId: 's1', harness: 'claude-code' });
     await f.h.selectPermission({ sessionId: 's1', permission: 'plan' });
     const toDucxAsk = await f.h.select({ sessionId: 's1', harness: 'ducx' });
     assert.equal(toDucxAsk.harness, 'ducx');
-    assert.equal(toDucxAsk.permission, 'read-only', 'plan 应映射到 Codex read-only');
+    assert.equal(toDucxAsk.permission, 'agent', '来源的权限不映射到目标');
 
-    // 4. ducx (agent-full-access) -> Antigravity (bypassPermissions) -> claude-code (bypassPermissions)
+    // 4. ducx (agent-full-access) -> Antigravity -> claude-code：完全访问不带过去，各自按设置（此处为初始默认）
     await f.h.selectPermission({ sessionId: 's1', permission: 'agent-full-access' });
     const toAgyFull = await f.h.select({ sessionId: 's1', harness: 'antigravity' });
-    assert.equal(toAgyFull.permission, 'bypassPermissions', '完全权限应等价映射为 Antigravity bypassPermissions');
+    assert.equal(toAgyFull.permission, 'auto');
+    f.configs['claude-code'] = { permission: 'bypassPermissions' };
     const toClaudeFull = await f.h.select({ sessionId: 's1', harness: 'claude-code' });
-    assert.equal(toClaudeFull.permission, 'bypassPermissions');
+    assert.equal(toClaudeFull.permission, 'bypassPermissions', '设置中的权限即使更宽也照用');
   } finally {
     await f.close();
   }
@@ -819,7 +823,55 @@ test('clear 后切回原生的模型历史排除旧对话，保留系统说明�
   } finally { await f.close(); }
 });
 
-test('切换时需要审批的权限保持审批：原生只读、人工审批与尚未授权不提权，目录读取失败也沿用映射结果', async () => {
+test('新的 DSH 原生会话和切到 DSH 原生时按 DSH 的后台配置设置模型、推理强度与权限预设；新会话只设置一次，不可用的项不设置', async () => {
+  const f = await createServiceFixture();
+  try {
+    const current = new Map(), sets = [];
+    f.ctx.provide('permissionPresets', { names: ['read-only', 'workspace-write'], defaultPreset: 'workspace-write', resolve: name => ({ sandbox: name }),
+      current: session => current.get(session.id) ?? 'workspace-write', set: (session, name) => { sets.push([session.id, name]); current.set(session.id, name); } });
+    Object.assign(f.ctx.get('llm'), { listModels: async () => [{ id: 'deepseek-chat', name: 'Chat' }, { id: 'deepseek-reasoner', name: 'Reasoner' }],
+      resolveModelInfo: async (_provider, model) => model === 'deepseek-reasoner' ? { reasoning: { efforts: [{ id: 'high', name: 'High' }, { id: 'max', name: 'Max' }] } } : {} });
+    const chat = { provider: 'deepseek-official', model: 'deepseek-chat' };
+    const reasoner = { provider: 'deepseek-official', model: 'deepseek-reasoner', reasoningEffort: 'max' };
+    f.configs.dsh = { model: 'deepseek-official/deepseek-reasoner', thinking: 'max', permission: 'read-only' };
+
+    // A new native session takes the config once; a pick made before its first message survives later reads.
+    const fresh = f.makeAgent('fresh-native', { currentModel: chat });
+    assert.equal((await f.h.state({ sessionId: 'fresh-native' })).harness, 'dsh');
+    assert.deepEqual(fresh.model.current(), reasoner);
+    assert.deepEqual(sets, [['fresh-native', 'read-only']]);
+    fresh.model.select(chat); current.set('fresh-native', 'workspace-write');
+    await f.h.state({ sessionId: 'fresh-native' });
+    assert.deepEqual(fresh.model.current(), chat);
+    assert.equal(sets.length, 1);
+
+    // Switching an external session to native takes it too.
+    const switched = f.makeAgent('to-native', { currentModel: chat });
+    await f.h.bindings.write({ version: 1, sessionId: 'to-native', harness: 'codex', cwd: f.root, locked: false, permission: 'agent' });
+    assert.equal((await f.h.select({ sessionId: 'to-native', harness: 'dsh' })).harness, 'dsh');
+    assert.deepEqual(switched.model.current(), reasoner);
+    assert.deepEqual(sets.at(-1), ['to-native', 'read-only']);
+
+    // A started native session is left as it is on reads; a round trip through another Harness lands on the config again,
+    // unlike an external Harness switched back to before sending, which gets its own state back.
+    const started = f.makeAgent('started-native', { currentModel: chat, events: [{ seq: 0, type: 'user/message', data: { source: { kind: 'user', rpcId: 'r1' }, content: [{ type: 'text', text: 'hi' }] } }] });
+    await f.h.state({ sessionId: 'started-native' });
+    assert.deepEqual(started.model.current(), chat);
+    await f.h.select({ sessionId: 'started-native', harness: 'codex' });
+    await f.h.select({ sessionId: 'started-native', harness: 'dsh' });
+    assert.deepEqual(started.model.current(), reasoner);
+    assert.equal(sets.length, 3);
+
+    // A model or preset the host no longer offers changes nothing.
+    f.configs.dsh = { model: 'gone/model', permission: 'gone' };
+    const kept = f.makeAgent('kept-native', { currentModel: chat });
+    await f.h.state({ sessionId: 'kept-native' });
+    assert.deepEqual(kept.model.current(), chat);
+    assert.equal(sets.length, 3);
+  } finally { await f.close(); }
+});
+
+test('切换 Harness 不映射权限：目标按它在设置中的权限启动，否则用初始默认；不可用时回退，目录读取失败仍用设置', async () => {
   let claudeDown = false;
   const adapter = (harness, down = () => false) => ({ isInstalled: () => true, async open() { return { ok: true, value: { async close() {} } }; }, async close() {},
     inspect: async () => down() ? { status: 'unavailable', error: { code: 'unavailable', message: 'timeout', retryable: true } } : inspectReady(harness) });
@@ -828,35 +880,36 @@ test('切换时需要审批的权限保持审批：原生只读、人工审批�
     metadata: { ducc: { label: '百度 Claude', kind: 'claude-code' } },
   });
   try {
-    const cases = [
-      ['claude-code', 'default', 'ducx', 'read-only'],
-      ['claude-code', 'default', 'antigravity', 'default'],
-      ['claude-code', 'acceptEdits', 'ducc', 'acceptEdits'],
-      ['antigravity', 'default', 'claude-code', 'default'],
-      ['antigravity', 'default', 'codex', 'read-only'],
-      ['antigravity', 'blocked', 'claude-code', 'default'],
-      ['antigravity', 'blocked', 'codex', 'read-only'],
-      ['codex', 'agent', 'claude-code', 'auto'],
-      ['codex', 'agent', 'antigravity', 'auto'],
-      // Pi has no read-only mode outside a read-only session; asking before every tool is the closest.
-      ['codex', 'read-only', 'pi', 'ask'],
-    ];
-    for (const [from, permission, to, expected] of cases) {
-      const id = `${from}-${permission}-${to}`;
+    const switched = async (from, permission, to) => {
+      const id = `${from}-${permission}-${to}-${Object.keys(f.configs).join()}`;
       f.makeAgent(id);
       await f.h.bindings.write({ version: 1, sessionId: id, harness: from, cwd: f.root, locked: false, permission });
-      assert.equal((await f.h.select({ sessionId: id, harness: to })).permission, expected, `${from} ${permission} -> ${to}`);
-    }
+      return (await f.h.select({ sessionId: id, harness: to })).permission;
+    };
+    // Nothing set: each target's initial default (a custom Harness takes its base's), whatever the source ran in.
+    for (const [from, permission, to, expected] of [
+      ['claude-code', 'default', 'ducx', 'agent'],
+      ['claude-code', 'bypassPermissions', 'antigravity', 'auto'],
+      ['codex', 'agent-full-access', 'claude-code', 'auto'],
+      ['codex', 'read-only', 'pi', 'default'],
+      ['antigravity', 'plan', 'ducc', 'auto'],
+    ]) assert.equal(await switched(from, permission, to), expected, `${from} ${permission} -> ${to}`);
 
-    f.makeAgent('down');
-    await f.h.bindings.write({ version: 1, sessionId: 'down', harness: 'codex', cwd: f.root, locked: false, permission: 'read-only' });
+    // Set in Settings: taken, keyed by the target's own id; one the target no longer offers falls back to the initial default.
+    f.configs['claude-code'] = { permission: 'plan' };
+    f.configs.ducx = { permission: 'gone' };
+    assert.equal(await switched('codex', 'agent-full-access', 'claude-code'), 'plan');
+    assert.equal(await switched('antigravity', 'default', 'ducc'), 'auto', '自定义 Harness 不读取同底座内置 Harness 的配置');
+    assert.equal(await switched('claude-code', 'default', 'ducx'), 'agent');
     claudeDown = true;
-    assert.equal((await f.h.select({ sessionId: 'down', harness: 'claude-code' })).permission, 'plan', '目录读取失败不得落到 auto');
+    assert.equal(await switched('codex', 'agent', 'claude-code'), 'plan', '目录读取失败仍按设置');
     claudeDown = false;
 
+    // The native sandbox no longer maps across either.
+    delete f.configs['claude-code'];
     f.ctx.provide('shell', { sandboxMode: 'read-only' });
     f.makeAgent('native-read-only');
-    assert.equal((await f.h.select({ sessionId: 'native-read-only', harness: 'claude-code' })).permission, 'plan', '原生只读切到 Claude 不得变成 auto');
+    assert.equal((await f.h.select({ sessionId: 'native-read-only', harness: 'claude-code' })).permission, 'auto');
 
     // 重启型权限切换关闭 live 进程后，紧接着再次切权限或切模型不应报 ACP session closed
     f.makeAgent('agy-rapid');

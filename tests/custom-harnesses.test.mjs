@@ -269,7 +269,7 @@ process.exit(1);
   }
 });
 
-test('HarnessService 全链路支持自定义 Harness 并处理配置隔离、记忆、团队说明、脱敏与移除兜底', async () => {
+test('HarnessService 全链路支持自定义 Harness 并处理配置隔离、后台默认配置、团队说明、脱敏与移除兜底', async () => {
   const root = await mkdtemp(join(tmpdir(), 'custom-harness-service-'));
   const ctx = new Context();
   const agents = {};
@@ -387,14 +387,19 @@ test('HarnessService 全链路支持自定义 Harness 并处理配置隔离、�
       { id: 'ducc', label: '百度 Claude' },
     ]);
 
-    // 2. 选中自定义 Harness 并独立记住模型 / 思考强度
+    // 2. 自定义 Harness 按自己的后台配置启动；会话内的选择不带到下一个会话
     await h.select({ sessionId: 's1', harness: 'ducx' });
     await h.selectModel({ sessionId: 's1', model: 'ducx-pro' });
     await h.selectThinking({ sessionId: 's1', thinking: 'high' });
+    await h.select({ sessionId: 's4', harness: 'ducx' });
+    assert.equal((await h.state({ sessionId: 's4' })).model, null, '会话内选择的模型不应成为下一个会话的默认');
+    rawSettings.harnessConfigs = { ducx: { model: 'ducx-pro', thinking: 'high' } };
     await h.select({ sessionId: 's2', harness: 'codex' });
-    assert.equal((await h.state({ sessionId: 's2' })).model, null, '内置 codex 不应继承 ducx 记忆模型');
+    assert.equal((await h.state({ sessionId: 's2' })).model, null, '内置 codex 不应使用 ducx 的后台配置');
     await h.select({ sessionId: 's3', harness: 'ducx' });
-    assert.equal((await h.state({ sessionId: 's3' })).model, 'ducx-pro', '新 ducx 会话应独立继承 ducx 记忆模型');
+    const s3 = await h.state({ sessionId: 's3' });
+    assert.deepEqual([s3.model, s3.thinking], ['ducx-pro', 'high'], '新 ducx 会话应使用 ducx 的后台配置');
+    delete rawSettings.harnessConfigs;
 
     // 3. 团队说明以自定义 Harness 的显示名列出可派出的队友
     assert.match(delegationInstructions([{ id: 'ducx', label: '百度 Codex' }]), /百度 Codex（ducx）/);

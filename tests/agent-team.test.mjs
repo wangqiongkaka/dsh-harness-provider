@@ -55,7 +55,7 @@ test('an external Harness Lead runs a Team of external and native teammates thro
   const failure = (env, value) => cli(env, value).then(() => assert.fail('expected rejection'), error => JSON.parse(error.stdout).error);
   // What each external member does in its turn, keyed by the text that opens it.
   const scripts = [];
-  let dispatchModels = {}, dispatchPermissions = {};
+  let dispatchModels = {}, dispatchPermissions = {}, harnessConfigs = {};
   // Every subagent child the host has made; it unloads one once it settles idle.
   const subagentIds = new Set();
   // Like the host's question service: only a live ordinary Session asks.
@@ -129,7 +129,7 @@ test('an external Harness Lead runs a Team of external and native teammates thro
     // With approval present the host pins each delegated child to never ask.
     ctx.provide('approval', { config: {} });
     await ctx.plugin({ inject, apply(scope) { new HarnessService(scope, join(root, 'bindings'), { codex: adapter('codex', ['read-only', 'agent', 'agent-full-access']),
-      'claude-code': adapter('claude-code', ['default', 'plan', 'auto', 'bypassPermissions']), antigravity: adapter('antigravity', ['default', 'plan']), pi: adapter('pi', ['default', 'auto-read', 'ask']) }, () => ({ ...defaultSettings(), dispatchModels, dispatchPermissions })); } });
+      'claude-code': adapter('claude-code', ['default', 'plan', 'auto', 'bypassPermissions']), antigravity: adapter('antigravity', ['default', 'plan']), pi: adapter('pi', ['default', 'auto-read', 'ask']) }, () => ({ ...defaultSettings(), dispatchModels, dispatchPermissions, harnessConfigs })); } });
     // Native members never reach a model in this test.
     const nativeInputs = [];
     ctx.on('agent/pre-step', async (payload, next) => {
@@ -149,6 +149,17 @@ test('an external Harness Lead runs a Team of external and native teammates thro
     const h = ctx.harness;
     await h.bindings.write({ version: 1, sessionId: 'lead', harness: 'codex', cwd: root, locked: true, permission: 'agent' });
     const leadEnv = await h.delegation.environment('lead');
+    // Read-only teammates are no longer started, yet one an earlier version persisted still runs locked: `legacyReadOnly`
+    // makes the next teammate binding such a one, as that version wrote it.
+    let legacyReadOnly = false;
+    const writeBinding = h.bindings.write.bind(h.bindings);
+    h.bindings.write = async binding => {
+      if (!legacyReadOnly || binding.sessionId === 'lead' || binding.delegation) return writeBinding(binding);
+      legacyReadOnly = false;
+      return writeBinding({ ...binding, permission: binding.harness === 'codex' ? 'read-only' : 'plan',
+        delegation: { parentSessionId: 'lead', requestHash: `team:${binding.sessionId}`, reportBack: false, discussion: true } });
+    };
+    const legacyTeammate = args => { legacyReadOnly = true; return cli(leadEnv, { tool: 'harness_teammate', arguments: args }); };
 
     // Team mode off: no Team action, and nothing is created.
     assert.match(await failure(leadEnv, { tool: 'harness_teammate', arguments: { harness: 'codex', task: 'x' } }), /未开启/);
@@ -177,7 +188,7 @@ test('an external Harness Lead runs a Team of external and native teammates thro
     assert.equal(coder.harness, 'codex'); assert.equal(coder.name, 'coder');
     const binding = await h.bindings.read(coder.sessionId);
     assert.equal(binding.harness, 'codex'); assert.equal(binding.cwd, root);
-    assert.equal(binding.permission, 'agent', 'the teammate keeps the Lead permission');
+    assert.equal(binding.permission, 'agent', "nothing set: Codex's initial default");
 
     // The teammate's own turn runs on Codex, sees the Team hint, and works the board under its own name.
     const coderTurn = await waitFor(() => turns.find(turn => turn.text.includes('Fix the parser')), 'the teammate turn');
@@ -229,15 +240,21 @@ test('an external Harness Lead runs a Team of external and native teammates thro
     const reasons = lead.session.snapshotEvents().filter(event => event.type === 'turn/end').map(event => event.data.reason.kind);
     assert.ok(!reasons.some(kind => /cancel|abort/.test(kind)), `Lead turns ended: ${reasons}`);
 
-    // Across Harness kinds a read-only Lead hands down read-only, never the target's automatic mode.
+    // The Lead's mode is not handed down: a teammate starts in its Harness's own config, else that Harness's initial default.
     const leadBinding = await h.bindings.read('lead');
     await h.bindings.write({ ...leadBinding, permission: 'read-only' });
     const planner = await cli(leadEnv, { tool: 'harness_teammate', arguments: { harness: 'claude-code', task: 'Plan the migration' } });
-    assert.equal((await h.bindings.read(planner.sessionId)).permission, 'plan');
+    assert.equal((await h.bindings.read(planner.sessionId)).permission, 'auto');
+    harnessConfigs = { 'claude-code': { permission: 'plan' } };
+    const configured = await cli(leadEnv, { tool: 'harness_teammate', arguments: { harness: 'claude-code', task: 'Plan the rollout' } });
+    assert.equal((await h.bindings.read(configured.sessionId)).permission, 'plan');
+    harnessConfigs = {};
     await h.bindings.write({ ...(await h.bindings.read('lead')), permission: 'agent' });
 
-    // A DSH teammate of an external Lead starts under the preset its permission maps to.
+    // A DSH teammate starts under the preset of the DSH config when the dispatch setting names none.
+    harnessConfigs = { dsh: { permission: 'workspace-write' } };
     const native = await cli(leadEnv, { tool: 'harness_teammate', arguments: { harness: 'dsh', task: 'Review the diff' } });
+    harnessConfigs = {};
     assert.equal(await h.bindings.read(native.sessionId), undefined);
     assert.equal((await h.state({ sessionId: native.sessionId })).harness, 'dsh');
     assert.equal(await h.bindings.read(native.sessionId), undefined, 'reading a native teammate never binds it');
@@ -268,11 +285,16 @@ test('an external Harness Lead runs a Team of external and native teammates thro
     dispatchModels = { dsh: { model: 'fixture/big', thinking: 'high' } };
     assert.deepEqual((await nativeChild({}))[1], ['fixture', 'big', 'high']);
     assert.deepEqual((await nativeChild({ model: 'fixture/small' }))[1].slice(0, 2), ['fixture', 'small'], 'a pick overrides the setting, dropping a level the model lacks');
-    dispatchModels = {}; dispatchPermissions = { dsh: 'read-only' };
+    // Unset in the dispatch setting: the DSH config's; a dispatch model takes none of the config's thinking with it.
+    dispatchModels = {}; harnessConfigs = { dsh: { model: 'fixture/big', thinking: 'high' } };
+    assert.deepEqual((await nativeChild({}))[1], ['fixture', 'big', 'high']);
+    dispatchModels = { dsh: { model: 'fixture/small' } };
+    assert.deepEqual((await nativeChild({}))[1], ['fixture', 'small', undefined]);
+    dispatchModels = {}; harnessConfigs = { dsh: { permission: 'workspace-write' } }; dispatchPermissions = { dsh: 'read-only' };
     const [presetChild] = await nativeChild({});
-    assert.deepEqual(presetSets.find(([id]) => id === presetChild), [presetChild, 'read-only'], 'the preset set in Settings wins over the mapped one');
-    const [readOnlyAsked] = await nativeChild({ readOnly: true });
-    assert.deepEqual(presetSets.find(([id]) => id === readOnlyAsked), [readOnlyAsked, 'read-only'], 'a read-only pick starts DSH native too once a preset is set');
+    assert.deepEqual(presetSets.find(([id]) => id === presetChild), [presetChild, 'read-only'], 'the dispatch preset wins over the DSH config');
+    harnessConfigs = {};
+    assert.match(await failure(leadEnv, { tool: 'harness_teammate', arguments: { harness: 'dsh', task: 'x', readOnly: true } }), /readOnly 已取消/);
     dispatchPermissions = { dsh: 'gone' };
     assert.match(await failure(leadEnv, { tool: 'harness_teammate', arguments: { harness: 'dsh', task: 'x' } }), /指定的队友权限 gone 已不可用/);
     dispatchPermissions = {}; dispatchModels = { dsh: { disabled: true } };
@@ -310,9 +332,9 @@ test('an external Harness Lead runs a Team of external and native teammates thro
     await waitFor(() => turns.some(turn => turn.text.includes('Write the docs')), 'the writer turn');
     await waitFor(() => nativeInputs.some(input => input.id === 'native-lead' && input.text.includes('docs written')), 'the result in the native Lead');
 
-    // A read-only teammate: the discussion lock, no session CLI and no Team hint; its result still comes back on its own.
+    // A persisted read-only teammate: the discussion lock, no session CLI and no Team hint; its result still comes back on its own.
     scripts.push({ when: 'Review the schema', run: async () => 'schema reviewed' });
-    const reviewer = await cli(leadEnv, { tool: 'harness_teammate', arguments: { harness: 'claude-code', task: 'Review the schema', readOnly: true } });
+    const reviewer = await legacyTeammate({ harness: 'claude-code', task: 'Review the schema' });
     const reviewerBinding = await h.bindings.read(reviewer.sessionId);
     assert.equal(reviewerBinding.permission, 'plan'); assert.equal(reviewerBinding.delegation.discussion, true);
     assert.equal(reviewerBinding.delegation.parentSessionId, 'lead'); assert.equal(reviewerBinding.delegation.reportBack, false);
@@ -322,8 +344,8 @@ test('an external Harness Lead runs a Team of external and native teammates thro
     const atLead = entry => entry.open !== reviewTurn.open && entry.text.includes('schema reviewed');
     await waitFor(() => turns.some(atLead) || steers.some(atLead), 'the read-only result at the Lead');
     assert.equal((await h.harnesses({ sessionIds: [reviewer.sessionId] }))[reviewer.sessionId].delegated, false, 'a teammate is not marked as a delegation');
-    assert.match(await failure(leadEnv, { tool: 'harness_teammate', arguments: { harness: 'codex', task: 'x', readOnly: true, worktree: true } }), /不能同时/);
-    assert.match(await failure(leadEnv, { tool: 'harness_teammate', arguments: { harness: 'dsh', task: 'x', readOnly: true } }), /仅支持外部 Harness/);
+    assert.match(await failure(leadEnv, { tool: 'harness_teammate', arguments: { harness: 'codex', task: 'x', readOnly: true } }), /readOnly 已取消/);
+    assert.match(await failure(leadEnv, { tool: 'harness_teammate', arguments: { harness: 'dsh', task: 'x', worktree: true } }), /仅支持外部 Harness/);
 
     // The host takes no question from a teammate, so a member's permission request is asked in the Lead and answered back.
     const approval = (turnId, id) => ({ kind: 'interaction', interaction: { type: 'approval', interactionId: id, turnId, title: 'Run git show', ...(id === 'i-writer' ? { action: 'execute' } : {}), subject: { type: 'nativeAction' },
@@ -344,15 +366,15 @@ test('an external Harness Lead runs a Team of external and native teammates thro
     assert.deepEqual(writerAsk.questions[0].options.map(option => option.label), ['Allow', 'Allow for session', 'Deny']);
     // A read-only teammate may be let through once at a time, never for the rest of its session; Antigravity can serve as one again.
     scripts.push({ when: 'Audit the history', run: requesting('i-reader') });
-    const auditor = await cli(leadEnv, { tool: 'harness_teammate', arguments: { harness: 'antigravity', task: 'Audit the history', name: 'auditor', readOnly: true } });
+    const auditor = await legacyTeammate({ harness: 'antigravity', task: 'Audit the history', name: 'auditor' });
     assert.equal((await h.bindings.read(auditor.sessionId)).permission, 'plan');
     await waitFor(() => askedAbout('auditor'), 'the read-only request at the Lead');
     assert.deepEqual(askedAbout('auditor').questions[0].options.map(option => option.label), ['Allow', 'Deny']);
     assert.equal(askedAbout('auditor').questions[0].question, '队友 auditor（Antigravity）请求授权', 'an approval naming no kind still says who asks');
     await waitFor(() => opens.find(o => o.harness === 'antigravity')?.responses.length, 'the read-only answer');
     assert.equal(opens.find(o => o.harness === 'antigravity').responses[0].response.actionId, 'once');
-    // Pi offers no read-only mode to an ordinary session, yet a read-only Pi teammate starts locked in one.
-    const surveyor = await cli(leadEnv, { tool: 'harness_teammate', arguments: { harness: 'pi', task: 'Survey the history', name: 'surveyor', readOnly: true } });
+    // Pi offers no read-only mode to an ordinary session, yet a persisted read-only Pi teammate runs locked in one.
+    const surveyor = await legacyTeammate({ harness: 'pi', task: 'Survey the history', name: 'surveyor' });
     const surveyorBinding = await h.bindings.read(surveyor.sessionId);
     assert.equal(surveyorBinding.permission, 'plan'); assert.equal(surveyorBinding.delegation.discussion, true);
     const surveyed = await waitFor(() => opens.find(o => o.harness === 'pi' && turns.some(turn => turn.open === o && turn.text.includes('Survey the history'))), 'the read-only Pi turn');
@@ -521,15 +543,20 @@ test('an external Harness Lead runs a Team of external and native teammates thro
     answerWith = '暂不处理';
     answerWith = '暂不处理';
 
-    // Dispatch models: an unset Harness keeps its last pick; a set one starts on its setting, which an explicit pick overrides
-    // half by half; a missing or no longer offered model falls to the Harness default.
+    // Dispatch models: an unset Harness starts on its own config (no last pick); a set one starts on its setting, which an explicit
+    // pick overrides half by half; a missing or no longer offered model falls to the Harness default.
     const started = async (args, label) => {
       const { sessionId } = await cli(leadEnv, { tool: 'harness_teammate', arguments: { harness: 'codex', task: label, ...args } });
       const binding = await h.bindings.read(sessionId);
       return [binding.model?.id, binding.thinking];
     };
     await h.bindings.writeDefaults({ codex: { model: { id: 'm2' }, thinking: 'high' } });
-    assert.deepEqual(await started({}, 'Use the last pick'), ['m2', 'high']);
+    assert.deepEqual(await started({}, 'Ignore the last pick'), [undefined, 'low'], 'a last pick an earlier version remembered is no longer read');
+    harnessConfigs = { codex: { model: 'm2', thinking: 'high' } };
+    assert.deepEqual(await started({}, 'Use the Harness config'), ['m2', 'high']);
+    dispatchModels = { codex: { thinking: 'low' } };
+    assert.deepEqual(await started({}, 'Mix the setting and config'), ['m2', 'high'], 'the config model, and a dispatch thinking it lacks gives way to its default');
+    harnessConfigs = {};
     dispatchModels = { codex: { model: 'm1', thinking: 'low' } };
     assert.deepEqual(await started({}, 'Use the setting'), ['m1', 'low']);
     assert.deepEqual(await started({ model: 'm2' }, 'Pick a model'), ['m2', 'high'], 'a thinking level the picked model lacks gives way to its default');
@@ -549,25 +576,19 @@ test('an external Harness Lead runs a Team of external and native teammates thro
     assert.match(offer, /Claude Code（claude-code）/); assert.doesNotMatch(offer, /Codex（codex）/); assert.doesNotMatch(offer, /dsh（DSH 原生）/);
     dispatchModels = {};
 
-    // Teammate permission in Settings: a teammate starts in it, even wider than the Lead's, and a Lead asking for read-only gets an
-    // ordinary teammate in it, told so; another Harness and an unset one follow the Lead (read-only staying locked); a mode the
-    // Harness no longer offers is refused, not dropped.
+    // Teammate permission: the dispatch setting, even wider than the Lead's, over the Harness config, over the initial default;
+    // a dispatch mode the Harness no longer offers is refused, a config one gives way to the initial default.
     const permissionOf = async args => (await h.bindings.read((await cli(leadEnv, { tool: 'harness_teammate', arguments: { task: 'Check the permission', ...args } })).sessionId)).permission;
-    const following = await permissionOf({ harness: 'claude-code' });
-    assert.notEqual(following, 'bypassPermissions');
+    assert.equal(await permissionOf({ harness: 'claude-code' }), 'auto');
+    harnessConfigs = { 'claude-code': { permission: 'default' }, codex: { permission: 'gone' } };
+    assert.equal(await permissionOf({ harness: 'claude-code' }), 'default');
+    assert.equal(await permissionOf({ harness: 'codex' }), 'agent');
     dispatchPermissions = { 'claude-code': 'bypassPermissions' };
     assert.equal(await permissionOf({ harness: 'claude-code' }), 'bypassPermissions');
-    const widened = await cli(leadEnv, { tool: 'harness_teammate', arguments: { harness: 'claude-code', task: 'Check the permission', readOnly: true } });
-    const widenedBinding = await h.bindings.read(widened.sessionId);
-    assert.equal(widenedBinding.permission, 'bypassPermissions'); assert.equal(widenedBinding.delegation, undefined, 'an ordinary teammate, not a read-only one');
-    assert.match(widened.note, /不是只读队友/);
-    assert.equal(await permissionOf({ harness: 'codex' }), 'agent');
-    const locked = await cli(leadEnv, { tool: 'harness_teammate', arguments: { harness: 'codex', task: 'Check the permission', readOnly: true } });
-    assert.equal((await h.bindings.read(locked.sessionId)).permission, 'read-only'); assert.equal(locked.note, undefined);
     dispatchPermissions = { codex: 'gone' };
     assert.match(await failure(leadEnv, { tool: 'harness_teammate', arguments: { harness: 'codex', task: 'x' } }), /指定的队友权限 gone 已不可用/);
-    dispatchPermissions = {};
-    assert.equal(await permissionOf({ harness: 'claude-code' }), following);
+    dispatchPermissions = {}; harnessConfigs = {};
+    assert.equal(await permissionOf({ harness: 'claude-code' }), 'auto');
 
     // A host guard on a Team tool refuses an external member's call as it would a DSH member's.
     const unguard = ctx.tools.guard(exec => exec.name === 'team_task_create' ? 'blocked by policy' : undefined);

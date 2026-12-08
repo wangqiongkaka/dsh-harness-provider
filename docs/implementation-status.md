@@ -1,5 +1,18 @@
 # Harness 能力补齐
 
+## Harness 后台配置取代权限映射（2026-12-08）
+
+- 需求（用户重新梳理）：去掉会话内切换 Harness 和派发队友时的全部权限映射；每个 Harness 在后台配置模型、推理强度和权限，新会话和切换 Harness 用这份配置，插件初始给默认值；派发时用团队协作中的派发默认设置，没有的项用 Harness 配置。
+- 用户决定：初始权限沿用此前的新会话默认（Codex `agent`、Claude Code 与 Antigravity `auto`、Pi `default`、OpenCode `ask`，自定义 Harness 随底座）；模型与推理强度初始为 Harness 默认；派发去掉角色区分，取消 `readOnly`；DSH 原生一行在切到原生时生效，初始为宿主默认，不改宿主自身设置。自定义 Harness 一起加。
+- 实现：
+  - 新增设置 `harnessConfigs`（按 Harness id 存 `model` / `thinking` / `permission`），在设置页内置与自定义 Harness 行内用与派发相同的选择器编辑。单独存放而不并入 `builtinHarnesses` / `customHarnessOverrides`，因为自定义 Harness 的改名会只保留名称和显示两项。
+  - `bind()` 按配置设模型、推理强度和权限。只有设了配置时才读取目录校验，配置的权限不可用时回退初始默认；目录读取失败时仍取配置值。初始默认与以前一样不经校验直接写入（Claude Code 的模型不支持 `auto` 时由其自身回退）。删除 `mapPermission`、`inheritedPermission`、`inheritedPreset`、`NATIVE_PERMISSION_MODES` 和按 Harness 记住上次模型（`remember`）。`defaults.json` 中旧版写入的模型记录照常读取但不再使用；上次选择的 Harness 仍用于 `defaultHarness: last`。
+  - 切到 DSH 原生时用 `agent.model.select()` 和 `permissionPresets.set()` 应用 DSH 配置；新的原生会话只应用一次（内存记录，宿主重启后未发消息的会话会再应用一次）。未发消息前切回原外部 Harness 的无损恢复不变；切回 DSH 原生总是重新应用 DSH 配置（用户要求切换时使用后台配置）。
+  - 派发：外部队友权限为派发设置 → Harness 配置 → 初始默认；模型与推理强度为 Lead 指定 → 派发设置 → Harness 配置（派发设置指定了模型时不沿用 Harness 配置的推理强度）。DSH 原生队友预设为派发设置 → DSH 配置，都没有时由宿主决定。`readOnly` 参数改为明确报错（“readOnly 已取消”），工具说明和团队说明同步更新；已保存的只读队友绑定仍按讨论锁运行。
+  - 设置页：派发行的“沿用上次选择”“跟随 Lead”合并为“跟随 Harness 设置”；Harness 行未设置时显示“Harness 默认 · 具体值”（DSH 原生为“宿主默认”，避免与名为“默认”的模式重名），权限默认值由服务端返回（外部 Harness 为初始默认，DSH 原生为宿主 `defaultPreset`）。窄屏下 Harness 行的选择器换到第二行占满整行。
+- 验证：新增或改写的测试在改动前的构建上全部失败（切换、矩阵、新会话权限、自定义 Harness 配置、团队派发、设置默认值、原生配置应用，以及派发选择器的未设置显示）。全部测试 466 个，403 通过，62 个失败；相比基线多出的一个是新增的派发选择器界面测试，与同文件其他界面测试一样因宿主组件库无法打包而失败，用组件替身运行时该文件 9 个测试全部通过。类型检查只有已知的宿主版本错误。设置页用无界面浏览器在 1000 px 深浅主题和 390 px 深色触屏下截图核对，无横向溢出。
+- 取代：下文“设置的队友权限优先于 Lead 的只读要求”“队友权限按 Harness 配置”中跟随 Lead、只读队友相关的规则，以及“团队协作评审问题修复”中 Pi 映射为逐条确认的规则。
+
 ## 团队协作评审问题修复（2026-12-08）
 
 - 起因：用团队协作模式评审团队协作代码。Antigravity 和 Pi 各派一个评审队友，Lead 抽查核实后合并成 25 条。本次修复其中 7 条。

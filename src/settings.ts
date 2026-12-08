@@ -31,6 +31,11 @@ const builtinHarnessSchema = Schema.object({ label: Schema.string(), hidden: Sch
  * else (launch fields, DSH models, OneAPI quota) stays YAML-only: a page-editable field is writable by every remote connection.
  */
 const customHarnessOverrideSchema = Schema.object({ label: Schema.string(), hidden: Schema.boolean() });
+/**
+ * The model / thinking / permission a session of a Harness starts in, keyed by Harness id (`dsh` included): a new session, a
+ * switch to it, and a teammate whose dispatch setting leaves a field unset. An unset field is the Harness's own default.
+ */
+const harnessConfigSchema = Schema.object({ model: Schema.string(), thinking: Schema.string(), permission: Schema.string() });
 /** The model / thinking a Team teammate starts on without a pick, keyed by Harness id; `disabled` keeps the Harness off the Team. */
 const dispatchModelSchema = Schema.object({ model: Schema.string(), thinking: Schema.string(), disabled: Schema.boolean() });
 export const Config = Schema.object({
@@ -47,9 +52,10 @@ export const Config = Schema.object({
   customHarnesses: Schema.array(customHarnessSchema).default([]),
   builtinHarnesses: Schema.object({ dsh: builtinHarnessSchema, codex: builtinHarnessSchema, 'claude-code': builtinHarnessSchema, antigravity: builtinHarnessSchema, pi: builtinHarnessSchema, opencode: builtinHarnessSchema }).default({}).volatile(),
   customHarnessOverrides: Schema.dict(customHarnessOverrideSchema).default({}).volatile(),
-  /** No entry keeps the Harness's last pick; an entry's missing model or thinking falls to the Harness's own default. */
+  harnessConfigs: Schema.dict(harnessConfigSchema).default({}).volatile(),
+  /** A missing model or thinking falls to the Harness's own config (`harnessConfigs`). */
   dispatchModels: Schema.dict(dispatchModelSchema).default({}).volatile(),
-  /** The permission mode a writable Team teammate starts in, keyed by Harness id; no entry follows the Lead's mode. Read-only teammates stay locked. */
+  /** The permission mode a Team teammate starts in, keyed by Harness id; no entry follows the Harness's own config. */
   dispatchPermissions: Schema.dict(Schema.string()).default({}).volatile(),
   defaultHarness: Schema.string().pattern(/^(?:last|dsh|(?!harness$)[a-z0-9][a-z0-9_-]{0,63})$/).default('last').volatile(),
   idleCloseSeconds: count(5, 60),

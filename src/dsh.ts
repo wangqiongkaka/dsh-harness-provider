@@ -26,7 +26,7 @@ import type {} from '@deepseek-ai/dsh-client-file-upload';
 import type {} from '@deepseek-ai/dsh-session-title';
 import type {} from '@deepseek-ai/dsh-agent-preset-registry/types';
 import type {} from '@deepseek-ai/dsh-subagent';
-import type { Agent } from '@deepseek-ai/dsh-agent';
+import type { Agent, AgentOptions } from '@deepseek-ai/dsh-agent';
 import type {} from '@deepseek-ai/dsh-session-query';
 import type {} from '@deepseek-ai/dsh-commands';
 import type { CommandDescriptor, CommandExecution, CommandSubmitAttachment } from '@deepseek-ai/dsh-commands/types';
@@ -35,7 +35,7 @@ import type { SessionEvent } from '@deepseek-ai/dsh-session';
 import type { HarnessPlugin, HarnessSession, HarnessSubagent, HostCommand } from './contracts.js';
 import { BUILTIN_EXTERNAL_HARNESSES, isFullAccessOnly, harnessModelRefSchema, harnessThinkingOptionIdSchema, harnessPermissionModeIdSchema, supportsModelConfig, type HarnessAccountSnapshot } from './contracts.js';
 import { z } from 'zod';
-import { Bindings, DISCUSSION_PERMISSION, rememberedDefaults, type Binding, type RememberedHarnessDefaults, type StashedHarness } from './bindings.js';
+import { Bindings, DISCUSSION_PERMISSION, type Binding, type StashedHarness } from './bindings.js';
 import { AcpAdapter, SUBAGENT_ENTRY_LIMIT, SUBAGENT_LIMIT, SUBAGENT_OUTPUT_LIMIT, modelValue } from './acp-adapter.js';
 import { antigravityProfile, applyCustomEnv, claudeProfile, codexProfile, opencodeProfile, piProfile } from './acp-profiles.js';
 import { ClaudeDshModels, isDshModel, dshModelRoute } from './claude-dsh-models.js';
@@ -151,20 +151,10 @@ function override<T extends object, K extends keyof T>(scope: Context, target: T
   }, label);
 }
 
-// DSH native sandbox mode -> the Harness permission mode it most closely matches, so switching Harness keeps the
-// permission the user already picked. Claude Code has no sandbox tiers; read-only plans, workspace-write falls to its default.
-const NATIVE_PERMISSION_MODES: Record<BuiltinExternalHarness, Record<string, string>> = {
-  antigravity: { 'read-only': 'plan', 'danger-full-access': 'bypassPermissions' },
-  pi: { 'danger-full-access': 'default' },
-  opencode: { 'read-only': 'plan', 'danger-full-access': 'default' },
-  codex: { 'read-only': 'read-only', 'workspace-write': 'agent', 'danger-full-access': 'agent-full-access' },
-  'claude-code': { 'read-only': 'plan', 'danger-full-access': 'bypassPermissions' },
-};
-/** Full access on either side maps to full access on the other. */
+/** Each Harness's full-access mode, for a plugin-managed session. */
 const FULL_ACCESS: Record<BuiltinExternalHarness, string> = { antigravity: 'bypassPermissions', pi: 'default', opencode: 'default', codex: 'agent-full-access', 'claude-code': 'bypassPermissions' };
-const AUTOMATIC_PERMISSION: Record<BuiltinExternalHarness, string> = { antigravity: 'auto', pi: 'auto-read', opencode: 'auto-read', codex: 'agent', 'claude-code': 'auto' };
-/** Each Harness's mode that asks before acting. */
-const MANUAL_PERMISSION: Record<BuiltinExternalHarness, string> = { antigravity: 'default', pi: 'ask', opencode: 'ask', codex: 'read-only', 'claude-code': 'default' };
+/** The mode a session starts in while Settings names none for its Harness; a custom Harness takes its base's. */
+const INITIAL_PERMISSION: Record<BuiltinExternalHarness, string> = { antigravity: 'auto', pi: 'default', opencode: 'ask', codex: 'agent', 'claude-code': 'auto' };
 export interface ExternalHarnessMetadata {
   label: string;
   kind: BuiltinExternalHarness;
@@ -343,8 +333,10 @@ export class HarnessService extends TypertRemoteService {
   // and stops once a running session pushes the windows itself.
   private readonly harnessQuotas = new Map<Binding['harness'], HarnessQuotaCache>();
   /** Whether each cached quota above was read from OneAPI. */
-  // DSH teammates an external Lead started, until their Agent exists: the preset mapped from the Lead's permission.
+  // DSH teammates started with a preset from Settings, until their Agent exists.
   private readonly teammatePresets = new Map<string, string>();
+  /** Fresh native sessions already put on the DSH config. */
+  private readonly nativeConfigured = new Set<string>();
   private readonly worktrees: string;
   private readonly registryMetadata: Record<string, ExternalHarnessMetadata>;
   constructor(ctx: Context, root: string, private readonly adapters: Record<string, HarnessAdapter>, private readonly settings: SettingsSource = defaultSettings, metadata: Record<string, ExternalHarnessMetadata> = {}) {
@@ -412,9 +404,9 @@ export class HarnessService extends TypertRemoteService {
     ctx.inject(['tools'], scope => {
       // Hosts with step-time conditions show it only while Team mode is on; older ones ignore the option, and execute still checks.
       (scope.tools.register as (tool: unknown, options?: unknown) => () => void)(defineTool({
-        name: TEAMMATE_TOOL, description: '智能体团队协作开启时，派出一名可继续的队友加入当前团队。harness 可选 dsh（DSH 原生）或已安装的外部 Harness；队友能修改代码，权限按设置中该 Harness 的队友权限（未设置时沿用当前会话），与团队共用同一工作目录。返回的 name 用于 send_message、list_agents 和任务负责人。队友完成后结果会自动送回；需要它继续时用 send_message。可按分工复杂度填写 model 与 thinking（先用 harness_models 查询），省略时按设置中该 Harness 的派发模型。只做调研、评审时设 readOnly：外部队友只读，不能使用任务板、消息或派出队友，结果自动送回，由你代为更新任务板；用户在设置中为该 Harness 指定了队友权限时 readOnly 不生效，按该权限派出普通队友。改动可能与其他人冲突时设 worktree：外部队友在独立 worktree 中修改，每轮结束后由用户在你的会话中决定是否合并，合并或放弃后该队友不能继续。二者不能同时设置。',
+        name: TEAMMATE_TOOL, description: '智能体团队协作开启时，派出一名可继续的队友加入当前团队。harness 可选 dsh（DSH 原生）或已安装的外部 Harness；队友能修改代码，模型、推理强度和权限按设置中该 Harness 的派发默认设置，未设置的项使用该 Harness 的默认配置；与团队共用同一工作目录。返回的 name 用于 send_message、list_agents 和任务负责人。队友完成后结果会自动送回；需要它继续时用 send_message。可按分工复杂度填写 model 与 thinking（先用 harness_models 查询）。改动可能与其他人冲突时设 worktree：外部队友在独立 worktree 中修改，每轮结束后由用户在你的会话中决定是否合并，合并或放弃后该队友不能继续。',
         parameters: { harness: { type: 'string', required: true, enum: ['dsh', ...this.registeredExternalHarnesses()] }, task: { type: 'string', required: true },
-          name: { type: 'string' }, model: { type: 'string' }, thinking: { type: 'string' }, readOnly: { type: 'boolean' }, worktree: { type: 'boolean' } },
+          name: { type: 'string' }, model: { type: 'string' }, thinking: { type: 'string' }, worktree: { type: 'boolean' } },
         output: { schema: { type: 'string' }, render: (_args, text) => [{ type: 'text', text }] },
         execute: async (args, exec) => { if (!exec.agent) throw new Error('派出队友需要来源会话'); return JSON.stringify(await this.spawnTeammate(exec.agent, args, exec.signal)); },
       }), { when: ({ agent }: { agent: Agent }) => teamEnabled(agent) });
@@ -839,6 +831,9 @@ export class HarnessService extends TypertRemoteService {
       if (this.isHidden(preferred)) preferred = this.visibleHarnesses()[0]!;
       if (preferred === 'dsh') {
         if (configured !== 'last') await this.bindings.writeNativeSelection(sessionId);
+        // Once, so a model or preset picked before the first message survives later reads of the still-fresh session.
+        // shortcut: kept in memory; after a host restart an untouched native session takes the DSH config again.
+        if (!this.nativeConfigured.has(sessionId)) { this.nativeConfigured.add(sessionId); await this.applyNativeConfig(agent); }
         return this.view();
       }
       if (!this.isHarnessInstalled(preferred) || !agent.session.header.cwd) return this.view();
@@ -858,33 +853,6 @@ export class HarnessService extends TypertRemoteService {
     return entry.work;
   }
 
-  /** The DSH preset matching a source's permission, never a wider host default: its own preset when native, else its Harness mode's. */
-  private inheritedPreset(parent: Awaited<ReturnType<HarnessService['agent']>>, parentBinding: Binding | undefined): string {
-    const presets = this.ctx.get('permissionPresets');
-    if (!presets) throw new Error('DSH 原生权限预设服务不可用');
-    const parentKind = parentBinding ? this.kindOf(parentBinding.harness) : undefined;
-    const current = parentBinding ? undefined : presets.current(parent.session);
-    const sandbox = parentBinding ? (parentKind === 'opencode' ? 'read-only'
-      : (parentKind && parentBinding.permission === FULL_ACCESS[parentKind]) ? 'danger-full-access'
-      : parentBinding.permission === 'read-only' || parentBinding.permission === 'plan' ? 'read-only' : 'workspace-write')
-      : this.ctx.get('sessionProjections')?.stateOf(parent.session, 'permissions')?.sandbox ?? this.ctx.get('shell')?.sandboxMode;
-    const preset = current && presets.names.includes(current) ? current : presets.names.find(name => presets.resolve(name).sandbox === sandbox);
-    if (!preset) throw new Error('DSH 原生不支持来源会话的权限模式');
-    return preset;
-  }
-
-  /** The target Harness's permission mode matching the source session's. */
-  private inheritedPermission(parent: Awaited<ReturnType<HarnessService['agent']>>, parentBinding: Binding | undefined, target: Binding['harness']): string | undefined {
-    const parentKind = parentBinding ? this.kindOf(parentBinding.harness) : undefined;
-    const targetKind = this.kindOf(target)!;
-    const nativeSandbox = this.ctx.get('sessionProjections')?.stateOf(parent.session, 'permissions')?.sandbox ?? this.ctx.get('shell')?.sandboxMode;
-    return isFullAccessOnly(targetKind) ? FULL_ACCESS[targetKind]
-      : !parentBinding && nativeSandbox ? NATIVE_PERMISSION_MODES[targetKind][nativeSandbox] ?? AUTOMATIC_PERMISSION[targetKind]
-      : parentBinding?.harness === target ? parentBinding.permission ?? AUTOMATIC_PERMISSION[targetKind]
-      : parentBinding && (targetKind === 'opencode' || parentKind === 'opencode') ? this.mapPermission(parentBinding.harness, parentBinding.permission, targetKind)
-      : parentBinding && parentKind && parentBinding.permission === FULL_ACCESS[parentKind] ? FULL_ACCESS[targetKind] : AUTOMATIC_PERMISSION[targetKind];
-  }
-
   /** One Team tool run by an external Harness member through its session CLI, under its own live Agent. */
   private async team(source: string, raw: unknown): Promise<unknown> {
     const request = teamRequest.parse(raw);
@@ -897,13 +865,10 @@ export class HarnessService extends TypertRemoteService {
 
   /**
    * Start a continuable Team child. An external Harness child is bound before it exists, so its first step already runs
-   * there; it starts in the Harness's permission set in Settings, else inherits the Lead's, and shares the Lead's working directory.
+   * there; it starts in the Harness's dispatch permission, else its own config's, and shares the Lead's working directory.
    */
-  async spawnTeammate(parent: Agent, raw: unknown, signal: AbortSignal): Promise<{ name: string; sessionId: string; harness: string; note?: string }> {
-    const asked = teammateRequest.parse(raw);
-    // A permission the user set for this Harness wins over the Lead's read-only pick: the teammate starts as an ordinary one in it.
-    const overridden = !!asked.readOnly && !!this.settings().dispatchPermissions?.[asked.harness];
-    const request = overridden ? { ...asked, readOnly: false } : asked;
+  async spawnTeammate(parent: Agent, raw: unknown, signal: AbortSignal): Promise<{ name: string; sessionId: string; harness: string }> {
+    const request = teammateRequest.parse(raw);
     if (!teamEnabled(parent)) throw new Error('智能体团队协作未开启；请让用户在模型菜单中开启后再试');
     const subagents = this.ctx.get('subagents');
     if (!subagents?.getProvider('spawn')?.prepareContinuable) throw new Error('DSH 子智能体服务不可用');
@@ -917,13 +882,14 @@ export class HarnessService extends TypertRemoteService {
     let agentOptions: Awaited<ReturnType<HarnessService['nativeStarting']>>;
     if (this.settings().dispatchModels?.[request.harness]?.disabled) throw new Error(`${this.labelOf(request.harness)} 已在设置中关闭派发，不能作为队友；请换用其他 Harness，或请用户在设置的“派发默认设置”中开启`);
     if (request.harness === 'dsh') {
-      if (request.readOnly || request.worktree) throw new Error('只读队友和独立 worktree 队友仅支持外部 Harness');
-      // A preset set in Settings wins; otherwise a native Lead hands its own policy down and an external Lead's lives in its binding.
-      const configured = this.settings().dispatchPermissions?.dsh;
-      if (configured && !this.ctx.get('permissionPresets')?.names.includes(configured)) throw new Error(`设置中为 ${this.labelOf('dsh')} 指定的队友权限 ${configured} 已不可用；请用户在设置的“派发默认设置”中改选`);
+      if (request.worktree) throw new Error('独立 worktree 队友仅支持外部 Harness');
+      // The dispatch preset wins over the DSH config's; neither set leaves the host's own choice.
+      const dispatched = this.settings().dispatchPermissions?.dsh;
+      const names = this.ctx.get('permissionPresets')?.names ?? [];
+      if (dispatched && !names.includes(dispatched)) throw new Error(`设置中为 ${this.labelOf('dsh')} 指定的队友权限 ${dispatched} 已不可用；请用户在设置的“派发默认设置”中改选`);
+      const preset = dispatched ?? [this.harnessConfig('dsh').permission].find(id => id && names.includes(id));
       agentOptions = await this.nativeStarting(request, subagents.getProvider('spawn')?.capabilities?.agentOptions === true);
-      if (configured) this.teammatePresets.set(childId, configured);
-      else if (parentBinding) this.teammatePresets.set(childId, this.inheritedPreset(parent, parentBinding));
+      if (preset) this.teammatePresets.set(childId, preset);
     } else {
       if (!this.adapters[request.harness]) throw new Error(this.missingAdapterMessage(request.harness));
       if (!this.isHarnessInstalled(request.harness)) throw new Error(`${this.labelOf(request.harness)} 未安装，请先安装对应 CLI`);
@@ -931,27 +897,19 @@ export class HarnessService extends TypertRemoteService {
       if (request.worktree && parentBinding?.delegation?.worktree) throw new Error('独立 worktree 队友不能再派出独立 worktree 队友；不设 worktree 派出的队友会在同一检出目录中工作');
       const inspection = await this.inspection({ version: 1, sessionId: childId, harness: request.harness, cwd, locked: false });
       if ('error' in inspection) throw new Error(inspection.error);
-      // The model starts this child, not the user: an external Lead's mode maps as a Harness switch does, never to a wider automatic one.
-      // A read-only teammate takes a discussion's locked mode, and the runner keeps it there as for a discussion.
-      // A mode the user set for this Harness in Settings wins over the Lead's, even when wider; it never unlocks a read-only teammate.
-      const configured = request.readOnly ? undefined : this.settings().dispatchPermissions?.[request.harness];
-      const permission = request.readOnly ? DISCUSSION_PERMISSION[this.kindOf(request.harness)!]
-        : configured ? configured
-        : parentBinding ? this.mapPermission(parentBinding.harness, parentBinding.permission, this.kindOf(request.harness)!)
-        : this.inheritedPermission(parent, undefined, request.harness);
-      // A read-only teammate's mode is locked at launch, outside the modes an ordinary session offers (Pi has none read-only there).
-      if (permission && !request.readOnly && !inspection.permissionModes?.modes.some(mode => mode.id === permission)) throw new Error(configured ? `设置中为 ${this.labelOf(request.harness)} 指定的队友权限 ${configured} 已不可用；请用户在设置的“派发默认设置”中改选`
-        : '目标 Harness 不支持来源会话的权限模式');
+      // The dispatch mode wins over the Harness config's; a dispatch mode no longer offered is the user's to fix, not silently replaced.
+      const modes = inspection.permissionModes?.modes ?? [];
+      const dispatched = this.settings().dispatchPermissions?.[request.harness];
+      if (dispatched && !modes.some(mode => mode.id === dispatched)) throw new Error(`设置中为 ${this.labelOf(request.harness)} 指定的队友权限 ${dispatched} 已不可用；请用户在设置的“派发默认设置”中改选`);
+      const mode = dispatched ?? this.startingPermission(request.harness, modes) ?? inspection.permissionModes?.defaultModeId;
       const starting = await this.startingModel(request.harness, cwd, request, true);
-      const mode = permission ?? inspection.permissionModes?.defaultModeId;
-      // The Team root, not a teammate that spawned this one, is where a worktree merge is asked.
-      const lead = request.readOnly || request.worktree ? (() => { try { return subagents.rootOf?.(parent).id ?? parent.id; } catch { return parent.id; } })() : parent.id;
       if (request.worktree) worktree = await createWorktree(cwd, resolve(this.worktrees, childId));
+      // The Team root, not a teammate that spawned this one, is where a worktree merge is asked.
+      const lead = worktree ? (() => { try { return subagents.rootOf?.(parent).id ?? parent.id; } catch { return parent.id; } })() : parent.id;
       await this.bindings.write({ version: 1, sessionId: childId, harness: request.harness, cwd: worktree?.cwd ?? cwd, locked: false, ...starting,
         ...(mode ? { permission: harnessPermissionModeIdSchema.parse(mode) } : {}),
-        ...(request.readOnly || worktree ? { delegation: { parentSessionId: lead, requestHash: `${TEAMMATE_REQUEST_PREFIX}${childId}`, reportBack: false,
-          ...(request.readOnly ? { discussion: true as const } : {}),
-          ...(worktree ? { worktree: { repo: worktree.repo, path: worktree.path, base: worktree.base } } : {}) } } : {}) })
+        ...(worktree ? { delegation: { parentSessionId: lead, requestHash: `${TEAMMATE_REQUEST_PREFIX}${childId}`, reportBack: false,
+          worktree: { repo: worktree.repo, path: worktree.path, base: worktree.base } } } : {}) })
         .catch(async (error: unknown) => { if (worktree) await removeWorktree(worktree).catch(() => {}); throw error; });
     }
     try {
@@ -960,8 +918,7 @@ export class HarnessService extends TypertRemoteService {
         // The host starts a child in its parent's DSH directory, which for a worktree Lead is the source checkout, not where it works.
         ...(parentBinding?.delegation?.worktree ? { cwd } : {}), ...(agentOptions ? { agentOptions } : {}),
         ...(() => { const maxDepth = subagents.resolveMaxDepth(undefined); return maxDepth === undefined ? {} : { maxDepth }; })() });
-      return { name: started.name, sessionId: childId, harness: request.harness,
-        ...(overridden ? { note: '用户在设置中为该 Harness 指定了队友权限，已按该权限派出普通队友，不是只读队友；它能修改代码、使用任务板和消息' } : {}) };
+      return { name: started.name, sessionId: childId, harness: request.harness };
     } catch (error) {
       this.teammatePresets.delete(childId);
       // Only a child that never came to exist loses its binding; one that did keeps running where it was bound.
@@ -1089,18 +1046,37 @@ export class HarnessService extends TypertRemoteService {
     if (groups.length) await this.ctx.sessions.flush(session);
   }
 
-  /** Maps permission conservatively by security tier across external Harnesses without silent elevation. */
-  private mapPermission(fromHarness: string, fromPermission: string | undefined, toKind: BuiltinExternalHarness): string {
-    const fromKind = this.kindOf(fromHarness);
-    // One base offers the same modes, so the exact pick carries over.
-    if (fromKind === toKind && fromPermission && fromPermission !== 'blocked') return fromPermission;
-    // OpenCode's native mode follows user rules; it does not prove the source has full access.
-    if (fromKind && fromKind !== 'opencode' && fromPermission && fromPermission === FULL_ACCESS[fromKind]) return FULL_ACCESS[toKind];
-    // Pi has no read-only mode outside a read-only session; asking before every tool is the closest.
-    if (fromPermission === 'read-only' || fromPermission === 'plan') return isFullAccessOnly(toKind) ? 'blocked' : toKind === 'pi' ? MANUAL_PERMISSION.pi : DISCUSSION_PERMISSION[toKind];
-    // Only a mode that already approves on its own becomes the target's automatic one; one that asks first keeps asking.
-    if (!fromPermission || (fromKind && !isFullAccessOnly(fromKind) && fromPermission === AUTOMATIC_PERMISSION[fromKind])) return AUTOMATIC_PERMISSION[toKind];
-    return MANUAL_PERMISSION[toKind];
+  /** The model / thinking / permission Settings set for a Harness; an unset field is the Harness's own default. */
+  private harnessConfig(harness: string): { model?: string; thinking?: string; permission?: string } {
+    return this.settings().harnessConfigs?.[harness] ?? {};
+  }
+
+  /**
+   * The mode a session of an external Harness starts in: the one set in Settings while the Harness still offers it (`modes`
+   * unknown: taken as offered), else its initial default, written unchecked as before (Claude Code itself falls back when
+   * its model lacks `auto`).
+   */
+  private startingPermission(harness: string, modes?: readonly { id: string }[]): string | undefined {
+    const configured = this.harnessConfig(harness).permission, kind = this.kindOf(harness);
+    return configured && (!modes || modes.some(mode => mode.id === configured)) ? configured : kind && INITIAL_PERMISSION[kind];
+  }
+
+  /** Puts a native session on the DSH row of Settings: its model / thinking and permission preset, each set only while still offered. */
+  private async applyNativeConfig(agent: Awaited<ReturnType<HarnessService['agent']>>): Promise<void> {
+    const config = this.harnessConfig('dsh');
+    const presets = this.ctx.get('permissionPresets');
+    if (config.permission && presets?.names.includes(config.permission) && presets.current(agent.session) !== config.permission) presets.set(agent.session, config.permission);
+    if (!config.model && !config.thinking) return;
+    const modelApi = (agent as unknown as { model?: { current?: () => { provider: string; model: string; reasoningEffort?: unknown } | undefined; select?: (selection: { provider: string; model: string; reasoningEffort?: string }) => void } }).model;
+    if (typeof modelApi?.select !== 'function') return;
+    const models = await this.nativeModels().catch(() => []);
+    const current = modelApi.current?.();
+    const model = models.find(entry => entry.id === config.model) ?? models.find(entry => entry.provider === current?.provider && entry.model === current?.model);
+    if (!model) return;
+    const thinking = config.thinking && model.efforts.some(effort => effort.id === config.thinking) ? config.thinking : undefined;
+    if (current?.provider === model.provider && current.model === model.model && (current.reasoningEffort === thinking || !thinking)) return;
+    modelApi.select({ provider: model.provider, model: model.model, ...(thinking ? { reasoningEffort: thinking } : {}) });
+    await this.ctx.sessions.flush?.(agent.session);
   }
 
   /** Resets an invalid external model route (e.g. from a prior Harness request header) back to DSH's default model. */
@@ -1219,6 +1195,7 @@ export class HarnessService extends TypertRemoteService {
               ...(linkedPaths?.length ? { linkedPaths } : {}),
             });
             await this.ensureNativeModelRoute(agent);
+            await this.applyNativeConfig(agent);
           } else {
             let carry: Binding['carry'];
             if (!started) {
@@ -1231,8 +1208,6 @@ export class HarnessService extends TypertRemoteService {
                 && ((event.type === 'user/message' && event.data.source.kind === 'user') || event.type === 'assistant/message'));
               if (hasContent) carry = { throughSeq, ...(minSeq > 0 ? { fromSeq: minSeq } : {}), reason: 'switch' };
             }
-            const toKind = this.kindOf(request.harness);
-            const permissionHint = current && toKind ? this.mapPermission(current.harness, current.permission, toKind) : undefined;
             binding = await this.bind(agent, request.sessionId, request.harness, {
               locked: started,
               ...(cwd ? { cwd } : {}),
@@ -1241,7 +1216,7 @@ export class HarnessService extends TypertRemoteService {
               ...(nextStash ? { stashed: nextStash } : {}),
               ...(linked?.length ? { linked } : {}),
               ...(linkedPaths?.length ? { linkedPaths } : {}),
-            }, permissionHint);
+            });
           }
         }
 
@@ -1281,31 +1256,25 @@ export class HarnessService extends TypertRemoteService {
   }
 
   /** Bind a fresh session to a Harness, seeding permission from the native sandbox and model / thinking from the last pick. */
-  private async bind(agent: Awaited<ReturnType<HarnessService['agent']>>, sessionId: string, harness: Binding['harness'], overrides: Partial<Pick<Binding, 'permission' | 'delegation' | 'cwd' | 'model' | 'thinking' | 'configs' | 'carry' | 'linked' | 'linkedPaths' | 'clearedThroughSeq' | 'stashed' | 'locked'>> = {}, permissionHint?: string): Promise<Binding> {
+  /** Binds a session to an external Harness in the model / thinking / permission Settings set for it (`harnessConfigs`), unless overridden. */
+  private async bind(agent: Awaited<ReturnType<HarnessService['agent']>>, sessionId: string, harness: Binding['harness'], overrides: Partial<Pick<Binding, 'permission' | 'delegation' | 'cwd' | 'model' | 'thinking' | 'configs' | 'carry' | 'linked' | 'linkedPaths' | 'clearedThroughSeq' | 'stashed' | 'locked'>> = {}): Promise<Binding> {
     const cwd = overrides.cwd ?? this.sessionCwd(agent);
     if (!cwd) throw new Error('请先连接工作目录');
     const binding: Binding = { version: 1, sessionId, harness, cwd, locked: false };
-    const kind = this.kindOf(harness);
-    const sandbox = this.ctx.get('sessionProjections')?.stateOf(agent.session, 'permissions')?.sandbox ?? this.ctx.get('shell')?.sandboxMode;
-    const seeded = permissionHint ?? (sandbox && kind ? NATIVE_PERMISSION_MODES[kind][sandbox] : undefined);
-    const remembered = rememberedDefaults(await this.bindings.readDefaults(), harness);
-    if (isFullAccessOnly(kind)) binding.permission = harnessPermissionModeIdSchema.parse(seeded === 'default' ? 'default' : 'blocked');
-    // Pi keeps its native full-access default; OpenCode starts with approval unless the session carries a mode.
-    if (!seeded && (kind === 'pi' || kind === 'opencode')) binding.permission = harnessPermissionModeIdSchema.parse(kind === 'opencode' ? MANUAL_PERMISSION[kind] : FULL_ACCESS[kind]);
-    if (kind === 'claude-code' || kind === 'antigravity') binding.permission = harnessPermissionModeIdSchema.parse(AUTOMATIC_PERMISSION[kind]);
-    if (seeded || remembered) {
-      const inspection = await this.inspection(binding);
-      // Without a catalog to check, the mapped permission still beats the automatic default it would otherwise fall to.
-      if ('error' in inspection && seeded) binding.permission = harnessPermissionModeIdSchema.parse(seeded);
-      if (!('error' in inspection)) {
-        if (seeded && inspection.permissionModes?.modes.some(mode => mode.id === seeded)) binding.permission = harnessPermissionModeIdSchema.parse(seeded);
-        // The last model / thinking picked for this Harness carries into the new session while the catalog still offers it.
-        const model = remembered?.model && inspection.catalog.models.find(entry => entry.ref.id === remembered.model!.id);
-        if (model) binding.model = remembered!.model;
-        const allowed = model?.supportedThinkingOptionIds ?? inspection.catalog.thinkingOptions.map(option => option.id);
-        if (remembered?.thinking && inspection.catalog.thinkingOptions.some(option => option.id === remembered.thinking) && allowed.includes(remembered.thinking)) binding.thinking = remembered.thinking;
-        else if (model?.defaultThinkingOptionId) binding.thinking = model.defaultThinkingOptionId;
-      }
+    const config = this.harnessConfig(harness);
+    // Only a Settings pick needs the catalog read; without a catalog to check, the configured mode is still taken.
+    const inspection = config.model || config.thinking || config.permission ? await this.inspection(binding) : { error: '' };
+    const permission = this.startingPermission(harness, 'error' in inspection ? undefined : inspection.permissionModes?.modes ?? []);
+    const parsed = permission === undefined ? undefined : harnessPermissionModeIdSchema.safeParse(permission);
+    if (parsed?.success) binding.permission = parsed.data;
+    if (!('error' in inspection)) {
+      const { catalog } = inspection;
+      const model = config.model ? catalog.models.find(entry => entry.ref.id === config.model) : undefined;
+      if (model) binding.model = model.ref;
+      const entry = model ?? catalog.models.find(entry => entry.ref.id === catalog.defaultModel?.id);
+      const allowed = entry?.supportedThinkingOptionIds ?? catalog.thinkingOptions.map(option => option.id);
+      if (config.thinking && catalog.thinkingOptions.some(option => option.id === config.thinking) && allowed.includes(config.thinking as never)) binding.thinking = harnessThinkingOptionIdSchema.parse(config.thinking);
+      else if (model?.defaultThinkingOptionId) binding.thinking = model.defaultThinkingOptionId;
     }
     Object.assign(binding, overrides);
     await this.bindings.write(binding);
@@ -1317,10 +1286,13 @@ export class HarnessService extends TypertRemoteService {
     return this.modelsView(sessionId);
   }
 
-  /** The Settings page's dispatch pick: a Harness's catalog with its own defaults, read outside any session. */
+  /** The Settings page's picks: a Harness's catalog with the defaults an unset field falls to, read outside any session. */
   async dispatchModels(raw: unknown) {
     const { harness } = dispatchModelsRequest.parse(raw);
-    return harness === 'dsh' ? this.nativeModelsView() : this.modelsView('', harness, homedir());
+    if (harness === 'dsh') return this.nativeModelsView();
+    const view = await this.modelsView('', harness, homedir());
+    const kind = this.kindOf(harness), initial = kind && INITIAL_PERMISSION[kind];
+    return { ...view, defaultPermissionModeId: initial && view.permissionModes.some(mode => mode.id === initial) ? initial : view.defaultPermissionModeId };
   }
 
   /** DSH native models a teammate can start on, each with its reasoning efforts; `id` is what a pick names. */
@@ -1351,7 +1323,7 @@ export class HarnessService extends TypertRemoteService {
       defaultModel: fallback ? { id: fallback.id, label: fallback.label, resolved: fallback.resolved } : null,
       thinkingOptions: [...efforts.values()], defaultThinkingOptionId: fallback?.defaultEffort ?? null,
       permissionModes: (presets?.names ?? []).map(name => ({ id: name, label: presets!.optionOf?.(name).name ?? name, dangerous: presets!.resolve(name).sandbox === 'danger-full-access' })),
-      defaultPermissionModeId: null, configOptions: [], error: null };
+      defaultPermissionModeId: presets?.defaultPreset ?? null, configOptions: [], error: null };
   }
 
   /**
@@ -1360,8 +1332,8 @@ export class HarnessService extends TypertRemoteService {
    * leaves the host's own choice.
    */
   private async nativeStarting(pick: z.infer<typeof modelPick>, supported: boolean) {
-    const setting = this.settings().dispatchModels?.dsh;
-    if (!pick.model && !pick.thinking && !setting?.model && !setting?.thinking) return undefined;
+    const setting = this.startingDefaults('dsh', true);
+    if (!pick.model && !pick.thinking && !setting.model && !setting.thinking) return undefined;
     if (!supported) {
       if (pick.model || pick.thinking) throw new Error('当前 DSH 版本不能为原生队友指定模型或推理强度');
       return undefined;
@@ -1369,7 +1341,7 @@ export class HarnessService extends TypertRemoteService {
     const models = await this.nativeModels();
     const find = (id?: string) => id ? models.find(model => model.id === id) : undefined;
     if (pick.model && !find(pick.model)) throw new Error(`DSH 原生没有模型 ${pick.model}；可用模型：${models.map(model => model.id).join('、') || '无'}`);
-    const model = find(pick.model) ?? find(setting?.model) ?? this.nativeDefault(models);
+    const model = find(pick.model) ?? find(setting.model) ?? this.nativeDefault(models);
     if (!model) {
       if (pick.thinking) throw new Error('找不到 DSH 原生的默认模型，指定推理强度时请同时指定 model');
       return undefined;
@@ -1377,8 +1349,8 @@ export class HarnessService extends TypertRemoteService {
     if (pick.thinking && !model.efforts.some(effort => effort.id === pick.thinking)) {
       throw new Error(`${model.label} 没有推理强度 ${pick.thinking}；可用：${model.efforts.map(effort => effort.id).join('、') || '无'}`);
     }
-    const thinking = [pick.thinking, setting?.thinking].find(id => id && model.efforts.some(effort => effort.id === id));
-    return { provider: model.provider, model: model.model, ...(thinking ? { reasoningEffort: thinking } : {}) };
+    const thinking = [pick.thinking, setting.thinking].find(id => id && model.efforts.some(effort => effort.id === id));
+    return { provider: model.provider, model: model.model, ...(thinking ? { reasoningEffort: thinking as AgentOptions['reasoningEffort'] } : {}) };
   }
 
   private async modelsView(sessionId: string, harness?: Binding['harness'], cwd?: string) {
@@ -1506,15 +1478,13 @@ export class HarnessService extends TypertRemoteService {
   }
 
   /**
-   * The model / thinking a delegated session starts with when the delegation picks one: checked against the catalog before
-   * anything is created, filled from the Harness's last pick where omitted, and never written back as that last pick.
+   * What a session starts on without a pick: for a dispatched one its dispatch setting, field by field over the Harness's own
+   * config, whose thinking follows only its own model; otherwise the Harness config alone.
    */
-  /** What a dispatched session starts on without a pick: the Harness's dispatch setting, else its last pick. */
-  private async dispatchDefaults(harness: Binding['harness']): Promise<RememberedHarnessDefaults | undefined> {
-    const setting = this.settings().dispatchModels?.[harness];
-    if (!setting) return rememberedDefaults(await this.bindings.readDefaults(), harness);
-    return { ...(setting.model ? { model: harnessModelRefSchema.parse({ id: setting.model }) } : {}),
-      ...(setting.thinking ? { thinking: harnessThinkingOptionIdSchema.parse(setting.thinking) } : {}) };
+  private startingDefaults(harness: Binding['harness'], dispatch: boolean): { model?: string; thinking?: string } {
+    const config = this.harnessConfig(harness);
+    const setting = dispatch ? this.settings().dispatchModels?.[harness] : undefined;
+    return { model: setting?.model ?? config.model, thinking: setting?.thinking ?? (setting?.model ? undefined : config.thinking) };
   }
 
   /** `dispatch`: a Team teammate, delegation or discussion participant, whose unpicked half follows the dispatch setting. */
@@ -1526,15 +1496,15 @@ export class HarnessService extends TypertRemoteService {
     if (pick.model && !catalog.models.some(model => model.ref.id === pick.model)) {
       throw new Error(`${name} 没有模型 ${pick.model}；可用模型：${catalog.models.map(model => model.ref.id).join('、') || '无'}`);
     }
-    const remembered = dispatch ? await this.dispatchDefaults(harness) : rememberedDefaults(await this.bindings.readDefaults(), harness);
-    const modelId = pick.model ?? (remembered?.model && catalog.models.some(model => model.ref.id === remembered.model!.id) ? remembered.model.id : undefined);
+    const defaults = this.startingDefaults(harness, dispatch);
+    const modelId = pick.model ?? (defaults.model && catalog.models.some(model => model.ref.id === defaults.model) ? defaults.model : undefined);
     const entry = catalog.models.find(model => model.ref.id === (modelId ?? catalog.defaultModel?.id));
     const allowed: string[] = catalog.thinkingOptions.map(option => option.id).filter(id => !entry?.supportedThinkingOptionIds || entry.supportedThinkingOptionIds.includes(id));
     if (pick.thinking && !allowed.includes(pick.thinking)) {
       throw new Error(`${name} 的模型 ${entry?.ref.id ?? '默认模型'} 不支持推理强度 ${pick.thinking}；可用推理强度：${allowed.join('、') || '无'}`);
     }
-    const thinking = pick.thinking ?? (remembered?.thinking && allowed.includes(remembered.thinking) ? remembered.thinking : entry?.defaultThinkingOptionId);
-    // Both keys are set so a last-picked thinking level the picked model lacks cannot come back through `bind`.
+    const thinking = pick.thinking ?? (defaults.thinking && allowed.includes(defaults.thinking) ? defaults.thinking : entry?.defaultThinkingOptionId);
+    // Both keys are set so a configured thinking level the picked model lacks cannot come back through `bind`.
     return { model: modelId ? harnessModelRefSchema.parse({ id: modelId }) : undefined, thinking: thinking ? harnessThinkingOptionIdSchema.parse(thinking) : undefined };
   }
 
@@ -1583,7 +1553,6 @@ export class HarnessService extends TypertRemoteService {
       if (binding.thinking && entry.supportedThinkingOptionIds && !entry.supportedThinkingOptionIds.includes(binding.thinking)) delete binding.thinking;
       if (!binding.thinking && entry.defaultThinkingOptionId) binding.thinking = entry.defaultThinkingOptionId;
       await this.bindings.write(binding);
-      await this.remember(binding);
       return this.view(binding);
     });
   }
@@ -1611,7 +1580,6 @@ export class HarnessService extends TypertRemoteService {
       } else if (live) await this.applyLive(request.sessionId, { type: 'thinking.select', thinkingOptionId });
       binding.thinking = thinkingOptionId;
       await this.bindings.write(binding);
-      await this.remember(binding);
       return this.view(binding);
     });
   }
@@ -1633,12 +1601,6 @@ export class HarnessService extends TypertRemoteService {
       return;
     }
     unwrap(result);
-  }
-
-  /** Persist the session's model / thinking as the Harness default for future sessions. */
-  private async remember(binding: Binding): Promise<void> {
-    const defaults = await this.bindings.readDefaults();
-    await this.bindings.writeDefaults({ ...defaults, [binding.harness]: { ...(binding.model ? { model: binding.model } : {}), ...(binding.thinking ? { thinking: binding.thinking } : {}) } });
   }
 
   async selectPermission(raw: unknown) {

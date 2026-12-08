@@ -110,7 +110,7 @@ const zh = {
   commands: '指令',
   linkBrowse: '选择其他目录…', linkHere: '关联此目录', linkUp: '上一级', linkNoFolders: '没有子文件夹', linkTruncated: '文件夹过多，仅显示前 500 个',
   linked: '关联项目', pickLinked: '选择本会话关联的项目', linkedNone: '没有其他已添加的项目', linkedHint: 'Harness 可按当前权限直接读写关联项目的目录，下一轮生效',
-  pickModel: '{harness} 的模型与推理强度', pickDefault: '默认',
+  pickModel: '{harness} 的模型与推理强度', pickDefault: '默认', pickHarnessDefault: 'Harness 默认', pickHostDefault: '宿主默认',
   settingsNav: 'Harness', settingsIntro: '接入 Codex / Claude Code / Antigravity / Pi 的默认行为。修改立即保存到当前 Profile 的配置文件。',
   settingsReadOnly: '当前连接不能修改配置，以下内容只读。', settingsUnavailable: '当前 Profile 没有提供本插件的配置。', settingsReset: '恢复默认', settingsSaved: '已自动保存', settingsSections: '设置分组', settingsNextLaunch: '下次启动生效', settingsWithUnit: '{name}（{unit}）',
   settingsAdvancedTitle: '超时、缓存与上限', settingsAdvancedMeta: '{count} 项 · 一般无需修改', 'unit.Seconds': '秒', 'unit.Minutes': '分钟', 'unit.Chars': '字符', customBase: '{name} 底座',
@@ -118,12 +118,12 @@ const zh = {
   'settingsGroup.sessions': '会话', 'settingsGroup.team': '团队协作', 'settingsGroup.advanced': '高级',
   lastHarness: '沿用上次选择',
   'setting.defaultHarness': '新会话默认 Harness', 'setting.defaultHarness.hint': '新会话首次打开时使用此 Harness；可随时手动切换，已有会话保持原选择。',
-  'setting.builtinHarnesses': '内置 Harness', 'setting.builtinHarnesses.hint': '修改内置 Harness 的显示名称（留空使用默认名称），或关闭开关在切换、默认 Harness 和派发默认模型的选择列表中隐藏它；已在使用它的会话不受影响。默认 Harness 被隐藏时，新会话使用第一个可见项。',
+  'setting.builtinHarnesses': '内置 Harness', 'setting.builtinHarnesses.hint': '修改内置 Harness 的显示名称（留空使用默认名称）；设置新会话或切换到该 Harness 时使用的模型、推理强度和权限（未设置的项使用 Harness 默认，DSH 原生使用宿主默认）；关闭开关可在切换、默认 Harness 和派发默认设置的选择列表中隐藏它，已在使用它的会话不受影响。默认 Harness 被隐藏时，新会话使用第一个可见项。',
   builtinName: '{name} 显示名称', builtinShown: '在选择列表中显示 {name}',
-  'setting.customHarnessOverrides': '自定义 Harness', 'setting.customHarnessOverrides.hint': '修改 customHarnesses 中各项的显示名称和是否在选择列表中显示，保存后立即生效；留空即沿用 YAML。颜色跟随同底座的内置 Harness。',
+  'setting.customHarnessOverrides': '自定义 Harness', 'setting.customHarnessOverrides.hint': '修改 customHarnesses 中各项的显示名称、新会话或切换时使用的模型、推理强度和权限，以及是否在选择列表中显示，保存后立即生效；名称留空即沿用 YAML。颜色跟随同底座的内置 Harness。',
   customHarnessYaml: '新增、删除，以及启动命令、参数、环境变量、配置目录、DSH 外部模型和 OneAPI 额度只能在 YAML 中修改。',
   'setting.idleCloseSeconds': '空闲回收', 'setting.idleCloseSeconds.hint': '会话不在屏幕上且空闲超过该时长后关闭原生进程，下一轮按原生会话恢复；仍有后台任务时保留。',
-  'setting.dispatchModels': '派发默认设置', 'setting.dispatchModels.hint': '关闭后 Lead 不能派出该 Harness 的队友。开启时，队友未指定模型就使用这里的选择，未设置的外部 Harness 沿用上次的选择，DSH 原生使用宿主默认模型；队友按这里的权限启动，可以比 Lead 更宽，Lead 要求只读时也按这里的权限派出普通队友；未设置时跟随 Lead，只读队友保持只读。', pickLast: '沿用上次选择', menuPermission: '权限', pickLead: '跟随 Lead', 'preset.read-only': '只读', 'preset.workspace-write': '工作区可写', 'preset.danger-full-access': '完全访问', dispatchEnabled: '允许派出 {name}',
+  'setting.dispatchModels': '派发默认设置', 'setting.dispatchModels.hint': '关闭后 Lead 不能派出该 Harness 的队友。开启时，队友未指定模型就使用这里的模型和推理强度，并按这里的权限启动；未设置的项跟随上方该 Harness 的设置。', menuPermission: '权限', pickHarness: '跟随 Harness 设置', 'preset.read-only': '只读', 'preset.workspace-write': '工作区可写', 'preset.danger-full-access': '完全访问', dispatchEnabled: '允许派出 {name}',
   'setting.progressFeedback': '注入进展反馈说明', 'setting.progressFeedback.hint': '要求外部 Harness（Codex、Claude Code、Antigravity、Pi、OpenCode）在执行过程中用中文汇报进展。',
   'setting.progressFeedbackText': '进展反馈说明', 'setting.progressFeedbackText.hint': '作为系统说明交给新启动的原生会话，不进入用户消息。',
   'setting.requestTimeoutSeconds': 'ACP 请求超时', 'setting.requestTimeoutSeconds.hint': '新建会话、切换模型等单次请求的等待上限，不限制对话轮次本身。',
@@ -176,7 +176,7 @@ const en: Record<keyof typeof zh,string> = {
   commands:'Commands',
   linkBrowse:'Choose another folder…', linkHere:'Link this folder', linkUp:'Parent folder', linkNoFolders:'No subfolders', linkTruncated:'Too many folders; showing the first 500',
   linked:'Linked projects', pickLinked:'Choose the projects linked to this session', linkedNone:'No other projects added', linkedHint:'The Harness can read and write linked project directories under the current permission mode, from the next turn',
-  pickModel:'{harness} model and effort', pickDefault:'Default',
+  pickModel:'{harness} model and effort', pickDefault:'Default', pickHarnessDefault:'Harness default', pickHostDefault:'Host default',
   settingsNav:'Harness', settingsIntro:'Defaults for Codex, Claude Code, Antigravity, and Pi. Changes save to this profile\'s configuration at once.',
   settingsReadOnly:'This connection cannot change configuration; the values below are read-only.', settingsUnavailable:'This profile does not serve the plugin\'s configuration.', settingsReset:'Reset', settingsSaved:'Saved automatically', settingsSections:'Setting groups', settingsNextLaunch:'Applies on next start', settingsWithUnit:'{name} ({unit})',
   settingsAdvancedTitle:'Timeouts, caches and limits', settingsAdvancedMeta:'{count} settings · rarely changed', 'unit.Seconds':'s', 'unit.Minutes':'min', 'unit.Chars':'chars', customBase:'{name} based',
@@ -184,12 +184,12 @@ const en: Record<keyof typeof zh,string> = {
   'settingsGroup.sessions':'Sessions', 'settingsGroup.team':'Teamwork', 'settingsGroup.advanced':'Advanced',
   lastHarness: 'Use last selection',
   'setting.defaultHarness':'Default Harness for new sessions', 'setting.defaultHarness.hint':'Used when a new session first opens. You can switch manually; existing sessions keep their selection.',
-  'setting.builtinHarnesses':'Built-in Harnesses', 'setting.builtinHarnesses.hint':'Rename a built-in Harness (empty keeps the default name), or switch it off to hide it from the switcher, default Harness and dispatch model choices; sessions already using it are unaffected. A hidden default makes new sessions start on the first visible one.',
+  'setting.builtinHarnesses':'Built-in Harnesses', 'setting.builtinHarnesses.hint':'Rename a built-in Harness (empty keeps the default name); set the model, effort and permissions a new session or a switch to it starts in (unset uses the Harness default, the host default for DSH native); or switch it off to hide it from the switcher, default Harness and dispatch choices, leaving sessions already using it unaffected. A hidden default makes new sessions start on the first visible one.',
   builtinName:'{name} display name', builtinShown:'Show {name} in choices',
-  'setting.customHarnessOverrides':'Custom Harnesses', 'setting.customHarnessOverrides.hint':'Change the display name and visibility of each customHarnesses entry; changes apply at once, and empty keeps the YAML name. The color follows the built-in Harness of the same kind.',
+  'setting.customHarnessOverrides':'Custom Harnesses', 'setting.customHarnessOverrides.hint':'Change the display name of each customHarnesses entry, the model, effort and permissions a new session or a switch starts in, and its visibility; changes apply at once, and an empty name keeps the YAML one. The color follows the built-in Harness of the same kind.',
   customHarnessYaml:'Adding or removing entries, and their command, args, env, config directory, DSH external models and OneAPI quota, stay YAML-only.',
   'setting.idleCloseSeconds':'Idle close', 'setting.idleCloseSeconds.hint':'An off-screen session idle this long closes its native process and resumes on the next turn; background tasks keep it open.',
-  'setting.dispatchModels':'Dispatch defaults', 'setting.dispatchModels.hint':'A Lead cannot dispatch a Harness switched off. When on, teammates started without a model pick use this one, and an external Harness left unset keeps its last pick while DSH native uses the host default; teammates start in the permission set here, which may be wider than the Lead\'s, and a Lead asking for read-only gets an ordinary teammate in it; unset, they follow the Lead and read-only ones stay read-only.', pickLast:'Last pick', menuPermission:'Permissions', pickLead:'Follow Lead', 'preset.read-only':'Read only', 'preset.workspace-write':'Workspace write', 'preset.danger-full-access':'Full access', dispatchEnabled:'Allow dispatching {name}',
+  'setting.dispatchModels':'Dispatch defaults', 'setting.dispatchModels.hint':'A Lead cannot dispatch a Harness switched off. When on, teammates started without a model pick use the model and effort here and start in the permissions here; anything unset follows that Harness\'s setting above.', menuPermission:'Permissions', pickHarness:'Follow Harness setting', 'preset.read-only':'Read only', 'preset.workspace-write':'Workspace write', 'preset.danger-full-access':'Full access', dispatchEnabled:'Allow dispatching {name}',
   'setting.progressFeedback':'Progress feedback contract', 'setting.progressFeedback.hint':'Asks external Harnesses (Codex, Claude Code, Antigravity, Pi, OpenCode) to report progress in Chinese while they work.',
   'setting.progressFeedbackText':'Contract text', 'setting.progressFeedbackText.hint':'Given to newly started native sessions as system instructions, never as a user message.',
   'setting.requestTimeoutSeconds':'ACP request timeout', 'setting.requestTimeoutSeconds.hint':'Limit for one request such as a new session or a model switch; turns themselves are not limited.',
@@ -608,8 +608,12 @@ const refreshAvailable = (remote: Api) => {
   if (typeof remote.availableHarnesses === 'function') void value(remote.availableHarnesses({})).then(next => setKnownAvailableHarnesses(next), () => {});
   if (typeof remote.harnessCatalog === 'function') void value(remote.harnessCatalog({})).then(next => setKnownHarnessCatalog(next), () => {});
 };
-/** "model · effort" field for one dispatch setting (its row names the Harness), with the seat's two-level menu. */
-function DispatchPick({ harness, pick, load, disabled, onChange, inherit, permission, t }: { harness: State['harness']; pick: NonNullable<Picks[Target]>; load?: (harness: State['harness']) => Promise<Models>; disabled: boolean; inherit?: { active: boolean; select: () => void };
+/**
+ * "model · effort · permission" field for one Harness setting (its row names the Harness), with the seat's two-level menu.
+ * `unset` names what an unset field follows; without it, an unset field is the catalog's default, named beside it and called
+ * `defaultLabel` (a Harness mode may itself be called "Default").
+ */
+function DispatchPick({ harness, pick, load, disabled, onChange, unset, defaultLabel, permission, t }: { harness: State['harness']; pick: NonNullable<Picks[Target]>; load?: (harness: State['harness']) => Promise<Models>; disabled: boolean; unset?: string; defaultLabel?: string;
   onChange: (pick: NonNullable<Picks[Target]>) => void; permission?: { value?: string; select: (id?: string) => void }; t: T }) {
   useHarnessCatalog();
   const [open, setOpen] = useState(false);
@@ -628,7 +632,8 @@ function DispatchPick({ harness, pick, load, disabled, onChange, inherit, permis
   }, [open, catalog, load, harness]);
   const name = harnessLabel(harness, t);
   const model = catalog?.models.find(entry => entry.id === pick.model);
-  const modelLabel = inherit?.active ? t('pickLast') : pick.model ? model?.label ?? pick.model : t('pickDefault');
+  const defaultWord = defaultLabel ?? t('pickDefault');
+  const modelLabel = pick.model ? model?.label ?? pick.model : unset ?? defaultWord;
   // Without a pick the session starts on the catalog's default, so its thinking levels and default level are the ones offered.
   const effective = model ?? catalog?.models.find(entry => entry.id === catalog.defaultModel?.id);
   const efforts = (catalog?.thinkingOptions ?? []).filter(option => !effective?.thinkingOptionIds || effective.thinkingOptionIds.includes(option.id));
@@ -636,7 +641,7 @@ function DispatchPick({ harness, pick, load, disabled, onChange, inherit, permis
   const defaultModel = catalog?.defaultModel?.label;
   const defaultEffort = efforts.find(option => option.id === catalog?.defaultThinkingOptionId);
   const defaultEffortText = defaultEffort && effortLabel(t, defaultEffort.id, defaultEffort.label);
-  const withDefault = (value?: string) => value ? `${t('pickDefault')} · ${value}` : t('pickDefault');
+  const withDefault = (value?: string) => unset ?? (value ? `${defaultWord} · ${value}` : defaultWord);
   const choose = (next: NonNullable<Picks[Target]>) => { onChange(next); close(); };
   // A Harness offering one mode (full access only) or none has no permission to pick.
   const modes = catalog?.permissionModes ?? [];
@@ -645,6 +650,8 @@ function DispatchPick({ harness, pick, load, disabled, onChange, inherit, permis
   const permissionName = (id: string, fallback: string) => harness === 'dsh' ? nativePresetLabel(t, id, fallback)
     : harnessKind(harness) === 'pi' && id === 'default' ? t('mode.agent-full-access') : modeLabel(t, id, fallback);
   const permissionText = permission?.value ? permissionName(permission.value, modes.find(mode => mode.id === permission.value)?.label ?? permission.value) : undefined;
+  const defaultMode = modes.find(mode => mode.id === catalog?.defaultPermissionModeId);
+  const defaultPermissionText = defaultMode && permissionName(defaultMode.id, defaultMode.label);
   return <div ref={root} className="hp-anchor">
     <button type="button" className="hp-chip" aria-label={t('pickModel', { harness: name })} aria-haspopup="menu" aria-expanded={open}
       title={`${name} · ${modelLabel}${effortText ? ` · ${effortText}` : ''}${permissionText ? ` · ${permissionText}` : ''}`} disabled={disabled} onClick={() => { if (open) close(); else setOpen(true); }}>
@@ -655,9 +662,9 @@ function DispatchPick({ harness, pick, load, disabled, onChange, inherit, permis
     </button>
     {open && <div className="hp-menu hp-menu-left" role="menu" aria-label={t('pickModel', { harness: name })} aria-busy={!catalog}>
       {pane === 'root' && <>
-        <Cell label={t('menuModel')} value={pick.model || inherit?.active ? modelLabel : withDefault(defaultModel)} onClick={() => setPane('model')} />
-        {(!catalog || efforts.length > 0) && <Cell label={t('menuEffort')} value={inherit?.active ? t('pickLast') : effortText ?? withDefault(defaultEffortText)} onClick={() => setPane('effort')} />}
-        {offersPermission && <Cell label={t('menuPermission')} value={permissionText ?? t('pickLead')} onClick={() => setPane('permission')} />}
+        <Cell label={t('menuModel')} value={pick.model ? modelLabel : withDefault(defaultModel)} onClick={() => setPane('model')} />
+        {(!catalog || efforts.length > 0) && <Cell label={t('menuEffort')} value={effortText ?? withDefault(defaultEffortText)} onClick={() => setPane('effort')} />}
+        {offersPermission && <Cell label={t('menuPermission')} value={permissionText ?? withDefault(defaultPermissionText)} onClick={() => setPane('permission')} />}
       </>}
       {pane !== 'root' && <>
         <button type="button" role="menuitem" className="hp-cell" onClick={() => setPane('root')}><span className="hp-cell-back"><Back /></span><span className="hp-cell-label">{t(pane === 'model' ? 'menuModel' : pane === 'effort' ? 'menuEffort' : 'menuPermission')}</span></button>
@@ -666,8 +673,7 @@ function DispatchPick({ harness, pick, load, disabled, onChange, inherit, permis
         {catalog?.error && <div className="hp-error"><span>{catalog.error}</span><button type="button" className="hp-retry" onClick={() => setCatalog(undefined)}>{t('retry')}</button></div>}
       </>}
       {pane === 'model' && catalog && !catalog.error && <>
-        {inherit && <Option label={t('pickLast')} selected={inherit.active} onClick={() => { inherit.select(); close(); }} />}
-        <Option label={t('pickDefault')} hint={defaultModel} selected={!inherit?.active && !pick.model} onClick={() => choose({ ...pick, model: undefined })} />
+        <Option label={unset ?? defaultWord} hint={unset ? undefined : defaultModel} selected={!pick.model} onClick={() => choose({ ...pick, model: undefined })} />
         {catalog.models.map(entry => <Option key={entry.id} label={entry.label} hint={!['ducc', 'ducx'].includes(harness) && entry.resolved && entry.resolved !== entry.label ? entry.resolved : undefined} selected={entry.id === pick.model}
           status={<ModelStatusIndicator status={entry.modelStatus} t={t} />}
           billing={entry.billingMultiplier != null ? t('billingMultiplier', { value: `${entry.billingMultiplier}×` }) : undefined}
@@ -675,11 +681,11 @@ function DispatchPick({ harness, pick, load, disabled, onChange, inherit, permis
           onClick={() => choose({ model: entry.id, thinking: pick.thinking && (!entry.thinkingOptionIds || entry.thinkingOptionIds.includes(pick.thinking)) ? pick.thinking : undefined })} />)}
       </>}
       {pane === 'effort' && catalog && !catalog.error && <>
-        <Option label={t('pickDefault')} hint={defaultEffortText} selected={!inherit?.active && !pick.thinking} onClick={() => choose({ ...pick, thinking: undefined })} />
+        <Option label={unset ?? defaultWord} hint={unset ? undefined : defaultEffortText} selected={!pick.thinking} onClick={() => choose({ ...pick, thinking: undefined })} />
         {efforts.map(option => <Option key={option.id} label={effortLabel(t, option.id, option.label)} selected={option.id === pick.thinking} onClick={() => choose({ ...pick, thinking: option.id })} />)}
       </>}
       {pane === 'permission' && permission && catalog && !catalog.error && <>
-        <Option label={t('pickLead')} selected={!permission.value} onClick={() => { permission.select(undefined); close(); }} />
+        <Option label={unset ?? defaultWord} hint={unset ? undefined : defaultPermissionText} selected={!permission.value} onClick={() => { permission.select(undefined); close(); }} />
         {modes.map(mode => <Option key={mode.id} icon={<Shield kind={shieldKind(mode.id, mode.dangerous)} />} label={permissionName(mode.id, mode.label)} selected={mode.id === permission.value}
           onClick={() => { permission.select(mode.id); close(); }} />)}
       </>}
@@ -687,8 +693,8 @@ function DispatchPick({ harness, pick, load, disabled, onChange, inherit, permis
   </div>;
 }
 /**
- * One row per external Harness, shaped like the built-in list: its dispatch pick (no entry keeps its last pick) and whether a
- * Lead may dispatch it at all. Switching off keeps the pick for when it is switched back on.
+ * One row per Harness, shaped like the built-in list: its dispatch pick (an unset field follows the Harness's own config) and
+ * whether a Lead may dispatch it at all. Switching off keeps the pick for when it is switched back on.
  */
 function DispatchModelEditor({ available, value, permissions, load, disabled, onChange, onPermissionChange, t }: { available: readonly State['harness'][]; value: NonNullable<Settings['dispatchModels']>;
   permissions: NonNullable<Settings['dispatchPermissions']>; load?: (harness: State['harness']) => Promise<Models>; disabled: boolean; onChange: (next: NonNullable<Settings['dispatchModels']>) => void;
@@ -698,20 +704,20 @@ function DispatchModelEditor({ available, value, permissions, load, disabled, on
     const entry = value[harness];
     const { disabled: off, ...picked } = entry ?? {};
     const pick = { ...(picked.model ? { model: picked.model } : {}), ...(picked.thinking ? { thinking: picked.thinking } : {}) };
-    // An entry holding nothing but the switch keeps the last pick.
-    const inherited = !entry || (!!off && !picked.model && !picked.thinking);
     const { [harness]: _, ...rest } = value;
+    // An entry holding nothing is left out, so an unset row leaves no trace in the profile.
+    const save = (next: { model?: string; thinking?: string; disabled?: boolean }) => {
+      const kept = { ...(next.model ? { model: next.model } : {}), ...(next.thinking ? { thinking: next.thinking } : {}), ...(next.disabled ? { disabled: true } : {}) };
+      onChange(Object.keys(kept).length ? { ...rest, [harness]: kept } : rest);
+    };
     const name = harnessLabel(harness, t), kind = harnessKind(harness);
     return <div key={harness} className="hp-set-builtin">
       <span className="hp-set-builtin-id" title={harness}><span className="hp-set-dot" style={{ background: kind ? logos[kind].color : undefined }} aria-hidden /><span className="hp-set-builtin-name">{name}</span></span>
       <span className="hp-set-builtin-edit">
-        <DispatchPick harness={harness} pick={pick} load={load} disabled={disabled || !!off} t={t}
-          // DSH remembers no last pick: unset is the host's default, which is the Default option.
-          inherit={harness === 'dsh' ? undefined : { active: inherited, select: () => onChange(rest) }}
+        <DispatchPick harness={harness} pick={pick} load={load} disabled={disabled || !!off} t={t} unset={t('pickHarness')}
           permission={{ value: permissions[harness], select: id => { const { [harness]: _, ...others } = permissions; onPermissionChange(id ? { ...others, [harness]: id } : others); } }}
-          onChange={next => onChange({ ...value, [harness]: { ...(next.model ? { model: next.model } : {}), ...(next.thinking ? { thinking: next.thinking } : {}) } })} />
-        <Toggle checked={!off} label={t('dispatchEnabled', { name })} disabled={disabled}
-          onChange={on => onChange(on ? (inherited ? rest : { ...value, [harness]: picked }) : { ...value, [harness]: { ...picked, disabled: true } })} />
+          onChange={next => save({ ...next, ...(off ? { disabled: true } : {}) })} />
+        <Toggle checked={!off} label={t('dispatchEnabled', { name })} disabled={disabled} onChange={on => save({ ...pick, ...(on ? {} : { disabled: true }) })} />
       </span>
     </div>;
   })}</div>;
@@ -1389,10 +1395,27 @@ function DraftInput({ value, label, numeric, multiline, disabled, placeholder, o
 function Toggle({ checked, label, disabled, onChange }: { checked: boolean; label: string; disabled: boolean; onChange: (checked: boolean) => void }) {
   return <button type="button" role="switch" aria-checked={checked} aria-label={label} className="hp-switch" disabled={disabled} onClick={() => onChange(!checked)}><span className="hp-switch-thumb" /></button>;
 }
+type HarnessConfigs = NonNullable<Settings['harnessConfigs']>;
+/** The model / effort / permission a Harness's sessions start in; an unset field is the Harness's default, named beside it. */
+function HarnessConfigPick({ harness, value, load, disabled, onChange, t }: { harness: State['harness']; value: HarnessConfigs; load?: (harness: State['harness']) => Promise<Models>; disabled: boolean;
+  onChange: (next: HarnessConfigs) => void; t: T }) {
+  const entry = value[harness] ?? {};
+  const save = (patch: { model?: string; thinking?: string; permission?: string }) => {
+    const next = { ...entry, ...patch };
+    const kept = { ...(next.model ? { model: next.model } : {}), ...(next.thinking ? { thinking: next.thinking } : {}), ...(next.permission ? { permission: next.permission } : {}) };
+    const { [harness]: _, ...rest } = value;
+    onChange(Object.keys(kept).length ? { ...rest, [harness]: kept } : rest);
+  };
+  return <DispatchPick harness={harness} load={load} disabled={disabled} t={t} defaultLabel={t(harness === 'dsh' ? 'pickHostDefault' : 'pickHarnessDefault')}
+    pick={{ ...(entry.model ? { model: entry.model } : {}), ...(entry.thinking ? { thinking: entry.thinking } : {}) }}
+    permission={{ value: entry.permission, select: id => save({ permission: id }) }}
+    onChange={next => save({ model: next.model, thinking: next.thinking })} />;
+}
 type BuiltinHarnessSettings = NonNullable<Settings['builtinHarnesses']>;
-/** One line per built-in Harness: its display name (empty keeps the default) and whether pickers offer it. */
-function BuiltinHarnessEditor({ value, available, disabled, t, onChange }: { value: BuiltinHarnessSettings; available: readonly State['harness'][]; disabled: boolean; t: T; onChange: (next: BuiltinHarnessSettings) => void }) {
-  return <div className="hp-set-builtins">{ALL_HARNESSES.map(id => {
+/** One line per built-in Harness: its display name (empty keeps the default), what its sessions start in, and whether pickers offer it. */
+function BuiltinHarnessEditor({ value, available, disabled, t, onChange, configs, load, onConfigChange }: { value: BuiltinHarnessSettings; available: readonly State['harness'][]; disabled: boolean; t: T; onChange: (next: BuiltinHarnessSettings) => void;
+  configs: HarnessConfigs; load?: (harness: State['harness']) => Promise<Models>; onConfigChange: (next: HarnessConfigs) => void }) {
+  return <div className="hp-set-builtins hp-dispatch">{ALL_HARNESSES.map(id => {
     const key = id as keyof BuiltinHarnessSettings;
     const entry = value[key] ?? {};
     const name = id === 'dsh' ? t('native') : BUILTIN_HARNESS_META.find(item => item.id === id)!.label;
@@ -1407,6 +1430,7 @@ function BuiltinHarnessEditor({ value, available, disabled, t, onChange }: { val
       <span className="hp-set-builtin-id"><span className="hp-set-dot" style={{ background: logos[id as HarnessMeta['kind']].color }} aria-hidden /><span className="hp-set-builtin-name">{name}</span></span>
       <span className="hp-set-builtin-edit">
         <DraftInput value={entry.label ?? ''} placeholder={name} label={t('builtinName', { name })} disabled={disabled} onCommit={draft => update({ label: draft.trim() })} />
+        <HarnessConfigPick harness={id} value={configs} load={load} disabled={disabled} t={t} onChange={onConfigChange} />
         <Toggle checked={!entry.hidden} label={t('builtinShown', { name })} disabled={disabled || lastShown} onChange={shown => update({ hidden: !shown })} />
       </span>
     </div>;
@@ -1415,8 +1439,9 @@ function BuiltinHarnessEditor({ value, available, disabled, t, onChange }: { val
 type CustomHarnessOverrides = NonNullable<Settings['customHarnessOverrides']>;
 type CustomHarnessOverride = CustomHarnessOverrides[string];
 /** One line per custom Harness, shaped like a built-in one; its color follows its kind, and everything else stays in YAML. */
-function CustomHarnessEditor({ catalog, value, available, disabled, t, onChange }: { catalog: readonly HarnessMeta[]; value: CustomHarnessOverrides; available: readonly State['harness'][]; disabled: boolean; t: T; onChange: (next: CustomHarnessOverrides) => void }) {
-  return <div className="hp-set-builtins">{catalog.flatMap(item => item.custom ? [{ id: item.id, kind: item.kind, yaml: item.custom }] : []).map(({ id, kind, yaml }) => {
+function CustomHarnessEditor({ catalog, value, available, disabled, t, onChange, configs, load, onConfigChange }: { catalog: readonly HarnessMeta[]; value: CustomHarnessOverrides; available: readonly State['harness'][]; disabled: boolean; t: T; onChange: (next: CustomHarnessOverrides) => void;
+  configs: HarnessConfigs; load?: (harness: State['harness']) => Promise<Models>; onConfigChange: (next: HarnessConfigs) => void }) {
+  return <div className="hp-set-builtins hp-dispatch">{catalog.flatMap(item => item.custom ? [{ id: item.id, kind: item.kind, yaml: item.custom }] : []).map(({ id, kind, yaml }) => {
     const entry: CustomHarnessOverride = value[id] ?? {};
     const name = yaml.label;
     // Only what differs from the YAML entry is written, so a field set back to its YAML value leaves no override; fields an older
@@ -1433,6 +1458,7 @@ function CustomHarnessEditor({ catalog, value, available, disabled, t, onChange 
         <span className="hp-set-base">{t('customBase', { name: BUILTIN_HARNESS_META.find(item => item.kind === kind)?.label ?? kind })}</span></span>
       <span className="hp-set-builtin-edit">
         <DraftInput value={entry.label ?? ''} placeholder={name} label={t('builtinName', { name })} disabled={disabled} onCommit={draft => update({ label: draft.trim() })} />
+        <HarnessConfigPick harness={id} value={configs} load={load} disabled={disabled} t={t} onChange={onConfigChange} />
         <Toggle checked={!entry.hidden} label={t('builtinShown', { name })} disabled={disabled || lastShown} onChange={shown => update({ hidden: !shown })} />
       </span>
     </div>;
@@ -1510,8 +1536,10 @@ export function HarnessSettingsSection({ useHarnessSettings, form, loadAvailable
         options={[{ value: 'last', label: t('lastHarness') }, ...defaultOptions.map(id => ({ value: id, label: harnessLabel(id, t) }))]}
         onChange={next => settle('defaultHarness', form.set('defaultHarness', next))} />)}
       {row('builtinHarnesses', <BuiltinHarnessEditor value={value.builtinHarnesses ?? {}} available={available} disabled={disabled} t={t}
+        configs={value.harnessConfigs ?? {}} load={loadDispatchModels} onConfigChange={next => settle('builtinHarnesses', form.set('harnessConfigs', next))}
         onChange={next => settle('builtinHarnesses', form.set('builtinHarnesses', next).then((ok: boolean) => { if (ok) refreshHarnesses(); return ok; }))} />, 'wide')}
       {catalog.some(item => item.custom) && row('customHarnessOverrides', <CustomHarnessEditor catalog={catalog} value={value.customHarnessOverrides ?? {}} available={available} disabled={disabled} t={t}
+        configs={value.harnessConfigs ?? {}} load={loadDispatchModels} onConfigChange={next => settle('customHarnessOverrides', form.set('harnessConfigs', next))}
         onChange={next => settle('customHarnessOverrides', form.set('customHarnessOverrides', next).then((ok: boolean) => { if (ok) refreshHarnesses(); return ok; }))} />, 'wide',
         <p className="hp-set-note"><Info />{t('customHarnessYaml')}</p>)}
       {row('idleCloseSeconds', number('idleCloseSeconds'))}
@@ -1874,6 +1902,7 @@ ${nativeContextColors}
 .hp-set-base{flex:none;padding:0 6px;border:.5px solid var(--dsw-alias-border-l4);border-radius:6px;color:var(--dsw-alias-label-tertiary);font-size:11px;line-height:18px;white-space:nowrap}
 .hp-set-builtin-edit{display:flex;flex:1 1 260px;align-items:center;gap:8px;min-width:0}
 .hp-set-control .hp-set-builtin input{flex:1 1 auto;width:auto;min-width:0;height:36px;padding:0 10px;border-radius:8px}
+.hp-set-builtin input+.hp-anchor,.hp-set-builtin input:has(+.hp-anchor){flex:1 1 0}
 .hp-set-note{display:flex;align-items:flex-start;gap:8px;margin:0;font-size:12px;line-height:18px;color:var(--dsw-alias-label-tertiary)}.hp-set-note svg{flex:none;margin-top:2px}
 .hp-switch{box-sizing:border-box;position:relative;flex:0 0 auto;width:44px;height:26px;padding:3px;border:0;border-radius:13px;background:var(--dsw-alias-border-l3);cursor:pointer}
 .hp-switch::before{content:'';position:absolute;inset:-9px -4px}
@@ -1895,7 +1924,7 @@ ${nativeContextColors}
 .hp-set-row.hp-set-warn{margin-top:18px;padding:12px 14px;border:.5px solid color-mix(in srgb,var(--dsw-alias-state-warn-primary) 40%,transparent);border-radius:12px;background:var(--dsw-alias-state-warn-tertiary)}
 @media(max-width:600px){.hp-set-row:not(:has(>.hp-set-control>.hp-switch)) .hp-set-control{margin-left:0}.hp-set-menu{left:0;right:auto}}
 /* Phone (host settings breakpoint): the group nav sticks to the top of the host's scrolling options pane (bg-layer-2) so jumps stay reachable on the long page. */
-@media(max-width:767px){.hp-set-nav{position:sticky;top:0;z-index:2;margin:-4px 0 -8px;padding:8px 0;background:var(--dsw-alias-bg-layer-2)}.hp-set-group{scroll-margin-top:72px}}
+@media(max-width:767px){.hp-set-builtin-edit:has(input+.hp-anchor){flex-wrap:wrap}.hp-set-builtin input+.hp-anchor{order:1;flex-basis:100%}.hp-set-nav{position:sticky;top:0;z-index:2;margin:-4px 0 -8px;padding:8px 0;background:var(--dsw-alias-bg-layer-2)}.hp-set-group{scroll-margin-top:72px}}
 /* Touch: 44px targets, and 16px fields so iOS does not zoom on focus (host Input does the same). */
 @media(pointer:coarse){.hp-set-nav button,.hp-set-control .hp-dispatch .hp-chip,.hp-set-select,.hp-set-unit,.hp-set-control .hp-set-builtin input{height:44px}.hp-set-menu .hp-option{min-height:44px}.hp-set-control input,.hp-set-control textarea,.hp-set-select{font-size:16px}.hp-set-control textarea{line-height:24px}.hp-set-reset::before{content:'';position:absolute;inset:-12px -6px}}
 @media(prefers-reduced-motion:reduce){.hp-switch-thumb{transition:none}}

@@ -6,11 +6,14 @@ import {join} from 'node:path';
 import {Context,Service} from '@deepseek-ai/cordis';
 import Typert from '@deepseek-ai/dsh-typert-registry';
 import {HarnessService,inject} from '../dist/dsh.js';
+import {defaultSettings} from '../dist/settings.js';
 
-test('new Codex and Claude sessions default to automatic approval without widening inherited or chosen permissions',async()=>{
+// The native sandbox no longer maps across: a session starts in its Harness's Settings permission, else the initial default.
+test('new sessions start in the permission set for their Harness, else its initial default, never one mapped from the native sandbox',async()=>{
  const root=await mkdtemp(join(tmpdir(),'dsh-harness-permission-default-'));
  const ctx=new Context();
- const agents=Object.fromEntries(['codex','claude','full','readonly'].map(id=>[id,{
+ let configs={};
+ const agents=Object.fromEntries(['codex','claude','full','readonly','set','gone'].map(id=>[id,{
   id,status:'idle',inbox:{nextTurn:[],nextStep:[]},session:{header:{cwd:root,sandbox:id==='full'?'danger-full-access':id==='readonly'?'read-only':'workspace-write'},snapshotEvents:()=>[]}
  }]));
  class NativeCommands extends Service {
@@ -28,12 +31,17 @@ test('new Codex and Claude sessions default to automatic approval without wideni
   ctx.provide('attachments',{});ctx.provide('fileUploads',{});
   await ctx.plugin({inject,apply(scope){new HarnessService(scope,root,{
    codex:{inspect:async()=>inspect('codex'),async close(){}},'claude-code':{inspect:async()=>inspect('claude-code'),async close(){}}
-  });}});
+  },()=>({...defaultSettings(),harnessConfigs:configs}));}});
   const h=ctx.harness;
   assert.equal((await h.select({sessionId:'codex',harness:'codex'})).permission,'agent');
   assert.equal((await h.select({sessionId:'claude',harness:'claude-code'})).permission,'auto');
-  assert.equal((await h.select({sessionId:'full',harness:'claude-code'})).permission,'bypassPermissions');
-  assert.equal((await h.select({sessionId:'readonly',harness:'codex'})).permission,'read-only');
+  assert.equal((await h.select({sessionId:'full',harness:'claude-code'})).permission,'auto');
+  assert.equal((await h.select({sessionId:'readonly',harness:'codex'})).permission,'agent');
+  configs={codex:{permission:'agent-full-access'}};
+  assert.equal((await h.select({sessionId:'set',harness:'codex'})).permission,'agent-full-access');
+  // A mode the Harness no longer offers falls back to the initial default.
+  configs={'claude-code':{permission:'gone'}};
+  assert.equal((await h.select({sessionId:'gone',harness:'claude-code'})).permission,'auto');
   assert.equal((await h.selectPermission({sessionId:'claude',permission:'default'})).permission,'default');
   assert.equal((await h.state({sessionId:'claude'})).permission,'default');
  }finally{await ctx.fiber.dispose();await rm(root,{recursive:true,force:true});}
@@ -164,7 +172,8 @@ test('thinking selection validates against the catalog, persists, and quota read
    if(id==='gone')throw new Error('not found');
    return {events:id==='child'?childEvents:[],inheritedEventCount:id==='child'?1:0,header:{createdAt:Date.parse('2026-01-02T03:00:00.000Z')},projections:completions[id],[Symbol.dispose](){}};
   }});
-  await ctx.plugin({inject,apply(scope){new HarnessService(scope,root,{codex:adapter,'claude-code':adapter});}});
+  let configs={};
+  await ctx.plugin({inject,apply(scope){new HarnessService(scope,root,{codex:adapter,'claude-code':adapter},()=>({...defaultSettings(),harnessConfigs:configs}));}});
   const h=ctx.harness;
   // The Agent card's cold task ends, in one call: an unreadable Session or one without the projection is left out.
   assert.deepEqual(await h.completions({sessionIds:['child','bound','gone','started']}),{child:42,bound:null});
@@ -177,10 +186,10 @@ test('thinking selection validates against the catalog, persists, and quota read
     startedAt:'2026-01-02T03:00:00.000Z',updatedAt:'2026-01-02T03:00:00.000Z',finishedAt:null,entries:[]},
   ]);
   assert.equal(await h.quota({sessionId:'bound'}),null); // native session, no provider route exposed here
-  // Native full access carries over when the Harness offers the matching mode; Codex ids differ from this catalog, so nothing is seeded.
-  assert.equal((await h.select({sessionId:'bound',harness:'claude-code'})).permission,'bypassPermissions');
+  // Native full access no longer carries over: each starts in its initial default, written unchecked as before.
+  assert.equal((await h.select({sessionId:'bound',harness:'claude-code'})).permission,'auto');
   await h.select({sessionId:'bound',harness:'dsh'});
-  assert.equal((await h.select({sessionId:'bound',harness:'codex'})).permission,null);
+  assert.equal((await h.select({sessionId:'bound',harness:'codex'})).permission,'agent');
   const catalog=await h.models({sessionId:'bound'});
   assert.deepEqual(catalog.thinkingOptions,[{id:'low',label:'Low'},{id:'high',label:'High'}]);
   assert.equal(catalog.defaultThinkingOptionId,'high');
@@ -206,16 +215,21 @@ test('thinking selection validates against the catalog, persists, and quota read
   await h.selectThinking({sessionId:'bound',thinking:'high'});
   state=await h.selectModel({sessionId:'bound',model:'m2'});
   assert.equal(state.thinking,null); // unsupported level dropped on model switch
-  // The last pick per Harness seeds the next session bound to it; a level the remembered model lacks is not carried over.
+  // A pick stays in its session: binding again (nothing to restore) starts on the Harness config, here unset.
   await h.selectModel({sessionId:'bound',model:'m1'});await h.selectThinking({sessionId:'bound',thinking:'high'});
   await h.select({sessionId:'bound',harness:'dsh'});
   state=await h.select({sessionId:'bound',harness:'codex'});
+  assert.equal(state.model,null);assert.equal(state.thinking,null);
+  // The Harness config seeds each binding; a configured level the configured model lacks is not taken.
+  configs={codex:{model:'m1',thinking:'high'}};
+  await h.select({sessionId:'bound',harness:'dsh'});
+  state=await h.select({sessionId:'bound',harness:'codex'});
   assert.equal(state.model,'m1');assert.equal(state.thinking,'high');
-  await h.selectModel({sessionId:'bound',model:'m2'});
+  configs={codex:{model:'m2',thinking:'high'}};
   await h.select({sessionId:'bound',harness:'dsh'});
   state=await h.select({sessionId:'bound',harness:'codex'});
   assert.equal(state.model,'m2');assert.equal(state.thinking,null);
-  // A fresh session starts on the last picked Harness with its remembered choices; a started one stays native; picking native clears it.
+  // A fresh session starts on the last picked Harness with its config; a started one stays native; picking native clears it.
   state=await h.state({sessionId:'fresh'});
   assert.equal(state.harness,'codex');assert.equal(state.model,'m2');
   assert.equal((await h.state({sessionId:'started'})).harness,'dsh');
@@ -226,7 +240,7 @@ test('thinking selection validates against the catalog, persists, and quota read
   // Sidebar marks read bindings only: an unbound fresh session stays native instead of adopting the remembered Harness.
   // A Harness session without a live process is closed (gray); a loaded DSH agent is running.
   assert.deepEqual(await h.harnesses({sessionIds:['bound','fresh','unknown']}),{bound:{harness:'codex',delegated:false,running:false,cwd:root},fresh:{harness:'dsh',delegated:false,running:true},unknown:{harness:'dsh',delegated:false,running:true}});
-  assert.equal(inspections,2); // one per harness, cached per cwd afterwards
+  assert.equal(inspections,1); // Codex's, cached per cwd afterwards; Claude Code bound with nothing configured reads no catalog
   const quota=await h.quota({sessionId:'bound'});
   assert.deepEqual(quota,{kind:'windows',source:'codex',plan:'pro',windows:[
    {id:'five_hour',label:'five_hour',usedPercent:40,resetsAt:null},{id:'product:Opus · 7-day',label:'Opus · 7-day',usedPercent:12,resetsAt:null}]});
