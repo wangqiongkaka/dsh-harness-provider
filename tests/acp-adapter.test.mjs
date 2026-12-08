@@ -1267,13 +1267,17 @@ test('a finished background task keeps the Claude Code process until the follow-
     const output = session.outputs[Symbol.asyncIterator]();
     value(await session.execute({ type: 'turn.start', turnId: 'host-bg', input: [{ type: 'text', text: 'background' }] }));
     await until(output, 'turn.completed');
+    assert.equal(session.hasRunningBackgroundTasks(), true, 'a live background task counts as actively running');
     value(await session.execute({ type: 'turn.start', turnId: 'host-bg-done', input: [{ type: 'text', text: 'claude-background-done' }] }));
     await until(output, 'turn.completed');
     assert.equal(session.hasBackgroundTasks(), true, 'the agent is about to answer the notification; closing now would cut that cycle off');
+    assert.equal(session.hasRunningBackgroundTasks(), false, 'wake-grace alone is not an actively running background task');
     await until(output, 'session.continued');
+    assert.equal(session.hasRunningBackgroundTasks(), true, 'a detached continuation stream counts as active until adopted');
     value(await session.execute({ type: 'turn.start', turnId: 'host-wake', input: [], continuation: true }));
     await until(output, 'turn.completed');
     assert.equal(session.hasBackgroundTasks(), false);
+    assert.equal(session.hasRunningBackgroundTasks(), false);
     await session.close();
   } finally { await adapter.close(); await f.close(); }
 });

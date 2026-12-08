@@ -1135,6 +1135,9 @@ class AcpSession implements HarnessSession {
   hasBackgroundTasks(): boolean {
     return this.#backgroundTasks.size > 0 || !!this.#detached || (this.#pendingWakes > 0 && Date.now() - this.#wakeAt < WAKE_GRACE_MS);
   }
+  hasRunningBackgroundTasks(): boolean {
+    return this.#backgroundTasks.size > 0 || !!this.#detached;
+  }
   async stopBackgroundTask(id: string): Promise<HarnessResult<{ stopped: boolean }>> {
     const task = this.#taskDetails.get(id);
     if (!task) return failed('invalidRequest', 'Unknown background task');

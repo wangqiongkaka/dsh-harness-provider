@@ -484,3 +484,35 @@ test('OneAPI 网关型 Harness（ducc / ducx）切换模型时关闭运行中的
   assert.equal(h.runner.live.has('plain'),true);
  }finally{await ctx.fiber.dispose();await rm(root,{recursive:true,force:true});}
 });
+
+test('hasActiveWork reports live external background tasks and running internal subagents without wake-grace false positives', async () => {
+ const root = await mkdtemp(join(tmpdir(),'dsh-active-work-')), ctx = new Context();
+ class Controller extends Service {
+  constructor(ctx){super(ctx,'sessionController');}
+  async resolveAgent(){return {};} async prompt(){return {accepted:true};} async fork(){return {};} async selectModel(){return {};} updateQueue(){return {};}
+ }
+ try{
+  await ctx.plugin(Typert);await ctx.plugin(Controller);
+  ctx.provide('agents',{get:()=>undefined});ctx.provide('sessions',{});ctx.provide('userQuestions',{});
+  ctx.provide('sessionProjections',{stateOf:()=>undefined});
+  ctx.provide('attachments',{});ctx.provide('fileUploads',{});
+  await ctx.plugin({inject,apply(scope){new HarnessService(scope,root,{});}});
+  const h = ctx.harness;
+  assert.equal(h.hasActiveWork('missing'), false);
+  let runningBg = false, graceBg = false, subagents = [];
+  h.runner.live.set('s1', { session: { hasBackgroundTasks: () => runningBg || graceBg, hasRunningBackgroundTasks: () => runningBg, subagents: () => subagents } });
+  assert.equal(h.hasActiveWork('s1'), false);
+  graceBg = true;
+  assert.equal(h.hasActiveWork('s1'), false, 'post-finish wake grace alone must not block completion notifications');
+  runningBg = true;
+  assert.equal(h.hasActiveWork('s1'), true, 'running background task marks active work');
+  runningBg = false; graceBg = false;
+  subagents = [{ id: 'sub-1', status: 'completed' }, { id: 'sub-2', status: 'running' }];
+  assert.equal(h.hasActiveWork('s1'), true, 'running internal subagent marks active work');
+  subagents = [{ id: 'sub-1', status: 'completed' }, { id: 'sub-2', status: 'failed' }];
+  assert.equal(h.hasActiveWork('s1'), false, 'settled subagents do not count as active work');
+  // Fallback when a session implementation exposes only hasBackgroundTasks.
+  h.runner.live.set('s2', { session: { hasBackgroundTasks: () => true } });
+  assert.equal(h.hasActiveWork('s2'), true);
+ }finally{await ctx.fiber.dispose();await rm(root,{recursive:true,force:true});}
+});

@@ -1788,6 +1788,14 @@ export class HarnessService extends TypertRemoteService {
     return plugins;
   }
 
+  /** Whether this session's live external Harness still has running background tasks or subagents. */
+  hasActiveWork(sessionId: string): boolean {
+    const live = this.runner.live.get(sessionId);
+    if (!live) return false;
+    const tasks = live.session.hasRunningBackgroundTasks?.() ?? live.session.hasBackgroundTasks?.() ?? false;
+    return tasks || (live.session.subagents?.().some(agent => agent.status === 'running') ?? false);
+  }
+
   async subagents(raw: unknown): Promise<HarnessSubagent[]> {
     const { sessionId } = address.parse(raw);
     await this.agent(sessionId);

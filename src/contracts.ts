@@ -262,6 +262,8 @@ export interface HarnessSession {
   subagents?(): HarnessSubagent[];
   /** Whether work outlives the turn — a backgrounded shell, or the agent's own follow-up to one; closing the process would kill it. */
   hasBackgroundTasks?(): boolean;
+  /** Whether a background task or detached continuation is actively running right now (excludes post-finish wake grace). */
+  hasRunningBackgroundTasks?(): boolean;
   stopBackgroundTask?(id: string): Promise<HarnessResult<{ stopped: boolean }>>;
   execute(command: TurnStartCommand): Promise<HarnessResult<TurnStartAccepted>>;
   execute(command: TurnCancelCommand): Promise<HarnessResult<TurnCancelAccepted>>;
