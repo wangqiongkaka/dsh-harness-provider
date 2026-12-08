@@ -108,7 +108,7 @@ const zh = {
   subagentsRunning: '{count} 个子代理正在运行', subagentStarting: '等待首个动作', subagentSince: '已运行 {time}', subagentTook: '耗时 {time}',
   'time.seconds': '{seconds} 秒', 'time.minutes': '{minutes} 分 {seconds} 秒', 'time.hours': '{hours} 小时 {minutes} 分', 'time.ago': '{time}前',
   plugins: '插件',
-  edit: '编辑', editCancel: '取消', editSend: '发送', editSending: '正在重发…', editSendingFiles: '正在恢复并重发…', editAddImage: '添加图片', editRestoreFiles: '与文件一起重置', editRestoreFilesOn: '已开启：与文件一起重置', editRestoreFilesOff: '与文件一起重置', editRestoreFilesNone: '当前轮次无文件检查点', editAttachmentItem: '原附件 {index}', editRemoveAttachment: '移除附件',
+  edit: '编辑', editCancel: '取消', editSend: '发送', editSending: '正在重发…', editSendingFiles: '正在恢复并重发…', editAddImage: '添加图片', editRestoreFiles: '与文件一起重置 / 回退', editRestoreFilesOn: '已开启：发送时将同时重置文件（点击收起）', editRestoreFilesOff: '与文件一起重置 / 查看文件差异与回退', editRestoreFilesNone: '仅回退对话（当前轮次无文件检查点）', editAttachmentItem: '原附件 {index}', editRemoveAttachment: '移除附件',
   rewind: '回退到此轮之前', rewindTitle: '回退到此轮之前', rewindLoading: '正在检查文件改动…', rewindApplying: '正在恢复…',
   rewindModeBoth: '恢复文件与对话', rewindModeBothDesc: '撤销本轮及之后的文件改动与对话上下文',
   rewindModeConversation: '仅恢复对话', rewindModeConversationDesc: '撤销对话上下文，保留当前工作区文件',
@@ -180,7 +180,7 @@ const en: Record<keyof typeof zh,string> = {
   subagentsRunning:'{count} running', subagentStarting:'Waiting for its first step', subagentSince:'Running for {time}', subagentTook:'Took {time}',
   'time.seconds':'{seconds}s', 'time.minutes':'{minutes}m {seconds}s', 'time.hours':'{hours}h {minutes}m', 'time.ago':'{time} ago',
   plugins:'Plugins',
-  edit:'Edit', editCancel:'Cancel', editSend:'Send', editSending:'Resending…', editSendingFiles:'Restoring & resending…', editAddImage:'Add image', editRestoreFiles:'Reset with files', editRestoreFilesOn:'Enabled: reset with files', editRestoreFilesOff:'Reset with files', editRestoreFilesNone:'No file checkpoint for this turn', editAttachmentItem:'Attachment {index}', editRemoveAttachment:'Remove attachment',
+  edit:'Edit', editCancel:'Cancel', editSend:'Send', editSending:'Resending…', editSendingFiles:'Restoring & resending…', editAddImage:'Add image', editRestoreFiles:'Reset with files / Rewind', editRestoreFilesOn:'Enabled: will reset files on send (click to close)', editRestoreFilesOff:'Reset with files / View diff & rewind', editRestoreFilesNone:'Rewind conversation only (no file checkpoint)', editAttachmentItem:'Attachment {index}', editRemoveAttachment:'Remove attachment',
   rewind: 'Rewind to before this turn', rewindTitle: 'Rewind to before this turn', rewindLoading: 'Checking file changes…', rewindApplying: 'Restoring…',
   rewindModeBoth: 'Restore files & conversation', rewindModeBothDesc: 'Undo file changes and conversation from this turn onward',
   rewindModeConversation: 'Conversation only', rewindModeConversationDesc: 'Undo conversation context and keep workspace files',
@@ -1859,7 +1859,6 @@ ${nativeContextColors}
 .hp-edit-action:disabled{opacity:.5;cursor:default}
 .hp-user-actions{position:absolute;right:0;bottom:0;display:flex;gap:2px}
 .hp-user-actions .hp-edit-action{position:static}
-.hp-user-editable:has(.hp-rewind-action)>div>div:last-child{padding-right:calc(66px + var(--dsh-content-font-delta,0px))}
 .hp-rewind{box-sizing:border-box;margin:10px 0 0 auto;padding:14px 16px;width:min(100%,560px);border:1px solid var(--dsw-alias-border-l2);border-radius:14px;background:var(--dsw-specific-bubble);font-size:13px;line-height:1.5;color:var(--dsw-alias-label-primary)}
 .hp-rewind-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px}
 .hp-rewind-head strong{font-size:13.5px;font-weight:600}
@@ -2178,18 +2177,25 @@ export function EditableUserMessage(props: ChatNodeViewProps<'user'> & InjectFac
   const closeRewind = () => {
     previewReq.current++;
     setRewindOpen(false);
+    setEditRestoreFiles(false);
     setLoadingPreview(false);
     setPreview(undefined);
     setDiffOpen(false);
     setDiffData(undefined);
     setError('');
   };
+  const closeEditor = () => {
+    closeRewind();
+    setDraft(undefined);
+    setAddedImages([]);
+  };
   const hasAttachments = keptIndices.length > 0 || addedImages.length > 0;
   const turn = node.location.kind === 'turn' || node.location.kind === 'step' ? node.location.turn.turn : undefined;
   const editable = !running && !!state && !state.recoveryRequired && !state.rewindRecoveryToken && turn !== undefined && state.editableTurns.includes(turn);
   const rewindable = editable && state.rewindableTurns?.includes(turn!);
-  async function loadPreview() {
+  async function toggleRewindPanel() {
     if (busy || turn === undefined) return;
+    if (rewindOpen) { closeRewind(); return; }
     const id = ++previewReq.current;
     setError('');
     setRewindOpen(true);
@@ -2202,11 +2208,13 @@ export function EditableUserMessage(props: ChatNodeViewProps<'user'> & InjectFac
       if (previewReq.current !== id) return;
       setPreview(next);
       const canFiles = next.canRestoreFiles !== false && !next.conflicts.length;
+      setEditRestoreFiles(canFiles);
       setMode(canFiles ? 'both' : 'conversation');
       if (next.diff) setDiffData({ diff: next.diff, truncated: next.truncated });
     } catch (cause) {
       if (previewReq.current !== id) return;
       setRewindOpen(false);
+      setEditRestoreFiles(false);
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
       if (previewReq.current === id) setLoadingPreview(false);
@@ -2232,7 +2240,7 @@ export function EditableUserMessage(props: ChatNodeViewProps<'user'> & InjectFac
     try {
       const next = await confirmRewind(sessionId, preview.token, mode);
       setState(next);
-      closeRewind();
+      closeEditor();
       if ((mode === 'both' || mode === 'conversation') && text.trim()) restoreDraft?.(sessionId, text);
     } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
     finally { setBusy(false); }
@@ -2241,15 +2249,24 @@ export function EditableUserMessage(props: ChatNodeViewProps<'user'> & InjectFac
     if (draft === undefined || busy || (!draft.trim() && !hasAttachments)) return;
     setBusy(true); setError('');
     const options: EditOptions = {};
-    if (editRestoreFiles && rewindable) options.restoreFiles = true;
+    const willRestoreFiles = editRestoreFiles && rewindable && (!preview || (preview.canRestoreFiles !== false && !preview.conflicts.length));
+    if (willRestoreFiles) options.restoreFiles = true;
     if (originalAttachments.length && keptIndices.length !== originalAttachments.length) options.keepAttachmentIndices = keptIndices;
     if (addedImages.length) options.images = addedImages.map(({ mimeType, base64Data }) => ({ mimeType, base64Data }));
-    try { setState(await edit(sessionId, node.data.seq, draft, requestId.current, Object.keys(options).length ? options : undefined)); setDraft(undefined); setAddedImages([]); }
+    try { setState(await edit(sessionId, node.data.seq, draft, requestId.current, Object.keys(options).length ? options : undefined)); closeEditor(); }
     catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
     finally { setBusy(false); }
   }
+  const stats = preview?.stats?.length ? preview.stats : (preview?.paths ?? []).map(path => ({ path, added: 0, removed: 0, binary: false, status: 'M' as const }));
+  const totalAdded = stats.reduce((sum, item) => sum + item.added, 0);
+  const totalRemoved = stats.reduce((sum, item) => sum + item.removed, 0);
+  const canFiles = !!preview && preview.canRestoreFiles !== false && !preview.conflicts.length;
+  const canFilesOnly = canFiles && stats.length > 0;
+  const needsFiles = mode === 'both' || mode === 'files';
+  const confirmLabel = mode === 'both' ? ht('rewindModeBoth') : mode === 'files' ? ht('rewindModeFiles') : ht('rewindModeConversation');
   if (draft !== undefined) {
-    const restoreTitle = !rewindable ? ht('editRestoreFilesNone') : editRestoreFiles ? ht('editRestoreFilesOn') : ht('editRestoreFilesOff');
+    const restoreActive = rewindOpen && (editRestoreFiles || loadingPreview);
+    const restoreTitle = restoreActive ? ht('editRestoreFilesOn') : rewindable ? ht('editRestoreFilesOff') : ht('editRestoreFilesNone');
     return <div className="hp-edit">
       <div className="hp-edit-card">
         <textarea ref={textareaRef} autoFocus value={draft} disabled={busy} aria-label={ht('edit')} rows={2}
@@ -2259,7 +2276,7 @@ export function EditableUserMessage(props: ChatNodeViewProps<'user'> & InjectFac
             if (files?.length) void addImageFiles(files);
           }}
           onKeyDown={event => {
-            if (event.key === 'Escape' && !busy) setDraft(undefined);
+            if (event.key === 'Escape' && !busy) closeEditor();
             else if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void submit(); }
           }} />
         {hasAttachments && <div className="hp-edit-chips">
@@ -2287,13 +2304,13 @@ export function EditableUserMessage(props: ChatNodeViewProps<'user'> & InjectFac
           </span>
           <div className="hp-edit-tools">
             <span className="hp-tip-wrap">
-              <button type="button" className="hp-edit-icon" disabled={busy} aria-label={ht('editCancel')} onClick={() => setDraft(undefined)}>
+              <button type="button" className="hp-edit-icon" disabled={busy} aria-label={ht('editCancel')} onClick={closeEditor}>
                 <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round"/></svg>
               </button>
               <span className="hp-tip" role="tooltip"><span>{ht('editCancel')}</span><kbd>Esc</kbd></span>
             </span>
             <span className="hp-tip-wrap">
-              <button type="button" className="hp-edit-restore" disabled={busy || !rewindable} aria-label={ht('editRestoreFiles')} aria-pressed={rewindable && editRestoreFiles} onClick={() => setEditRestoreFiles(v => !v)}>
+              <button type="button" className="hp-edit-restore" disabled={busy} aria-label={ht('editRestoreFiles')} aria-pressed={restoreActive} onClick={() => void toggleRewindPanel()}>
                 <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden>
                   <path d="M5 2.5h4.5L12.5 5.5v7.5a1 1 0 01-1 1H9.8M9.5 2.5v3h3" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round"/>
                   <circle cx="5.5" cy="11" r="3" stroke="currentColor" strokeWidth="1.25"/>
@@ -2311,98 +2328,89 @@ export function EditableUserMessage(props: ChatNodeViewProps<'user'> & InjectFac
           </div>
         </div>
       </div>
+      {rewindOpen && <section className="hp-rewind" role="region" aria-label={ht('rewindTitle')} aria-busy={loadingPreview || busy} style={{ width: '100%', marginTop: 4 }} onKeyDown={event => { if (event.key === 'Escape' && !busy) closeRewind(); }}>
+        <div className="hp-rewind-head">
+          <strong>{ht('rewindTitle')}</strong>
+          <button type="button" className="hp-rewind-close" disabled={busy} aria-label={ht('editCancel')} onClick={closeRewind}>×</button>
+        </div>
+        {loadingPreview ? <div className="hp-rewind-loading" role="status"><span className="hp-spinner" aria-hidden /><span>{ht('rewindLoading')}</span></div> : preview && <>
+          <div className="hp-rewind-modes" role="radiogroup" aria-label={ht('rewindTitle')}>
+            <button type="button" role="radio" className="hp-rewind-mode" aria-checked={mode === 'both'} disabled={busy || !canFiles} onClick={() => { setMode('both'); setEditRestoreFiles(true); }}>
+              <span className="hp-rewind-radio" aria-hidden />
+              <span className="hp-rewind-mode-body">
+                <span className="hp-rewind-mode-title">{ht('rewindModeBoth')}</span>
+                <span className="hp-rewind-mode-desc">{preview.canRestoreFiles === false && preview.filesUnavailableReason ? preview.filesUnavailableReason : ht('rewindModeBothDesc')}</span>
+              </span>
+            </button>
+            <button type="button" role="radio" className="hp-rewind-mode" aria-checked={mode === 'conversation'} disabled={busy} onClick={() => { setMode('conversation'); setEditRestoreFiles(false); }}>
+              <span className="hp-rewind-radio" aria-hidden />
+              <span className="hp-rewind-mode-body">
+                <span className="hp-rewind-mode-title">{ht('rewindModeConversation')}</span>
+                <span className="hp-rewind-mode-desc">{ht('rewindModeConversationDesc')}</span>
+              </span>
+            </button>
+            <button type="button" role="radio" className="hp-rewind-mode" aria-checked={mode === 'files'} disabled={busy || !canFilesOnly} onClick={() => { setMode('files'); setEditRestoreFiles(true); }}>
+              <span className="hp-rewind-radio" aria-hidden />
+              <span className="hp-rewind-mode-body">
+                <span className="hp-rewind-mode-title">{ht('rewindModeFiles')}</span>
+                <span className="hp-rewind-mode-desc">{!stats.length && canFiles ? ht('rewindEmpty') : ht('rewindModeFilesDesc')}</span>
+              </span>
+            </button>
+          </div>
+          {preview.conflicts.length > 0 && <div className="hp-rewind-conflict" role="alert">
+            <div>{ht('rewindConflicts')}</div>
+            <ul>{preview.conflicts.map(path => <li key={path}>{path}</li>)}</ul>
+          </div>}
+          {needsFiles && canFiles && <div className="hp-rewind-files">
+            <div className="hp-rewind-files-head">
+              <span>{stats.length ? ht('rewindFilesCount', { count: String(stats.length) }) : ht('rewindEmpty')}</span>
+              {stats.length > 0 && (totalAdded > 0 || totalRemoved > 0) && <span className="hp-rewind-stat">
+                {totalAdded > 0 && <span className="hp-stat-add">+{totalAdded}</span>}
+                {totalRemoved > 0 && <span className="hp-stat-del">-{totalRemoved}</span>}
+              </span>}
+            </div>
+            {stats.length > 0 && <ul className="hp-rewind-files-list">{stats.map(item => <li key={item.path} className="hp-rewind-file">
+              <span className="hp-rewind-file-left">
+                <span className={`hp-rewind-badge hp-rewind-badge-${item.status}`}>{item.status}</span>
+                <span className="hp-rewind-path" title={item.path}>{item.path}</span>
+              </span>
+              <span className="hp-rewind-stat">
+                {item.binary ? <span className="hp-stat-bin">{ht('rewindBinary')}</span> : <>
+                  {item.added > 0 && <span className="hp-stat-add">+{item.added}</span>}
+                  {item.removed > 0 && <span className="hp-stat-del">-{item.removed}</span>}
+                </>}
+              </span>
+            </li>)}</ul>}
+            {stats.length > 0 && (rewindDiff || preview.diff) && <>
+              <button type="button" className="hp-rewind-diff-toggle" disabled={diffLoading} onClick={() => void toggleDiff()}>
+                {diffLoading && <span className="hp-spinner" aria-hidden />}
+                {diffLoading ? ht('rewindDiffLoading') : diffOpen ? ht('rewindDiffHide') : ht('rewindDiff')}
+              </button>
+              {diffOpen && diffData?.diff && <DiffLines diff={diffData.diff} />}
+              {diffOpen && diffData?.truncated && <p className="hp-rewind-hint" role="status">{ht('rewindTruncated')}</p>}
+            </>}
+          </div>}
+          <div className="hp-rewind-foot">
+            <span className="hp-rewind-hint">{(mode === 'both' || mode === 'conversation') && text.trim() ? ht('rewindDraftHint') : needsFiles ? ht('rewindKeepLater') : ''}</span>
+            <div className="hp-edit-bar">
+              <button type="button" disabled={busy} onClick={closeRewind}>{ht('editCancel')}</button>
+              <button type="button" className="hp-edit-send" disabled={busy || running || (needsFiles && !canFiles) || (mode === 'files' && !canFilesOnly)} onClick={() => void restore()}>
+                {busy && <span className="hp-spinner" aria-hidden />}
+                {busy ? ht('rewindApplying') : confirmLabel}
+              </button>
+            </div>
+          </div>
+        </>}
+      </section>}
       {error && <p className="hp-edit-error" role="alert">{error}</p>}
     </div>;
   }
-  const stats = preview?.stats?.length ? preview.stats : (preview?.paths ?? []).map(path => ({ path, added: 0, removed: 0, binary: false, status: 'M' as const }));
-  const totalAdded = stats.reduce((sum, item) => sum + item.added, 0);
-  const totalRemoved = stats.reduce((sum, item) => sum + item.removed, 0);
-  const canFiles = !!preview && preview.canRestoreFiles !== false && !preview.conflicts.length;
-  const canFilesOnly = canFiles && stats.length > 0;
-  const needsFiles = mode === 'both' || mode === 'files';
-  const confirmLabel = mode === 'both' ? ht('rewindModeBoth') : mode === 'files' ? ht('rewindModeFiles') : ht('rewindModeConversation');
   return <div className={editable ? 'hp-user hp-user-editable' : 'hp-user'}>
     {Host && <Host {...props} />}
-    {editable && !rewindOpen && <div className="hp-user-actions">
-      <button type="button" className="hp-edit-action hp-rewind-action" disabled={busy} aria-label={ht('rewind')} title={ht('rewind')} onClick={() => void loadPreview()}><svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden><path d="M5.5 3.5l-3 3 3 3M2.5 6.5h6a4 4 0 010 8H7" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round"/></svg></button>
+    {editable && <div className="hp-user-actions">
       <button type="button" className="hp-edit-action" disabled={busy} aria-label={ht('edit')} title={ht('edit')} onClick={openEditor}><Pencil /></button>
     </div>}
-    {rewindOpen && <section className="hp-rewind" role="region" aria-label={ht('rewindTitle')} aria-busy={loadingPreview || busy} onKeyDown={event => { if (event.key === 'Escape' && !busy) closeRewind(); }}>
-      <div className="hp-rewind-head">
-        <strong>{ht('rewindTitle')}</strong>
-        <button type="button" className="hp-rewind-close" disabled={busy} aria-label={ht('editCancel')} onClick={closeRewind}>×</button>
-      </div>
-      {loadingPreview ? <div className="hp-rewind-loading" role="status"><span className="hp-spinner" aria-hidden /><span>{ht('rewindLoading')}</span></div> : preview && <>
-        <div className="hp-rewind-modes" role="radiogroup" aria-label={ht('rewindTitle')}>
-          <button type="button" role="radio" className="hp-rewind-mode" aria-checked={mode === 'both'} disabled={busy || !canFiles} onClick={() => setMode('both')}>
-            <span className="hp-rewind-radio" aria-hidden />
-            <span className="hp-rewind-mode-body">
-              <span className="hp-rewind-mode-title">{ht('rewindModeBoth')}</span>
-              <span className="hp-rewind-mode-desc">{preview.canRestoreFiles === false && preview.filesUnavailableReason ? preview.filesUnavailableReason : ht('rewindModeBothDesc')}</span>
-            </span>
-          </button>
-          <button type="button" role="radio" className="hp-rewind-mode" aria-checked={mode === 'conversation'} disabled={busy} onClick={() => setMode('conversation')}>
-            <span className="hp-rewind-radio" aria-hidden />
-            <span className="hp-rewind-mode-body">
-              <span className="hp-rewind-mode-title">{ht('rewindModeConversation')}</span>
-              <span className="hp-rewind-mode-desc">{ht('rewindModeConversationDesc')}</span>
-            </span>
-          </button>
-          <button type="button" role="radio" className="hp-rewind-mode" aria-checked={mode === 'files'} disabled={busy || !canFilesOnly} onClick={() => setMode('files')}>
-            <span className="hp-rewind-radio" aria-hidden />
-            <span className="hp-rewind-mode-body">
-              <span className="hp-rewind-mode-title">{ht('rewindModeFiles')}</span>
-              <span className="hp-rewind-mode-desc">{!stats.length && canFiles ? ht('rewindEmpty') : ht('rewindModeFilesDesc')}</span>
-            </span>
-          </button>
-        </div>
-        {preview.conflicts.length > 0 && <div className="hp-rewind-conflict" role="alert">
-          <div>{ht('rewindConflicts')}</div>
-          <ul>{preview.conflicts.map(path => <li key={path}>{path}</li>)}</ul>
-        </div>}
-        {needsFiles && canFiles && <div className="hp-rewind-files">
-          <div className="hp-rewind-files-head">
-            <span>{stats.length ? ht('rewindFilesCount', { count: String(stats.length) }) : ht('rewindEmpty')}</span>
-            {stats.length > 0 && (totalAdded > 0 || totalRemoved > 0) && <span className="hp-rewind-stat">
-              {totalAdded > 0 && <span className="hp-stat-add">+{totalAdded}</span>}
-              {totalRemoved > 0 && <span className="hp-stat-del">-{totalRemoved}</span>}
-            </span>}
-          </div>
-          {stats.length > 0 && <ul className="hp-rewind-files-list">{stats.map(item => <li key={item.path} className="hp-rewind-file">
-            <span className="hp-rewind-file-left">
-              <span className={`hp-rewind-badge hp-rewind-badge-${item.status}`}>{item.status}</span>
-              <span className="hp-rewind-path" title={item.path}>{item.path}</span>
-            </span>
-            <span className="hp-rewind-stat">
-              {item.binary ? <span className="hp-stat-bin">{ht('rewindBinary')}</span> : <>
-                {item.added > 0 && <span className="hp-stat-add">+{item.added}</span>}
-                {item.removed > 0 && <span className="hp-stat-del">-{item.removed}</span>}
-              </>}
-            </span>
-          </li>)}</ul>}
-          {stats.length > 0 && (rewindDiff || preview.diff) && <>
-            <button type="button" className="hp-rewind-diff-toggle" disabled={diffLoading} onClick={() => void toggleDiff()}>
-              {diffLoading && <span className="hp-spinner" aria-hidden />}
-              {diffLoading ? ht('rewindDiffLoading') : diffOpen ? ht('rewindDiffHide') : ht('rewindDiff')}
-            </button>
-            {diffOpen && diffData?.diff && <DiffLines diff={diffData.diff} />}
-            {diffOpen && diffData?.truncated && <p className="hp-rewind-hint" role="status">{ht('rewindTruncated')}</p>}
-          </>}
-        </div>}
-        {error && <p className="hp-edit-error" role="alert" style={{ marginTop: 8 }}>{error}</p>}
-        <div className="hp-rewind-foot">
-          <span className="hp-rewind-hint">{(mode === 'both' || mode === 'conversation') && text.trim() ? ht('rewindDraftHint') : needsFiles ? ht('rewindKeepLater') : ''}</span>
-          <div className="hp-edit-bar">
-            <button type="button" autoFocus disabled={busy} onClick={closeRewind}>{ht('editCancel')}</button>
-            <button type="button" className="hp-edit-send" disabled={busy || running || (needsFiles && !canFiles) || (mode === 'files' && !canFilesOnly)} onClick={() => void restore()}>
-              {busy && <span className="hp-spinner" aria-hidden />}
-              {busy ? ht('rewindApplying') : confirmLabel}
-            </button>
-          </div>
-        </div>
-      </>}
-    </section>}
-    {!rewindOpen && error && <p className="hp-edit-error" role="alert">{error}</p>}
+    {error && <p className="hp-edit-error" role="alert">{error}</p>}
   </div>;
 }
 

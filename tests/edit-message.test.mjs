@@ -62,12 +62,14 @@ window.renderEditor('zh');`, resolveDir: resolve('src'), loader: 'tsx' }, bundle
     await page.route('http://localhost/**', route => route.fulfill({ contentType: 'text/html', body: `<style>:root{--dsw-alias-label-primary:#f8f8fa;--dsw-alias-label-secondary:#b4b4b8;--dsw-alias-label-tertiary:#8a8a92;--dsw-alias-border-l2:#404044;--dsw-alias-border-l3:#666;--dsw-specific-bubble:#29292c;--dsw-alias-interactive-bg-hover:rgba(255,255,255,.08);--dsw-alias-state-error-primary:#f06565}body{margin:40px;background:#1b1b1b;color:#f8f8fa;font:16px sans-serif}</style><div id="root"></div>` }));
     await page.goto('http://localhost/');
     await page.addScriptTag({ content: bundle.outputFiles[0].text });
-    await expect(page.getByRole('button', { name: '回退到此轮之前', exact: true }).locator('svg')).toHaveCount(1);
+    // 消息外层操作栏只保留单个「编辑」按钮
+    await expect(page.getByRole('button', { name: '编辑', exact: true })).toHaveCount(1);
     await mkdir('.cache', { recursive: true });
     await page.screenshot({ path: resolve('.cache/rewind-icon-web.png') });
 
-    // 打开回退面板：首屏不拉 diff，展示三模式和 +N -M 统计
-    await page.getByRole('button', { name: '回退到此轮之前', exact: true }).click();
+    // 点击「编辑」进入卡片，再点右下角合并后的「与文件一起重置 / 回退」按钮，在卡片下方展开回退与文件差异面板
+    await page.getByRole('button', { name: '编辑', exact: true }).click();
+    await page.getByRole('button', { name: '与文件一起重置 / 回退', exact: true }).click();
     const region = page.getByRole('region', { name: '回退到此轮之前' });
     await expect(region).toBeVisible();
     await expect(region).toContainText('src/app.ts');
@@ -78,7 +80,7 @@ window.renderEditor('zh');`, resolveDir: resolve('src'), loader: 'tsx' }, bundle
     // 冲突时自动切到「仅恢复对话」，仍可执行
     await page.getByRole('button', { name: '取消', exact: true }).last().click();
     await page.evaluate(() => { window.conflict = true; });
-    await page.getByRole('button', { name: '回退到此轮之前', exact: true }).click();
+    await page.getByRole('button', { name: '与文件一起重置 / 回退', exact: true }).click();
     await expect(region).toContainText('存在冲突');
     await expect(page.getByRole('radio', { name: /仅恢复对话/ })).toHaveAttribute('aria-checked', 'true');
     await expect(page.getByRole('button', { name: '仅恢复对话', exact: true })).toBeEnabled();
@@ -86,7 +88,7 @@ window.renderEditor('zh');`, resolveDir: resolve('src'), loader: 'tsx' }, bundle
 
     // 正常状态：按需展开彩色 diff + 桌面/手机截图
     await page.evaluate(() => { window.conflict = false; });
-    await page.getByRole('button', { name: '回退到此轮之前', exact: true }).click();
+    await page.getByRole('button', { name: '与文件一起重置 / 回退', exact: true }).click();
     await page.screenshot({ path: resolve('.cache/rewind-preview-web.png') });
     await page.getByRole('button', { name: '查看文件差异', exact: true }).click();
     assert.equal(await page.evaluate(() => window.diffCalls), 1);
@@ -96,15 +98,15 @@ window.renderEditor('zh');`, resolveDir: resolve('src'), loader: 'tsx' }, bundle
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
     await page.screenshot({ path: resolve('.cache/rewind-preview-mobile-web.png') });
 
-    // 确认恢复文件与对话后，自动回填原消息到底部输入框
+    // 确认恢复文件与对话后，自动回填原消息到底部输入框并关闭编辑卡片
     await page.setViewportSize({ width: 1000, height: 520 });
     await page.getByRole('button', { name: '恢复文件与对话', exact: true }).click();
     await expect(region).toHaveCount(0);
     assert.deepEqual((await page.evaluate(() => window.rewinds)).at(-1), ['confirm', 'session', 'preview-token', 'both']);
     assert.deepEqual(await page.evaluate(() => window.drafts), [['session', '把主题改成蓝白']]);
 
-    // 编辑消息：检查 zcode 风格一体化卡片、悬浮文字说明气泡与文件回退开关
-    for (const [locale, labels] of [['zh', ['编辑', '取消', '发送', '与文件一起重置', '添加图片']], ['en', ['Edit', 'Cancel', 'Send', 'Reset with files', 'Add image']]]) {
+    // 编辑消息：检查极简 4 按钮卡片、悬浮提示气泡与点亮「与文件一起重置 / 回退」联动态
+    for (const [locale, labels] of [['zh', ['编辑', '取消', '发送', '与文件一起重置 / 回退', '添加图片']], ['en', ['Edit', 'Cancel', 'Send', 'Reset with files / Rewind', 'Add image']]]) {
       await page.evaluate(locale => window.renderEditor(locale), locale);
       await page.getByRole('button', { name: labels[0], exact: true }).click();
       const box = page.getByRole('textbox', { name: labels[0], exact: true });
@@ -113,28 +115,25 @@ window.renderEditor('zh');`, resolveDir: resolve('src'), loader: 'tsx' }, bundle
       const restoreBtn = page.getByRole('button', { name: labels[3], exact: true });
       await expect(restoreBtn).toHaveAttribute('aria-pressed', 'false');
       if (locale === 'zh') {
-        await page.getByRole('button', { name: labels[1], exact: true }).hover();
+        await page.getByRole('button', { name: labels[1], exact: true }).first().hover();
         await page.waitForTimeout(140);
         await expect(page.getByRole('tooltip').filter({ hasText: 'Esc' })).toBeVisible();
         await page.screenshot({ path: resolve('.cache/edit-tip-cancel-web.png') });
-        await restoreBtn.hover();
-        await page.waitForTimeout(140);
-        await expect(page.getByRole('tooltip').filter({ hasText: '与文件一起重置' })).toBeVisible();
-        await page.screenshot({ path: resolve('.cache/edit-tip-restore-web.png') });
         await restoreBtn.click();
         await expect(restoreBtn).toHaveAttribute('aria-pressed', 'true');
         await page.waitForTimeout(160);
         await page.screenshot({ path: resolve('.cache/edit-message-restore-on-web.png') });
       }
-      await page.getByRole('button', { name: labels[1], exact: true }).click();
+      await page.getByRole('button', { name: labels[1], exact: true }).first().click();
       await expect(box).toHaveCount(0);
       assert.deepEqual(await page.evaluate(() => window.requests), []);
     }
 
-    // 开启「与文件一起重置」开关并点击发送按钮（↑）
+    // 点亮「与文件一起重置 / 回退」后直接点上方发送按钮（↑），携带 restoreFiles: true 重发
     await page.getByRole('button', { name: 'Edit', exact: true }).click();
     await page.getByRole('textbox', { name: 'Edit', exact: true }).fill('改成蓝白主题');
-    await page.getByRole('button', { name: 'Reset with files', exact: true }).click();
+    await page.getByRole('button', { name: 'Reset with files / Rewind', exact: true }).click();
+    await expect(page.getByRole('region', { name: 'Rewind to before this turn' })).toBeVisible();
     await page.getByRole('button', { name: 'Send', exact: true }).click();
     await expect(page.locator('.hp-edit')).toHaveCount(0);
     const [request] = await page.evaluate(() => window.requests);
