@@ -108,7 +108,7 @@ const zh = {
   subagentsRunning: '{count} 个子代理正在运行', subagentStarting: '等待首个动作', subagentSince: '已运行 {time}', subagentTook: '耗时 {time}',
   'time.seconds': '{seconds} 秒', 'time.minutes': '{minutes} 分 {seconds} 秒', 'time.hours': '{hours} 小时 {minutes} 分', 'time.ago': '{time}前',
   plugins: '插件',
-  edit: '编辑', editCancel: '取消', editSend: '发送', editSending: '正在重发…', editSendingFiles: '正在恢复并重发…', editAddImage: '添加图片', editRestoreFiles: '同时恢复文件', editRestoreFilesOn: '已开启：发送前同时恢复本轮及之后的文件改动', editRestoreFilesOff: '同时恢复文件（当前：仅撤销对话）', editRestoreFilesNone: '当前轮次无文件检查点，仅支持撤销对话', editAttachmentItem: '原附件 {index}', editRemoveAttachment: '移除附件',
+  edit: '编辑', editCancel: '取消', editSend: '发送', editSending: '正在重发…', editSendingFiles: '正在恢复并重发…', editAddImage: '添加图片', editRestoreFiles: '与文件一起重置', editRestoreFilesOn: '已开启：与文件一起重置', editRestoreFilesOff: '与文件一起重置', editRestoreFilesNone: '当前轮次无文件检查点', editAttachmentItem: '原附件 {index}', editRemoveAttachment: '移除附件',
   rewind: '回退到此轮之前', rewindTitle: '回退到此轮之前', rewindLoading: '正在检查文件改动…', rewindApplying: '正在恢复…',
   rewindModeBoth: '恢复文件与对话', rewindModeBothDesc: '撤销本轮及之后的文件改动与对话上下文',
   rewindModeConversation: '仅恢复对话', rewindModeConversationDesc: '撤销对话上下文，保留当前工作区文件',
@@ -180,7 +180,7 @@ const en: Record<keyof typeof zh,string> = {
   subagentsRunning:'{count} running', subagentStarting:'Waiting for its first step', subagentSince:'Running for {time}', subagentTook:'Took {time}',
   'time.seconds':'{seconds}s', 'time.minutes':'{minutes}m {seconds}s', 'time.hours':'{hours}h {minutes}m', 'time.ago':'{time} ago',
   plugins:'Plugins',
-  edit:'Edit', editCancel:'Cancel', editSend:'Send', editSending:'Resending…', editSendingFiles:'Restoring & resending…', editAddImage:'Add image', editRestoreFiles:'Also restore files', editRestoreFilesOn:'Enabled: revert files from this turn onward before resending', editRestoreFilesOff:'Also restore files (currently: conversation only)', editRestoreFilesNone:'No file checkpoint for this turn (conversation only)', editAttachmentItem:'Attachment {index}', editRemoveAttachment:'Remove attachment',
+  edit:'Edit', editCancel:'Cancel', editSend:'Send', editSending:'Resending…', editSendingFiles:'Restoring & resending…', editAddImage:'Add image', editRestoreFiles:'Reset with files', editRestoreFilesOn:'Enabled: reset with files', editRestoreFilesOff:'Reset with files', editRestoreFilesNone:'No file checkpoint for this turn', editAttachmentItem:'Attachment {index}', editRemoveAttachment:'Remove attachment',
   rewind: 'Rewind to before this turn', rewindTitle: 'Rewind to before this turn', rewindLoading: 'Checking file changes…', rewindApplying: 'Restoring…',
   rewindModeBoth: 'Restore files & conversation', rewindModeBothDesc: 'Undo file changes and conversation from this turn onward',
   rewindModeConversation: 'Conversation only', rewindModeConversationDesc: 'Undo conversation context and keep workspace files',
@@ -1929,6 +1929,13 @@ ${nativeContextColors}
 .hp-edit-submit{display:inline-flex;align-items:center;justify-content:center;width:32px;height:32px;padding:0;border:none;border-radius:9px;background:var(--dsw-alias-label-primary);color:var(--dsw-specific-bubble);cursor:pointer;transition:background-color 100ms ease,opacity 100ms ease}
 .hp-edit-submit:hover:not(:disabled){background:var(--dsw-alias-label-secondary)}
 .hp-edit-submit:disabled{opacity:.38;cursor:default}
+.hp-tip-wrap{position:relative;display:inline-flex}
+.hp-tip{position:absolute;bottom:calc(100% + 8px);left:50%;transform:translate(-50%,2px);z-index:20;display:inline-flex;align-items:center;gap:6px;padding:6px 10px;border:1px solid var(--dsw-alias-border-l2);border-radius:8px;background:var(--dsw-specific-menu,#242427);color:var(--dsw-alias-label-primary);font-size:12.5px;line-height:1.3;white-space:nowrap;box-shadow:0 4px 14px rgba(0,0,0,.32);opacity:0;visibility:hidden;pointer-events:none;transition:opacity 100ms ease,transform 100ms ease}
+.hp-tip-left{left:0;transform:translate(0,2px)}
+.hp-tip-right{left:auto;right:0;transform:translate(0,2px)}
+.hp-tip-wrap:hover>.hp-tip,.hp-tip-wrap:focus-within>.hp-tip{opacity:1;visibility:visible;transform:translate(-50%,0)}
+.hp-tip-wrap:hover>.hp-tip-left,.hp-tip-wrap:focus-within>.hp-tip-left,.hp-tip-wrap:hover>.hp-tip-right,.hp-tip-wrap:focus-within>.hp-tip-right{transform:translate(0,0)}
+.hp-tip kbd{padding:1px 5px;border-radius:4px;background:rgba(127,127,127,.22);color:var(--dsw-alias-label-secondary);font-family:inherit;font-size:11px;line-height:1.3}
 .hp-edit-bar{display:flex;align-items:center;justify-content:flex-end;gap:8px;margin-left:auto}
 .hp-edit-bar button{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:30px;padding:0 14px;border:1px solid var(--dsw-alias-border-l2);border-radius:15px;background:transparent;color:var(--dsw-alias-label-primary);font-size:13px;cursor:pointer;transition:background-color 100ms ease,opacity 100ms ease}
 .hp-edit-bar button:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover)}
@@ -2272,23 +2279,35 @@ export function EditableUserMessage(props: ChatNodeViewProps<'user'> & InjectFac
         </div>}
         <div className="hp-edit-footer">
           <input ref={fileInputRef} type="file" accept="image/*" multiple hidden onChange={event => { if (event.target.files) void addImageFiles(event.target.files); event.target.value = ''; }} />
-          <button type="button" className="hp-edit-icon" disabled={busy || addedImages.length >= 8} aria-label={ht('editAddImage')} title={ht('editAddImage')} onClick={() => fileInputRef.current?.click()}>
-            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden><path d="M8 3.2v9.6M3.2 8h9.6" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round"/></svg>
-          </button>
+          <span className="hp-tip-wrap">
+            <button type="button" className="hp-edit-icon" disabled={busy || addedImages.length >= 8} aria-label={ht('editAddImage')} onClick={() => fileInputRef.current?.click()}>
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden><path d="M8 3.2v9.6M3.2 8h9.6" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round"/></svg>
+            </button>
+            <span className="hp-tip hp-tip-left" role="tooltip">{ht('editAddImage')}</span>
+          </span>
           <div className="hp-edit-tools">
-            <button type="button" className="hp-edit-icon" disabled={busy} aria-label={ht('editCancel')} title={ht('editCancel')} onClick={() => setDraft(undefined)}>
-              <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round"/></svg>
-            </button>
-            <button type="button" className="hp-edit-restore" disabled={busy || !rewindable} aria-label={ht('editRestoreFiles')} aria-pressed={rewindable && editRestoreFiles} title={restoreTitle} onClick={() => setEditRestoreFiles(v => !v)}>
-              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden>
-                <path d="M5 2.5h4.5L12.5 5.5v7.5a1 1 0 01-1 1H9.8M9.5 2.5v3h3" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round"/>
-                <circle cx="5.5" cy="11" r="3" stroke="currentColor" strokeWidth="1.25"/>
-                <path d="M5.5 9.7V11l1 .7" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round"/>
-              </svg>
-            </button>
-            <button type="button" className="hp-edit-submit" disabled={busy || (!draft.trim() && !hasAttachments)} aria-label={ht('editSend')} title={busy ? ht(editRestoreFiles && rewindable ? 'editSendingFiles' : 'editSending') : ht('editSend')} onClick={() => void submit()}>
-              {busy ? <span className="hp-spinner" aria-hidden /> : <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden><path d="M8 12.5V3.5M4.2 7.2L8 3.4l3.8 3.8" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"/></svg>}
-            </button>
+            <span className="hp-tip-wrap">
+              <button type="button" className="hp-edit-icon" disabled={busy} aria-label={ht('editCancel')} onClick={() => setDraft(undefined)}>
+                <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round"/></svg>
+              </button>
+              <span className="hp-tip" role="tooltip"><span>{ht('editCancel')}</span><kbd>Esc</kbd></span>
+            </span>
+            <span className="hp-tip-wrap">
+              <button type="button" className="hp-edit-restore" disabled={busy || !rewindable} aria-label={ht('editRestoreFiles')} aria-pressed={rewindable && editRestoreFiles} onClick={() => setEditRestoreFiles(v => !v)}>
+                <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden>
+                  <path d="M5 2.5h4.5L12.5 5.5v7.5a1 1 0 01-1 1H9.8M9.5 2.5v3h3" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round"/>
+                  <circle cx="5.5" cy="11" r="3" stroke="currentColor" strokeWidth="1.25"/>
+                  <path d="M5.5 9.7V11l1 .7" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round"/>
+                </svg>
+              </button>
+              <span className="hp-tip hp-tip-right" role="tooltip">{restoreTitle}</span>
+            </span>
+            <span className="hp-tip-wrap">
+              <button type="button" className="hp-edit-submit" disabled={busy || (!draft.trim() && !hasAttachments)} aria-label={ht('editSend')} onClick={() => void submit()}>
+                {busy ? <span className="hp-spinner" aria-hidden /> : <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden><path d="M8 12.5V3.5M4.2 7.2L8 3.4l3.8 3.8" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"/></svg>}
+              </button>
+              <span className="hp-tip hp-tip-right" role="tooltip"><span>{busy ? ht(editRestoreFiles && rewindable ? 'editSendingFiles' : 'editSending') : ht('editSend')}</span>{!busy && <kbd>Enter</kbd>}</span>
+            </span>
           </div>
         </div>
       </div>

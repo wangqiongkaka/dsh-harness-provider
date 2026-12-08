@@ -103,8 +103,8 @@ window.renderEditor('zh');`, resolveDir: resolve('src'), loader: 'tsx' }, bundle
     assert.deepEqual((await page.evaluate(() => window.rewinds)).at(-1), ['confirm', 'session', 'preview-token', 'both']);
     assert.deepEqual(await page.evaluate(() => window.drafts), [['session', '把主题改成蓝白']]);
 
-    // 编辑消息：检查 zcode 风格一体化卡片、中英文图标按钮与文件回退开关
-    for (const [locale, labels] of [['zh', ['编辑', '取消', '发送', '同时恢复文件', '添加图片']], ['en', ['Edit', 'Cancel', 'Send', 'Also restore files', 'Add image']]]) {
+    // 编辑消息：检查 zcode 风格一体化卡片、悬浮文字说明气泡与文件回退开关
+    for (const [locale, labels] of [['zh', ['编辑', '取消', '发送', '与文件一起重置', '添加图片']], ['en', ['Edit', 'Cancel', 'Send', 'Reset with files', 'Add image']]]) {
       await page.evaluate(locale => window.renderEditor(locale), locale);
       await page.getByRole('button', { name: labels[0], exact: true }).click();
       const box = page.getByRole('textbox', { name: labels[0], exact: true });
@@ -113,7 +113,14 @@ window.renderEditor('zh');`, resolveDir: resolve('src'), loader: 'tsx' }, bundle
       const restoreBtn = page.getByRole('button', { name: labels[3], exact: true });
       await expect(restoreBtn).toHaveAttribute('aria-pressed', 'false');
       if (locale === 'zh') {
-        await page.screenshot({ path: resolve('.cache/edit-message-web.png') });
+        await page.getByRole('button', { name: labels[1], exact: true }).hover();
+        await page.waitForTimeout(140);
+        await expect(page.getByRole('tooltip').filter({ hasText: 'Esc' })).toBeVisible();
+        await page.screenshot({ path: resolve('.cache/edit-tip-cancel-web.png') });
+        await restoreBtn.hover();
+        await page.waitForTimeout(140);
+        await expect(page.getByRole('tooltip').filter({ hasText: '与文件一起重置' })).toBeVisible();
+        await page.screenshot({ path: resolve('.cache/edit-tip-restore-web.png') });
         await restoreBtn.click();
         await expect(restoreBtn).toHaveAttribute('aria-pressed', 'true');
         await page.waitForTimeout(160);
@@ -124,10 +131,10 @@ window.renderEditor('zh');`, resolveDir: resolve('src'), loader: 'tsx' }, bundle
       assert.deepEqual(await page.evaluate(() => window.requests), []);
     }
 
-    // 开启「同时恢复文件」开关并点击发送按钮（↑）
+    // 开启「与文件一起重置」开关并点击发送按钮（↑）
     await page.getByRole('button', { name: 'Edit', exact: true }).click();
     await page.getByRole('textbox', { name: 'Edit', exact: true }).fill('改成蓝白主题');
-    await page.getByRole('button', { name: 'Also restore files', exact: true }).click();
+    await page.getByRole('button', { name: 'Reset with files', exact: true }).click();
     await page.getByRole('button', { name: 'Send', exact: true }).click();
     await expect(page.locator('.hp-edit')).toHaveCount(0);
     const [request] = await page.evaluate(() => window.requests);
