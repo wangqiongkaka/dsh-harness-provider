@@ -53,14 +53,14 @@ import { workingDirectory } from './working-directory.js';
 import { createWorktree, ignoredFiles, isGitRepo, mergeWorktree, removeWorktree, worktreeChanged, worktreeContent } from './worktree.js';
 import { Config, defaultSettings, normalizeCustomHarnesses, settingsOf, type SettingsSource } from './settings.js';
 import { applyRestore, previewRestore, repository, restoreDiff, restorePosition, type RestorePlan } from './checkpoints.js';
-import { confirmRewindRequest, removeSubagentsRequest, rewindRequest } from './remote.js';
+import { confirmRewindRequest, removeSubagentsRequest, rewindDiffRequest, rewindRequest } from './remote.js';
 
 /** DSH commands a Harness session keeps: the row stays DSH's, the work runs on the Harness's own command or mode. */
 const HARNESS_COMMANDS = new Set(['goal', 'plan', 'compact', 'clear']);
 const managedSelection = modelPick.extend({ fast: z.boolean().optional() }).strict();
 const CLEAR_COMMAND: CommandDescriptor = { name: 'clear', description: 'Clear the Harness context' };
 const SWITCH_NOTICE_SUMMARY = 'Harness 已切换';
-const REWIND_NOTICE_SUMMARIES = new Set(['对话已回滚', '消息已编辑', '文件与对话已恢复']);
+const REWIND_NOTICE_SUMMARIES = new Set(['对话已回滚', '对话已恢复', '消息已编辑', '文件与对话已恢复']);
 /** Events belonging to the real dialogue rather than Harness switch notices or session setting metadata. */
 const isConversationEvent = (event: SessionEvent): boolean => {
   if (event.type === 'turn/start' || event.type === 'turn/end') return true;
@@ -133,7 +133,7 @@ function supersededTurns(events: readonly SessionEvent[]): number[] {
     if (event.type === 'turn/start') starts.push({ seq: event.seq, turn: event.data.turn });
     if (event.type !== 'user/message') continue;
     const source = event.data?.source as { kind?: string; form?: string; summary?: string; rewindFromSeq?: number } | undefined;
-    if (source?.kind !== 'dsh-harness-provider' || source.form !== 'notice' || !['消息已编辑', '文件与对话已恢复'].includes(source.summary ?? '') || source.rewindFromSeq === undefined) continue;
+    if (source?.kind !== 'dsh-harness-provider' || source.form !== 'notice' || !['消息已编辑', '文件与对话已恢复', '对话已恢复'].includes(source.summary ?? '') || source.rewindFromSeq === undefined) continue;
     for (const start of starts) if (start.seq >= source.rewindFromSeq) hidden.add(start.turn);
   }
   return [...hidden];
@@ -320,7 +320,7 @@ export class HarnessService extends TypertRemoteService {
   private readonly catalogs = new Map<string, { until: number; work: Promise<Ready | { error: string }> }>();
   // ponytail: per-session automatic recovery check; each check loads native history in a new agent process.
   private readonly checks = new Map<string, { until: number; work: Promise<void> }>();
-  private readonly rewindPreviews = new Map<string, { token: string; index: number; identity: string; fromSeq: number; plan: RestorePlan; at: number }>();
+  private readonly rewindPreviews = new Map<string, { token: string; index: number; identity: string; fromSeq: number; plan: RestorePlan | null; at: number }>();
   // ponytail: per-Harness+cwd plugin catalog cache for the `@` menu; installs show up within 30s, failures are not kept.
   private readonly pluginCatalogs = new Map<string, { until: number; plugins: Promise<HarnessPlugin[]> }>();
   // ponytail: per-source quota cache; account probes are rate-limited upstream and identical across sessions.
@@ -544,7 +544,11 @@ export class HarnessService extends TypertRemoteService {
     delete binding.stashed;
     await this.bindings.write(binding);
   }
+  private canSkipFork(binding: Binding, index?: number): boolean {
+    return index === 0 && !binding.carry && binding.turns?.[0]?.turn === 1;
+  }
   private async forkBefore(binding: Binding, index?: number) {
+    if (this.canSkipFork(binding, index)) return undefined;
     return this.withSession(binding, async session => {
       if (!session.fork || !session.readSnapshot) throw new Error('Harness 未提供历史操作');
       const snapshot = unwrap(await session.readSnapshot());
@@ -566,76 +570,122 @@ export class HarnessService extends TypertRemoteService {
   }
 
   private rewindIdentity(binding: Binding): string { return JSON.stringify([binding.cwd, binding.nativeRef, binding.turns]); }
-  private async fileOperation<T>(sessionId: string, work: (agent: Awaited<ReturnType<HarnessService['agent']>>, binding: Binding) => Promise<T>): Promise<T> {
-    return this.bindings.serial(sessionId, async () => {
-      const agent = await this.agent(sessionId), binding = await this.bindings.read(sessionId);
-      if (!binding) throw new Error('只有 Codex / Claude Code 会话支持文件恢复');
-      const repo = await repository(binding.cwd).catch(() => { throw new Error('当前目录不是 Git 工作区，无法恢复文件'); });
-      return this.bindings.serial(`files:${repo}`, () => work(agent, binding));
-    });
-  }
-  private async rewindIdle(agent: Awaited<ReturnType<HarnessService['agent']>>, binding: Binding): Promise<void> {
+  private storedPlan(plan: RestorePlan) { return { repo: plan.repo, current: plan.current, merged: plan.merged, paths: plan.paths, conflicts: plan.conflicts }; }
+  private async rewindIdle(agent: Awaited<ReturnType<HarnessService['agent']>>, binding: Binding, repo?: string): Promise<void> {
     if (binding.pending || agent.status === 'running' || agent.inbox.nextTurn.length || agent.inbox.nextStep.length) throw new Error('请先结束当前请求并处理未确认结果');
-    const repo = await repository(binding.cwd);
-    if ([...this.runner.fileTurns.values()].includes(repo)) throw new Error('同一 Git 仓库仍有请求运行，请结束后再恢复');
+    const targetRepo = repo ?? await repository(binding.cwd);
+    if ([...this.runner.fileTurns.values()].includes(targetRepo)) throw new Error('同一 Git 仓库仍有请求运行，请结束后再恢复');
     for (const live of this.runner.live.values()) {
       if (!live.turnId && !live.session.hasBackgroundTasks?.()) continue;
-      if (await repository(live.cwd).catch(() => '') === repo) throw new Error('同一 Git 仓库仍有请求或后台任务运行，请结束后再恢复');
+      if (await repository(live.cwd).catch(() => '') === targetRepo) throw new Error('同一 Git 仓库仍有请求或后台任务运行，请结束后再恢复');
     }
   }
   async previewRewind(raw: unknown) {
     const { sessionId, turn } = rewindRequest.parse(raw);
-    return this.fileOperation(sessionId, async (agent, binding) => {
+    return this.bindings.serial(sessionId, async () => {
+      const agent = await this.agent(sessionId), binding = await this.bindings.read(sessionId);
+      if (!binding) throw new Error('只有外部 Harness 会话支持恢复');
       if (binding.fileRewind) throw new Error('请先完成上次文件与对话恢复');
-      await this.rewindIdle(agent, binding);
+      if (binding.pending || agent.status === 'running' || agent.inbox.nextTurn.length || agent.inbox.nextStep.length) throw new Error('请先结束当前请求并处理未确认结果');
       const index = binding.turns?.findIndex(entry => entry.turn === turn) ?? -1;
       if (index < 0) throw new Error('该轮的原生边界无法确认');
       const turns = binding.turns!.slice(index);
-      if (turns.some(entry => !entry.checkpoint)) throw new Error('所选轮次或后续轮次缺少完整文件检查点，无法恢复文件');
-      const token = randomUUID(), plan = await previewRestore(binding.cwd, turns.map(entry => entry.checkpoint!), token);
       const fromSeq = agent.session.snapshotEvents().find(event => event.type === 'turn/start' && event.data.turn === turn)?.seq;
       if (fromSeq === undefined) throw new Error('无法确认该轮的会话记录边界');
-      this.rewindPreviews.set(sessionId, { token, index, identity: this.rewindIdentity(binding), fromSeq, plan, at: Date.now() });
-      return { token, paths: plan.paths, conflicts: plan.conflicts, ...(plan.conflicts.length ? { diff: '', truncated: false } : await restoreDiff(plan)), turns: turns.length };
+      const token = randomUUID();
+      const repo = await repository(binding.cwd).catch(() => null);
+      if (!repo) {
+        this.rewindPreviews.set(sessionId, { token, index, identity: this.rewindIdentity(binding), fromSeq, plan: null, at: Date.now() });
+        return { token, canRestoreFiles: false, filesUnavailableReason: '当前目录不是 Git 工作区', paths: [], stats: [], conflicts: [], diff: '', truncated: false, turns: turns.length };
+      }
+      if (turns.some(entry => !entry.checkpoint)) {
+        this.rewindPreviews.set(sessionId, { token, index, identity: this.rewindIdentity(binding), fromSeq, plan: null, at: Date.now() });
+        return { token, canRestoreFiles: false, filesUnavailableReason: '所选轮次或后续轮次缺少文件检查点', paths: [], stats: [], conflicts: [], diff: '', truncated: false, turns: turns.length };
+      }
+      return this.bindings.serial(`files:${repo}`, async () => {
+        await this.rewindIdle(agent, binding, repo);
+        const plan = await previewRestore(binding.cwd, turns.map(entry => entry.checkpoint!), token);
+        this.rewindPreviews.set(sessionId, { token, index, identity: this.rewindIdentity(binding), fromSeq, plan, at: Date.now() });
+        return { token, canRestoreFiles: true, paths: plan.paths, stats: plan.stats ?? [], conflicts: plan.conflicts, diff: '', truncated: false, turns: turns.length };
+      });
     });
   }
+  async rewindDiff(raw: unknown) {
+    const { sessionId, token } = rewindDiffRequest.parse(raw);
+    const preview = this.rewindPreviews.get(sessionId);
+    if (!preview || preview.token !== token || Date.now() - preview.at > 300_000) throw new Error('恢复预览已过期，请重新预览');
+    if (!preview.plan || preview.plan.conflicts.length) return { diff: '', truncated: false };
+    return restoreDiff(preview.plan);
+  }
   async confirmRewind(raw: unknown) {
-    const { sessionId, token } = confirmRewindRequest.parse(raw);
-    return this.fileOperation(sessionId, async (agent, binding) => {
+    const { sessionId, token, mode = 'both' } = confirmRewindRequest.parse(raw);
+    return this.bindings.serial(sessionId, async () => {
+      const agent = await this.agent(sessionId), binding = await this.bindings.read(sessionId);
+      if (!binding) throw new Error('只有外部 Harness 会话支持恢复');
       const noticed = () => agent.session.snapshotEvents().some(event => event.type === 'user/message' && event.data.source.kind === 'dsh-harness-provider' && event.data.source.rewindToken === token);
       if (!binding.fileRewind && noticed()) return this.view(binding, false, agent.session.snapshotEvents());
-      await this.rewindIdle(agent, binding);
-      if (!binding.fileRewind) {
+      if (!binding.fileRewind && mode === 'conversation') {
         const preview = this.rewindPreviews.get(sessionId);
         if (!preview || preview.token !== token || Date.now() - preview.at > 300_000 || preview.identity !== this.rewindIdentity(binding)) throw new Error('恢复预览已过期，请重新预览');
-        if (preview.plan.conflicts.length) throw new Error('文件恢复存在冲突，未执行任何恢复');
-        if (await restorePosition(binding.cwd, preview.plan) !== 'before') throw new Error('工作区已变化，请重新预览');
-        const target = await this.forkBefore(binding, preview.index);
-        const live = this.runner.live.get(sessionId);
-        if (live) { await live.session.close(); this.runner.live.delete(sessionId); }
-        if (await restorePosition(binding.cwd, preview.plan) !== 'before') throw new Error('工作区已变化，请重新预览');
-        binding.fileRewind = { token, keep: preview.index, fromSeq: preview.fromSeq, plan: preview.plan, target: target ?? null, applied: false };
-        await this.bindings.write(binding);
+        await this.rewind(agent, binding, preview.index);
+        await this.notice(agent, '对话已恢复', '已撤销所选轮次及之后的原生对话上下文，工作区文件保持原状。', preview.fromSeq, token);
+        this.rewindPreviews.delete(sessionId);
+        return this.view(binding, false, agent.session.snapshotEvents());
       }
-      const recovery = binding.fileRewind;
-      if (!recovery || recovery.token !== token) throw new Error('恢复标识与待完成操作不一致');
-      if (!recovery.applied) {
-        const position = await restorePosition(binding.cwd, recovery.plan);
-        if (position === 'changed') throw new Error('恢复期间工作区已变化，已暂停；请保留当前文件并核对恢复记录');
-        if (position === 'before') await applyRestore(binding.cwd, recovery.plan);
-        if (recovery.target) binding.nativeRef = recovery.target; else delete binding.nativeRef;
-        binding.turns = (binding.turns ?? []).slice(0, recovery.keep);
-        delete binding.usage;
-        delete binding.stashed;
-        recovery.applied = true;
+      const repo = await repository(binding.cwd).catch(() => { throw new Error('当前目录不是 Git 工作区，无法恢复文件'); });
+      return this.bindings.serial(`files:${repo}`, async () => {
+        await this.rewindIdle(agent, binding, repo);
+        if (!binding.fileRewind && mode === 'files') {
+          const preview = this.rewindPreviews.get(sessionId);
+          if (!preview || preview.token !== token || Date.now() - preview.at > 300_000 || preview.identity !== this.rewindIdentity(binding)) throw new Error('恢复预览已过期，请重新预览');
+          if (!preview.plan) throw new Error('所选轮次缺少文件检查点，无法恢复文件');
+          if (preview.plan.conflicts.length) throw new Error('文件恢复存在冲突，未执行任何恢复');
+          if (await restorePosition(binding.cwd, preview.plan) !== 'before') throw new Error('工作区已变化，请重新预览');
+          await applyRestore(binding.cwd, preview.plan, { verified: true });
+          await this.notice(agent, '文件已恢复', '已恢复所选轮次及之后的文件改动，对话上下文保持原状；不冲突的后续文件修改已保留。', undefined, token);
+          this.rewindPreviews.delete(sessionId);
+          return this.view(binding, false, agent.session.snapshotEvents());
+        }
+        let verifiedBefore = false;
+        if (!binding.fileRewind) {
+          const preview = this.rewindPreviews.get(sessionId);
+          if (!preview || preview.token !== token || Date.now() - preview.at > 300_000 || preview.identity !== this.rewindIdentity(binding)) throw new Error('恢复预览已过期，请重新预览');
+          if (!preview.plan) throw new Error('所选轮次缺少文件检查点，无法恢复文件');
+          if (preview.plan.conflicts.length) throw new Error('文件恢复存在冲突，未执行任何恢复');
+          if (await restorePosition(binding.cwd, preview.plan) !== 'before') throw new Error('工作区已变化，请重新预览');
+          const fast = this.canSkipFork(binding, preview.index);
+          const target = await this.forkBefore(binding, preview.index);
+          const live = this.runner.live.get(sessionId);
+          if (live) { await live.session.close(); this.runner.live.delete(sessionId); }
+          if (fast && !live) {
+            verifiedBefore = true;
+          } else {
+            if (await restorePosition(binding.cwd, preview.plan) !== 'before') throw new Error('工作区已变化，请重新预览');
+            verifiedBefore = true;
+          }
+          binding.fileRewind = { token, keep: preview.index, fromSeq: preview.fromSeq, plan: this.storedPlan(preview.plan), target: target ?? null, applied: false };
+          await this.bindings.write(binding);
+        }
+        const recovery = binding.fileRewind;
+        if (!recovery || recovery.token !== token) throw new Error('恢复标识与待完成操作不一致');
+        if (!recovery.applied) {
+          const position = verifiedBefore ? 'before' : await restorePosition(binding.cwd, recovery.plan);
+          if (position === 'changed') throw new Error('恢复期间工作区已变化，已暂停；请保留当前文件并核对恢复记录');
+          if (position === 'before') await applyRestore(binding.cwd, recovery.plan, { verified: true });
+          if (recovery.target) binding.nativeRef = recovery.target; else delete binding.nativeRef;
+          binding.turns = (binding.turns ?? []).slice(0, recovery.keep);
+          delete binding.usage;
+          delete binding.stashed;
+          recovery.applied = true;
+          await this.bindings.write(binding);
+        }
+        if (!noticed()) await this.notice(agent, '文件与对话已恢复', '已恢复所选轮次及之后的文件改动和原生对话上下文；不冲突的后续文件修改已保留。', recovery.fromSeq, token);
+        else await this.ctx.sessions.flush(agent.session);
+        delete binding.fileRewind;
         await this.bindings.write(binding);
-      }
-      if (!noticed()) await this.notice(agent, '文件与对话已恢复', '已恢复所选轮次及之后的文件改动和原生对话上下文；不冲突的后续文件修改已保留。', recovery.fromSeq, token);
-      else await this.ctx.sessions.flush(agent.session);
-      delete binding.fileRewind;
-      await this.bindings.write(binding);
-      this.rewindPreviews.delete(sessionId);
-      return this.view(binding, false, agent.session.snapshotEvents());
+        this.rewindPreviews.delete(sessionId);
+        return this.view(binding, false, agent.session.snapshotEvents());
+      });
     });
   }
 
@@ -652,12 +702,12 @@ export class HarnessService extends TypertRemoteService {
     });
   }
 
-  /** Reruns a user prompt with new text from its native context boundary. */
+  /** Reruns a user prompt with new text from its native context boundary, optionally restoring workspace files. */
   async edit(raw: unknown) {
-    const { sessionId, seq, text, requestId } = editRequest.parse(raw);
+    const { sessionId, seq, text, requestId, restoreFiles = false } = editRequest.parse(raw);
     return this.bindings.serial(sessionId, async () => {
       const agent = await this.agent(sessionId), binding = await this.bindings.read(sessionId);
-      if (!binding) throw new Error('只有 Codex / Claude Code 会话支持编辑消息');
+      if (!binding) throw new Error('只有外部 Harness 会话支持编辑消息');
       const events = agent.session.snapshotEvents();
       const typed = (event: SessionEvent | undefined): event is Extract<SessionEvent, { type: 'user/message' }> => event?.type === 'user/message' && event.data.source.kind === 'user';
       if (events.some(event => typed(event) && (event.data.source as { rpcId?: string }).rpcId === requestId)) return this.view(binding, false, events);
@@ -673,9 +723,34 @@ export class HarnessService extends TypertRemoteService {
       if (index < 0) throw new Error('该消息所在轮次的原生边界无法确认（可能已被回滚或编辑过），无法编辑');
       const content = [...(text.trim() ? [{ type: 'text' as const, text }] : []), ...target.data.content.filter(part => part.type !== 'text')];
       if (!content.length) throw new RemoteError('gateway/bad-request', '请输入文字或保留附件', {});
-      await this.rewind(agent, binding, index);
       const fromSeq = events.find(event => event.type === 'turn/start' && event.data.turn === head.data.turn)?.seq ?? head.seq;
-      await this.notice(agent, '消息已编辑', '已撤销该消息及之后的原生对话上下文，并按编辑后的内容重新执行；工作区文件保持原状。', fromSeq);
+      if (restoreFiles) {
+        const turns = binding.turns!.slice(index);
+        if (turns.some(entry => !entry.checkpoint)) throw new Error('所选轮次或后续轮次缺少完整文件检查点，无法同时恢复文件');
+        const repo = await repository(binding.cwd).catch(() => { throw new Error('当前目录不是 Git 工作区，无法恢复文件'); });
+        await this.bindings.serial(`files:${repo}`, async () => {
+          await this.rewindIdle(agent, binding, repo);
+          const plan = await previewRestore(binding.cwd, turns.map(entry => entry.checkpoint!));
+          if (plan.conflicts.length) throw new Error(`文件恢复存在冲突（${plan.conflicts.join('、')}），未执行编辑`);
+          const fast = this.canSkipFork(binding, index);
+          const ref = await this.forkBefore(binding, index);
+          const live = this.runner.live.get(binding.sessionId);
+          if (live) { await live.session.close(); this.runner.live.delete(binding.sessionId); }
+          if (!fast || live) {
+            if (await restorePosition(binding.cwd, plan) !== 'before') throw new Error('工作区已变化，请重试编辑');
+          }
+          await applyRestore(binding.cwd, plan, { verified: true });
+          if (ref) binding.nativeRef = ref; else delete binding.nativeRef;
+          binding.turns = (binding.turns ?? []).slice(0, index);
+          delete binding.usage;
+          delete binding.stashed;
+          await this.bindings.write(binding);
+        });
+        await this.notice(agent, '消息已编辑', '已撤销该消息及之后的原生对话上下文与文件改动，并按编辑后的内容重新执行。', fromSeq);
+      } else {
+        await this.rewind(agent, binding, index);
+        await this.notice(agent, '消息已编辑', '已撤销该消息及之后的原生对话上下文，并按编辑后的内容重新执行；工作区文件保持原状。', fromSeq);
+      }
       prompt.forEach((event, offset) => {
         agent.followup(createUserMessage({ content: event === target ? content : event.data.content,
           source: { kind: 'user', rpcId: event === target ? requestId : `${requestId}#${offset}` } }));

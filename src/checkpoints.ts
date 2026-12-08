@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { copyFile, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdtemp, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
@@ -11,7 +11,8 @@ async function git(cwd: string, args: string[], env: Record<string, string> = {}
   return raw ? stdout : stdout.trim();
 }
 export type Checkpoint = { repo: string; commit: string };
-export type RestorePlan = { repo: string; current: string; merged: string; paths: string[]; conflicts: string[] };
+export type RestoreFileStat = { path: string; added: number; removed: number; binary: boolean; status: 'M' | 'A' | 'D' };
+export type RestorePlan = { repo: string; current: string; merged: string; paths: string[]; conflicts: string[]; stats?: RestoreFileStat[] };
 export const repository = (cwd: string): Promise<string> => git(cwd, ['rev-parse', '--show-toplevel']);
 
 const stores = new Map<string, Promise<string>>();
@@ -51,14 +52,46 @@ export async function checkpoint(cwd: string, retain?: string): Promise<Checkpoi
   const temp = await mkdtemp(join(tmpdir(), 'dsh-checkpoint-'));
   const env = { GIT_INDEX_FILE: join(temp, 'index'), GIT_OBJECT_DIRECTORY: join(store, 'objects') };
   try {
-    await copyFile(resolve(repo, await git(repo, ['rev-parse', '--git-path', 'index'])), env.GIT_INDEX_FILE).catch(cause => { if (cause.code !== 'ENOENT') throw cause; });
+    const srcIndex = resolve(repo, await git(repo, ['rev-parse', '--git-path', 'index']));
+    const copied = await copyFile(srcIndex, env.GIT_INDEX_FILE).then(() => true, cause => {
+      if ((cause as NodeJS.ErrnoException).code !== 'ENOENT') throw cause;
+      return false;
+    });
+    if (copied) {
+      // Backdate the copied index slightly so edits within the same timestamp window trigger Git's racy-git content check without re-hashing the whole repo.
+      const srcStat = await stat(srcIndex).catch(() => undefined);
+      const backdated = Math.min(Date.now() / 1000 - 2, srcStat ? srcStat.mtimeMs / 1000 - 1 : Date.now() / 1000 - 2);
+      await utimes(env.GIT_INDEX_FILE, backdated, backdated).catch(() => {});
+    }
     await git(repo, ['add', '-A', '--', '.'], env);
-    // Force content reads even when an edit shares the index entry's timestamp and size.
-    await git(repo, ['add', '--renormalize', '--', '.'], env);
     const tree = await git(repo, ['write-tree'], env);
     const commit = await snapshotCommit(store, tree, retain);
     return { repo, commit };
   } finally { await rm(temp, { recursive: true, force: true }); }
+}
+
+async function computeStats(store: string, from: string, to: string): Promise<RestoreFileStat[]> {
+  const [statusRaw, numstatRaw] = await Promise.all([
+    git(store, ['diff', '--no-renames', '--name-status', '-z', from, to], {}, true),
+    git(store, ['diff', '--no-renames', '--numstat', '-z', from, to], {}, true),
+  ]);
+  const statuses = new Map<string, 'M' | 'A' | 'D'>();
+  const statusTokens = statusRaw.split('\0');
+  for (let i = 0; i + 1 < statusTokens.length; i += 2) {
+    const code = statusTokens[i]!, path = statusTokens[i + 1]!;
+    if (!path) continue;
+    statuses.set(path, code.startsWith('A') ? 'A' : code.startsWith('D') ? 'D' : 'M');
+  }
+  const stats: RestoreFileStat[] = [];
+  for (const entry of numstatRaw.split('\0')) {
+    if (!entry) continue;
+    const [a, r, ...rest] = entry.split('\t');
+    const path = rest.join('\t');
+    if (!path) continue;
+    const binary = a === '-' || r === '-';
+    stats.push({ path, added: binary ? 0 : Number(a) || 0, removed: binary ? 0 : Number(r) || 0, binary, status: statuses.get(path) ?? 'M' });
+  }
+  return stats;
 }
 
 /** Undo each completed turn in reverse order, preserving changes that do not conflict. */
@@ -74,20 +107,24 @@ export async function previewRestore(cwd: string, turns: Array<{ before: Checkpo
     } catch (cause) {
       const failure = cause as { code?: number; stdout?: string };
       if (failure.code !== 1 || failure.stdout === undefined) throw cause;
-      return { repo: current.repo, current: current.commit, merged, paths: [], conflicts: failure.stdout.split('\0').slice(1).filter(Boolean) };
+      return { repo: current.repo, current: current.commit, merged, paths: [], conflicts: failure.stdout.split('\0').slice(1).filter(Boolean), stats: [] };
     }
   }
-  const paths = (await git(store, ['diff', '--name-only', '-z', current.commit, merged], {}, true)).split('\0').filter(Boolean);
-  return { repo: current.repo, current: current.commit, merged, paths, conflicts: [] };
+  const stats = await computeStats(store, current.commit, merged);
+  return { repo: current.repo, current: current.commit, merged, paths: stats.map(item => item.path), conflicts: [], stats };
 }
 
 export async function restorePosition(cwd: string, plan: RestorePlan): Promise<'before' | 'after' | 'changed'> {
   const current = await checkpoint(cwd);
   if (current.repo !== plan.repo) return 'changed';
   const store = await snapshotStore(current.repo);
-  const tree = await git(store, ['rev-parse', `${current.commit}^{tree}`]);
-  if (tree === await git(store, ['rev-parse', `${plan.current}^{tree}`])) return 'before';
-  return tree === await git(store, ['rev-parse', `${plan.merged}^{tree}`]) ? 'after' : 'changed';
+  const [tree, beforeTree, afterTree] = await Promise.all([
+    git(store, ['rev-parse', `${current.commit}^{tree}`]),
+    git(store, ['rev-parse', `${plan.current}^{tree}`]),
+    git(store, ['rev-parse', `${plan.merged}^{tree}`]),
+  ]);
+  if (tree === beforeTree) return 'before';
+  return tree === afterTree ? 'after' : 'changed';
 }
 
 export async function restoreDiff(plan: RestorePlan): Promise<{ diff: string; truncated: boolean }> {
@@ -95,12 +132,18 @@ export async function restoreDiff(plan: RestorePlan): Promise<{ diff: string; tr
   return { diff: diff.slice(0, 100_000), truncated: diff.length > 100_000 };
 }
 
-/** Apply only the reviewed diff, and fail if the workspace changed since the preview. */
-export async function applyRestore(cwd: string, plan: RestorePlan): Promise<void> {
+/** Apply only the reviewed diff, and fail if the workspace changed since the preview unless already verified. */
+export async function applyRestore(cwd: string, plan: RestorePlan, options?: { verified?: boolean }): Promise<void> {
   if (plan.conflicts.length) throw new Error(`存在冲突：${plan.conflicts.join('、')}`);
-  const current = await checkpoint(cwd);
-  const store = await snapshotStore(current.repo);
-  if (current.repo !== plan.repo || await git(store, ['rev-parse', `${current.commit}^{tree}`]) !== await git(store, ['rev-parse', `${plan.current}^{tree}`])) throw new Error('工作区已变化，请重新预览');
+  const store = await snapshotStore(plan.repo);
+  if (!options?.verified) {
+    const current = await checkpoint(cwd);
+    const [currentTree, planTree] = await Promise.all([
+      git(store, ['rev-parse', `${current.commit}^{tree}`]),
+      git(store, ['rev-parse', `${plan.current}^{tree}`]),
+    ]);
+    if (current.repo !== plan.repo || currentTree !== planTree) throw new Error('工作区已变化，请重新预览');
+  }
   const temp = await mkdtemp(join(tmpdir(), 'dsh-restore-'));
   try {
     const patch = join(temp, 'changes.patch');

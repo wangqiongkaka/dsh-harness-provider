@@ -220,3 +220,72 @@ test('editing a prompt forks before its turn, resends it with the kept attachmen
     assert.deepEqual((await h.state({sessionId:'session'})).supersededTurns,[2,3]);
   } finally {await f.close();}
 });
+
+test('rewind 支持按需拉取 diff、仅恢复对话与仅恢复文件三种模式', async () => {
+  const f = await checkpointFixture('codex');
+  try {
+    const h = f.ctx.harness;
+    const preview = await h.previewRewind({ sessionId: 'session', turn: 2 });
+    assert.equal(preview.canRestoreFiles, true);
+    assert.equal(preview.diff, '');
+    assert.deepEqual(preview.stats, [{ path: 'file.txt', added: 1, removed: 1, binary: false, status: 'M' }]);
+    const diff = await h.rewindDiff({ sessionId: 'session', token: preview.token });
+    assert.match(diff.diff, /-after/);
+    assert.match(diff.diff, /\+before/);
+
+    // 仅恢复文件：文件回退、对话与原生上下文保持原状
+    const filesOnly = await h.confirmRewind({ sessionId: 'session', token: preview.token, mode: 'files' });
+    assert.equal(await readFile(join(f.root, 'file.txt'), 'utf8'), 'before');
+    assert.equal((await h.bindings.read('session')).nativeRef.nativeSessionId, 'native');
+    assert.deepEqual(filesOnly.supersededTurns, []);
+
+    // 仅恢复对话：重新改动文件后只撤销对话，文件保持原状且旧轮次被隐藏
+    await writeFile(join(f.root, 'file.txt'), 'kept edit');
+    const preview2 = await h.previewRewind({ sessionId: 'session', turn: 2 });
+    const convOnly = await h.confirmRewind({ sessionId: 'session', token: preview2.token, mode: 'conversation' });
+    assert.equal(await readFile(join(f.root, 'file.txt'), 'utf8'), 'kept edit');
+    assert.equal((await h.bindings.read('session')).nativeRef.nativeSessionId, 'forked');
+    assert.deepEqual(convOnly.supersededTurns, [2]);
+  } finally { await f.close(); }
+});
+
+test('缺少检查点或首轮回退时允许仅恢复对话且首轮走快路径', async () => {
+  const f = await checkpointFixture('codex');
+  try {
+    const h = f.ctx.harness;
+    // turn 1 没有检查点：previewRewind 不报错，返回 canRestoreFiles: false
+    const preview = await h.previewRewind({ sessionId: 'session', turn: 1 });
+    assert.equal(preview.canRestoreFiles, false);
+    assert.match(preview.filesUnavailableReason ?? '', /检查点/);
+    // 首轮（turn === 1, index === 0）仅恢复对话走快路径，无需打开原生进程 fork
+    const res = await h.confirmRewind({ sessionId: 'session', token: preview.token, mode: 'conversation' });
+    assert.equal(f.calls.length, 0);
+    assert.equal((await h.bindings.read('session')).nativeRef, undefined);
+    assert.deepEqual(res.supersededTurns, [1, 2]);
+  } finally { await f.close(); }
+});
+
+test('编辑消息支持可选同步恢复文件，有冲突时拒绝编辑', async () => {
+  const f = await checkpointFixture('codex');
+  try {
+    const h = f.ctx.harness, followups = [];
+    f.agent.followup = message => followups.push(message);
+    f.agent.session.append('step/start', { turn: 2, step: 1 });
+    const msg = f.agent.session.append('user/message', { id: 'u2', content: [{ type: 'text', text: 'old' }], source: { kind: 'user', rpcId: 'u2' } });
+
+    // 有冲突时拒绝，不改动文件与对话
+    await writeFile(join(f.root, 'file.txt'), 'conflict edit');
+    await assert.rejects(h.edit({ sessionId: 'session', seq: msg.seq, text: 'new', requestId: 'e-conflict', restoreFiles: true }), /冲突/);
+    assert.equal(followups.length, 0);
+    assert.equal((await h.bindings.read('session')).nativeRef.nativeSessionId, 'native');
+
+    // 无冲突时同步恢复文件并重发
+    await writeFile(join(f.root, 'file.txt'), 'after');
+    const state = await h.edit({ sessionId: 'session', seq: msg.seq, text: 'new prompt', requestId: 'e-ok', restoreFiles: true });
+    assert.equal(await readFile(join(f.root, 'file.txt'), 'utf8'), 'before');
+    assert.equal((await h.bindings.read('session')).nativeRef.nativeSessionId, 'forked');
+    assert.deepEqual(state.supersededTurns, [2]);
+    assert.equal(followups.length, 1);
+    assert.equal(followups[0].content[0].text, 'new prompt');
+  } finally { await f.close(); }
+});

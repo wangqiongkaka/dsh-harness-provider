@@ -99,10 +99,24 @@ export const subagentCleanupSchema = z.object({ removed: z.array(z.string()), di
 export const removeSubagentsRequest = address.extend({ all: z.boolean().optional() }).strict();
 /** `@` menu entries of the session's Harness; empty for DSH sessions and Harnesses without plugins. */
 export const pluginsSchema = z.array(z.object({ name: z.string(), displayName: z.string(), description: z.string().nullable(), mention: z.string() }));
-export const editRequest = address.extend({ seq: z.number().int().nonnegative(), text: z.string().max(1_000_000), requestId: z.string().min(1).max(200) });
+export const editRequest = address.extend({ seq: z.number().int().nonnegative(), text: z.string().max(1_000_000), requestId: z.string().min(1).max(200), restoreFiles: z.boolean().optional() });
+export const rewindModeSchema = z.enum(['both', 'conversation', 'files']);
+export const rewindFileStatSchema = z.object({ path: z.string(), added: z.number().int().nonnegative(), removed: z.number().int().nonnegative(), binary: z.boolean(), status: z.enum(['M', 'A', 'D']) });
 export const rewindRequest = address.extend({ turn: z.number().int().nonnegative() });
-export const confirmRewindRequest = address.extend({ token: z.string().uuid() });
-export const rewindPreviewSchema = z.object({ token: z.string(), paths: z.array(z.string()), conflicts: z.array(z.string()), diff: z.string(), truncated: z.boolean(), turns: z.number().int() });
+export const rewindDiffRequest = address.extend({ token: z.string().uuid() });
+export const rewindDiffSchema = z.object({ diff: z.string(), truncated: z.boolean() });
+export const confirmRewindRequest = address.extend({ token: z.string().uuid(), mode: rewindModeSchema.optional() });
+export const rewindPreviewSchema = z.object({
+  token: z.string(),
+  canRestoreFiles: z.boolean(),
+  filesUnavailableReason: z.string().optional(),
+  paths: z.array(z.string()),
+  stats: z.array(rewindFileStatSchema),
+  conflicts: z.array(z.string()),
+  diff: z.string(),
+  truncated: z.boolean(),
+  turns: z.number().int(),
+});
 export const recoveryRequest = address.extend({ action: z.enum(['check', 'unlock']) });
 export const recoverySchema = stateSchema.extend({ detail: z.string() });
 export const secretAnswerRequest = address.extend({ id: z.string().min(1), answers: z.record(z.string(), z.array(z.string().min(1).max(64_000))), cancelled: z.boolean().optional() });
@@ -123,7 +137,7 @@ export const updateSettingsRequest = z.object({
 const codec = (schema: z.ZodType) => ({ mode: 'strict' as const, typeSymbol: 'dsh-harness-provider#Contract', create: () => schema });
 export const descriptors: InvocationDescriptor[] = [
   ['recover', recoveryRequest, recoverySchema], ['rollback', address, stateSchema], ['edit', editRequest, stateSchema],
-  ['previewRewind', rewindRequest, rewindPreviewSchema], ['confirmRewind', confirmRewindRequest, stateSchema],
+  ['previewRewind', rewindRequest, rewindPreviewSchema], ['rewindDiff', rewindDiffRequest, rewindDiffSchema], ['confirmRewind', confirmRewindRequest, stateSchema],
   ['secretStatus', address, secretStatusSchema], ['answerSecret', secretAnswerRequest, z.object({ accepted: z.boolean() })],
   ['state', address, stateSchema], ['select', selectRequest, stateSchema], ['availableHarnesses', z.object({}).strict(), z.array(selection)], ['harnessCatalog', z.object({}).strict(), z.array(harnessMetaSchema)],
   ['models', modelsRequest, modelsSchema], ['dispatchModels', dispatchModelsRequest, modelsSchema], ['selectModel', modelRequest, stateSchema],

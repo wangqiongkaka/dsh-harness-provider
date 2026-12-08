@@ -27,7 +27,7 @@ import { SubagentCleanup, SubagentCleanupFooter, subagentCleanupEn, subagentClea
 import { parseLocalFileUrl, sessionFileResource } from './file-links.js';
 import { contribution, SETTINGS_ENTRY, type stateSchema, type modelsSchema, type usageSchema, type quotaSchema, type secretStatusSchema, type subagentsSchema, type pluginsSchema, type settingsViewSchema, type updateSettingsRequest, type workspacesSchema, type directoriesSchema } from './remote.js';
 import type { z } from 'zod';
-import type { rewindPreviewSchema } from './remote.js';
+import type { rewindDiffSchema, rewindModeSchema, rewindPreviewSchema } from './remote.js';
 
 type State = z.infer<typeof stateSchema>;
 type Models = z.infer<typeof modelsSchema>;
@@ -40,6 +40,8 @@ type SettingsView = z.infer<typeof settingsViewSchema>;
 type Workspaces = z.infer<typeof workspacesSchema>;
 type Directories = z.infer<typeof directoriesSchema>;
 type RewindPreview = z.infer<typeof rewindPreviewSchema>;
+type RewindMode = z.infer<typeof rewindModeSchema>;
+type RewindDiff = z.infer<typeof rewindDiffSchema>;
 /** A row of the linked-projects panel: a registered project, or (`custom`) a directory picked for this session alone. */
 type Project = Workspaces[number] & { linked: boolean; custom?: true };
 type Api = {
@@ -71,9 +73,10 @@ type Api = {
   plugins(request: {sessionId: string}): Promise<RemoteResult<Plugin[]>>;
   readSettings(request: Record<string, never>): Promise<RemoteResult<SettingsView>>;
   updateSettings(request: z.input<typeof updateSettingsRequest>): Promise<RemoteResult<SettingsView>>;
-  edit(request: {sessionId: string; seq: number; text: string; requestId: string}): Promise<RemoteResult<State>>;
+  edit(request: {sessionId: string; seq: number; text: string; requestId: string; restoreFiles?: boolean}): Promise<RemoteResult<State>>;
   previewRewind(request: {sessionId: string; turn: number}): Promise<RemoteResult<RewindPreview>>;
-  confirmRewind(request: {sessionId: string; token: string}): Promise<RemoteResult<State>>;
+  rewindDiff(request: {sessionId: string; token: string}): Promise<RemoteResult<RewindDiff>>;
+  confirmRewind(request: {sessionId: string; token: string; mode?: RewindMode}): Promise<RemoteResult<State>>;
 };
 const zh = {
   workingDirectory: '工作目录', noWorkingDirectory: '未连接工作目录', collapseAllProjects: '折叠所有项目',
@@ -105,10 +108,15 @@ const zh = {
   subagentsRunning: '{count} 个子代理正在运行', subagentStarting: '等待首个动作', subagentSince: '已运行 {time}', subagentTook: '耗时 {time}',
   'time.seconds': '{seconds} 秒', 'time.minutes': '{minutes} 分 {seconds} 秒', 'time.hours': '{hours} 小时 {minutes} 分', 'time.ago': '{time}前',
   plugins: '插件',
-  edit: '编辑', editCancel: '取消', editSend: '发送',
-  rewind: '恢复文件与对话', rewindConfirm: '确认恢复', rewindScope: '恢复到本轮开始前，并撤销之后的对话。仅处理当前 Git 仓库中已跟踪和未忽略的文件，不包含关联项目。',
-  rewindConcurrent: '同一轮期间的手动修改或其他会话修改也可能包含在内；请核对下方差异。后续不冲突的修改会保留。',
-  rewindConflicts: '存在冲突，未执行恢复：', rewindDiff: '查看文件差异', rewindTruncated: '差异过长，预览已截断', rewindEmpty: '没有需要恢复的文件，将仅恢复对话', rewindResume: '继续完成文件与对话恢复',
+  edit: '编辑', editCancel: '取消', editSend: '发送', editSending: '正在重发…', editSendingFiles: '正在恢复并重发…', editRestoreFiles: '同时恢复文件', editRestoreFilesHint: '撤销本轮及之后的文件改动后再重新发送', editAttachments: '将保留原消息中的 {count} 个附件',
+  rewind: '回退到此轮之前', rewindTitle: '回退到此轮之前', rewindLoading: '正在检查文件改动…', rewindApplying: '正在恢复…',
+  rewindModeBoth: '恢复文件与对话', rewindModeBothDesc: '撤销本轮及之后的文件改动与对话上下文',
+  rewindModeConversation: '仅恢复对话', rewindModeConversationDesc: '撤销对话上下文，保留当前工作区文件',
+  rewindModeFiles: '仅恢复文件', rewindModeFilesDesc: '仅撤销文件改动，保留对话记录',
+  rewindConfirm: '确认恢复', rewindDraftHint: '原消息将回填到输入框', rewindKeepLater: '不冲突的后续修改会保留',
+  rewindFilesCount: '{count} 个文件将恢复', rewindBinary: '二进制',
+  rewindConflicts: '存在冲突，无法恢复文件（可改选「仅恢复对话」）：', rewindDiff: '查看文件差异', rewindDiffHide: '收起文件差异', rewindDiffLoading: '正在加载差异…',
+  rewindTruncated: '差异过长，预览已截断', rewindEmpty: '无文件改动', rewindResume: '继续完成文件与对话恢复',
   clear: '清理', clearDescription: '清理上下文',
   commands: '指令',
   linkBrowse: '选择其他目录…', linkHere: '关联此目录', linkUp: '上一级', linkNoFolders: '没有子文件夹', linkTruncated: '文件夹过多，仅显示前 500 个',
@@ -172,10 +180,15 @@ const en: Record<keyof typeof zh,string> = {
   subagentsRunning:'{count} running', subagentStarting:'Waiting for its first step', subagentSince:'Running for {time}', subagentTook:'Took {time}',
   'time.seconds':'{seconds}s', 'time.minutes':'{minutes}m {seconds}s', 'time.hours':'{hours}h {minutes}m', 'time.ago':'{time} ago',
   plugins:'Plugins',
-  edit:'Edit', editCancel:'Cancel', editSend:'Send',
-  rewind: 'Restore files and conversation', rewindConfirm: 'Confirm restore', rewindScope: 'Restore to before this turn and undo later conversation. Covers tracked and non-ignored files in this Git repository; linked projects are excluded.',
-  rewindConcurrent: 'Manual edits or edits from other sessions during the turn may be included. Review the diff below. Later changes that do not conflict are preserved.',
-  rewindConflicts: 'Conflicts found; nothing has been restored:', rewindDiff: 'View file diff', rewindTruncated: 'The diff preview was truncated', rewindEmpty: 'No files need restoring; only the conversation will be restored', rewindResume: 'Finish restoring files and conversation',
+  edit:'Edit', editCancel:'Cancel', editSend:'Send', editSending:'Resending…', editSendingFiles:'Restoring & resending…', editRestoreFiles:'Also restore files', editRestoreFilesHint:'Revert file changes from this turn onward before resending', editAttachments:'Keeping {count} attachment(s) from the original message',
+  rewind: 'Rewind to before this turn', rewindTitle: 'Rewind to before this turn', rewindLoading: 'Checking file changes…', rewindApplying: 'Restoring…',
+  rewindModeBoth: 'Restore files & conversation', rewindModeBothDesc: 'Undo file changes and conversation from this turn onward',
+  rewindModeConversation: 'Conversation only', rewindModeConversationDesc: 'Undo conversation context and keep workspace files',
+  rewindModeFiles: 'Files only', rewindModeFilesDesc: 'Undo file changes and keep the conversation',
+  rewindConfirm: 'Confirm restore', rewindDraftHint: 'Prompt will refill the composer', rewindKeepLater: 'Non-conflicting later edits are kept',
+  rewindFilesCount: '{count} file(s) affected', rewindBinary: 'binary',
+  rewindConflicts: 'Conflicts prevent restoring files (you can still choose Conversation only):', rewindDiff: 'View diff', rewindDiffHide: 'Hide diff', rewindDiffLoading: 'Loading diff…',
+  rewindTruncated: 'The diff preview was truncated', rewindEmpty: 'No file changes', rewindResume: 'Finish restoring files and conversation',
   clear:'Clear', clearDescription:'Clear context',
   commands:'Commands',
   linkBrowse:'Choose another folder…', linkHere:'Link this folder', linkUp:'Parent folder', linkNoFolders:'No subfolders', linkTruncated:'Too many folders; showing the first 500',
@@ -1837,33 +1850,78 @@ ${nativeContextColors}
 .hp-sub-tool summary{display:flex;align-items:center;gap:6px;cursor:pointer;font-size:12px;color:var(--dsw-alias-label-secondary);overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .hp-sub-tool pre{max-height:240px;margin:4px 0 0;padding:8px;overflow:auto;border-radius:8px;background:var(--dsw-specific-menu);font-size:12px;line-height:18px;white-space:pre-wrap;word-break:break-word}
 .hp-secret{position:absolute;bottom:100%;left:0;z-index:110;max-height:60vh;overflow:auto;width:340px;padding:16px;border-radius:12px;background:var(--dsw-specific-menu);box-shadow:var(--dsw-elevation-prominent);font-size:14px;-webkit-backdrop-filter:var(--dsw-menu-backdrop-filter);backdrop-filter:var(--dsw-menu-backdrop-filter)}.hp-secret input,.hp-secret select{display:block;box-sizing:border-box;width:100%;margin-top:4px}.hp-secret p{font-size:12px}.hp-fieldset{display:contents;border:0;margin:0;padding:0;min-width:0}.hp-fieldset button:disabled{color:var(--dsw-alias-label-tertiary)}.hp-fieldset button:disabled [class*="chevron"]{color:var(--dsw-alias-label-dimmed)}.hp-alert{max-width:360px;font-size:12px;line-height:18px;color:var(--dsw-alias-state-error-primary)}
+@keyframes hp-spin{to{transform:rotate(360deg)}}
+.hp-spinner{display:inline-block;width:13px;height:13px;border:1.8px solid currentColor;border-right-color:transparent;border-radius:50%;animation:hp-spin .65s linear infinite;flex-shrink:0}
 .hp-user-editable{position:relative}
 .hp-user-editable>div>div:last-child{padding-right:calc(36px + var(--dsh-content-font-delta,0px))}
-.hp-edit-action{position:absolute;right:0;bottom:0;display:inline-flex;align-items:center;justify-content:center;width:calc(28px + var(--dsh-content-font-delta,0px));height:calc(28px + var(--dsh-content-font-delta,0px));padding:6px;border:none;border-radius:28px;background:transparent;color:var(--dsw-alias-label-tertiary);cursor:pointer}
-.hp-edit-action:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-secondary)}
+.hp-edit-action{position:absolute;right:0;bottom:0;display:inline-flex;align-items:center;justify-content:center;width:calc(28px + var(--dsh-content-font-delta,0px));height:calc(28px + var(--dsh-content-font-delta,0px));padding:6px;border:none;border-radius:28px;background:transparent;color:var(--dsw-alias-label-tertiary);cursor:pointer;transition:background-color 100ms ease,color 100ms ease}
+.hp-edit-action:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-secondary)}
+.hp-edit-action:disabled{opacity:.5;cursor:default}
 .hp-user-actions{position:absolute;right:0;bottom:0;display:flex;gap:2px}
 .hp-user-actions .hp-edit-action{position:static}
 .hp-user-editable:has(.hp-rewind-action)>div>div:last-child{padding-right:calc(66px + var(--dsh-content-font-delta,0px))}
-.hp-rewind{box-sizing:border-box;margin:12px 0 0 auto;padding:16px;width:min(100%,620px);border:1px solid var(--dsw-alias-border-l2);border-radius:12px;background:var(--dsw-specific-bubble);font-size:13px;line-height:1.6}
-.hp-rewind p{margin:8px 0;color:var(--dsw-alias-label-secondary)}
-.hp-rewind ul{padding-left:20px;max-height:150px;overflow:auto;overflow-wrap:anywhere}
-.hp-rewind pre{max-height:240px;overflow:auto;font-size:12px;white-space:pre-wrap;overflow-wrap:anywhere}
-.hp-rewind summary{cursor:pointer}
-.hp-rewind .hp-edit-bar{margin-top:12px}
+.hp-rewind{box-sizing:border-box;margin:10px 0 0 auto;padding:14px 16px;width:min(100%,560px);border:1px solid var(--dsw-alias-border-l2);border-radius:14px;background:var(--dsw-specific-bubble);font-size:13px;line-height:1.5;color:var(--dsw-alias-label-primary)}
+.hp-rewind-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px}
+.hp-rewind-head strong{font-size:13.5px;font-weight:600}
+.hp-rewind-close{display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;padding:0;border:none;border-radius:12px;background:transparent;color:var(--dsw-alias-label-tertiary);cursor:pointer;font-size:15px;line-height:1}
+.hp-rewind-close:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}
+.hp-rewind-loading{display:flex;align-items:center;gap:8px;padding:12px 2px;color:var(--dsw-alias-label-secondary)}
+.hp-rewind-modes{display:flex;flex-direction:column;gap:6px;margin-bottom:10px}
+.hp-rewind-mode{display:flex;align-items:flex-start;gap:10px;width:100%;box-sizing:border-box;padding:9px 11px;border:1px solid var(--dsw-alias-border-l2);border-radius:10px;background:transparent;color:var(--dsw-alias-label-primary);text-align:left;cursor:pointer;transition:border-color 120ms ease,background-color 120ms ease}
+.hp-rewind-mode:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover)}
+.hp-rewind-mode[aria-checked='true']{border-color:var(--dsw-alias-label-primary);background:var(--dsw-alias-interactive-bg-hover)}
+.hp-rewind-mode:disabled{opacity:.48;cursor:not-allowed}
+.hp-rewind-radio{width:14px;height:14px;margin-top:3px;border:1.5px solid var(--dsw-alias-label-tertiary);border-radius:50%;flex-shrink:0;box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center}
+.hp-rewind-mode[aria-checked='true'] .hp-rewind-radio{border-color:var(--dsw-alias-label-primary)}
+.hp-rewind-mode[aria-checked='true'] .hp-rewind-radio::after{content:'';width:6px;height:6px;border-radius:50%;background:var(--dsw-alias-label-primary)}
+.hp-rewind-mode-body{display:flex;flex-direction:column;gap:1px;min-width:0}
+.hp-rewind-mode-title{font-weight:500;font-size:13px;color:var(--dsw-alias-label-primary)}
+.hp-rewind-mode-desc{font-size:12px;color:var(--dsw-alias-label-secondary)}
+.hp-rewind-files{margin:8px 0 0;padding:8px 10px;border:1px solid var(--dsw-alias-border-l2);border-radius:10px;background:rgba(127,127,127,.05)}
+.hp-rewind-files-head{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;color:var(--dsw-alias-label-secondary);margin-bottom:6px}
+.hp-rewind-files-list{list-style:none;margin:0;padding:0;max-height:132px;overflow:auto;display:flex;flex-direction:column;gap:3px}
+.hp-rewind-file{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;line-height:1.45;min-width:0}
+.hp-rewind-file-left{display:flex;align-items:center;gap:6px;min-width:0}
+.hp-rewind-badge{display:inline-flex;align-items:center;justify-content:center;width:16px;height:16px;border-radius:4px;font-size:10px;font-weight:600;flex-shrink:0;font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+.hp-rewind-badge-M{background:rgba(234,179,8,.16);color:#d99b00}
+.hp-rewind-badge-A{background:rgba(34,197,94,.16);color:#22a559}
+.hp-rewind-badge-D{background:rgba(239,68,68,.16);color:#e05252}
+.hp-rewind-path{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--dsw-alias-label-primary)}
+.hp-rewind-stat{display:inline-flex;align-items:center;gap:5px;flex-shrink:0;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11.5px}
+.hp-stat-add{color:#22a559}
+.hp-stat-del{color:#e05252}
+.hp-stat-bin{color:var(--dsw-alias-label-tertiary)}
+.hp-rewind-diff-toggle{margin-top:8px;padding:0;border:none;background:transparent;color:var(--dsw-alias-label-secondary);font-size:12px;cursor:pointer;display:inline-flex;align-items:center;gap:5px}
+.hp-rewind-diff-toggle:hover:not(:disabled){color:var(--dsw-alias-label-primary)}
+.hp-rewind-diff{margin:8px 0 0;padding:8px 0;max-height:240px;overflow:auto;border-radius:8px;border:1px solid var(--dsw-alias-border-l2);background:rgba(0,0,0,.14);font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11.5px;line-height:1.5}
+.hp-diff-line{padding:0 10px;white-space:pre-wrap;overflow-wrap:anywhere}
+.hp-diff-add{background:rgba(34,197,94,.12);color:#34c769}
+.hp-diff-del{background:rgba(239,68,68,.12);color:#f06565}
+.hp-diff-hunk{color:var(--dsw-alias-label-tertiary);background:rgba(127,127,127,.08)}
+.hp-diff-head{color:var(--dsw-alias-label-secondary);font-weight:600;padding-top:4px}
+.hp-rewind-conflict{margin:8px 0 0;padding:8px 10px;border-radius:8px;border:1px solid var(--dsw-alias-state-error-primary);background:rgba(239,68,68,.08);font-size:12px;color:var(--dsw-alias-state-error-primary)}
+.hp-rewind-conflict ul{margin:4px 0 0;padding-left:18px;max-height:100px;overflow:auto;overflow-wrap:anywhere}
+.hp-rewind-foot{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-top:12px}
+.hp-rewind-hint{font-size:12px;color:var(--dsw-alias-label-tertiary)}
 @media (hover:hover){
 [data-chat-flow-kind='user']:has(~ :is([data-chat-flow-kind='user'],[data-chat-flow-kind='steering'])) .hp-edit-action{opacity:0;transition:opacity 80ms ease}
 [data-chat-flow-kind='user']:has(~ :is([data-chat-flow-kind='user'],[data-chat-flow-kind='steering'])):is(:hover,:focus-within) .hp-edit-action{opacity:1}
 }
-.hp-edit{display:flex;flex-direction:column;gap:8px;margin-left:auto;width:min(calc(var(--dsh-chat-content-width,748px) * 0.702),82%)}
-.hp-edit textarea{box-sizing:border-box;width:100%;padding:10px 16px;border:1px solid var(--dsw-alias-border-l2);border-radius:16px;background:var(--dsw-specific-bubble);color:var(--dsw-alias-label-primary);font:inherit;font-size:var(--dsh-content-font-size,14px);line-height:calc(22px + var(--dsh-content-font-delta,0px));resize:vertical;outline:none}
+.hp-edit{display:flex;flex-direction:column;gap:8px;margin-left:auto;width:min(calc(var(--dsh-chat-content-width,748px) * 0.702),86%)}
+.hp-edit textarea{box-sizing:border-box;width:100%;min-height:44px;max-height:260px;padding:10px 14px;border:1px solid var(--dsw-alias-border-l2);border-radius:14px;background:var(--dsw-specific-bubble);color:var(--dsw-alias-label-primary);font:inherit;font-size:var(--dsh-content-font-size,14px);line-height:calc(22px + var(--dsh-content-font-delta,0px));resize:none;outline:none;transition:border-color 120ms ease}
 .hp-edit textarea:focus{border-color:var(--dsw-alias-border-l3)}
-.hp-edit-bar{display:flex;align-items:center;justify-content:flex-end;gap:8px}
-.hp-edit-bar button{height:30px;padding:0 14px;border:1px solid var(--dsw-alias-border-l2);border-radius:15px;background:transparent;color:var(--dsw-alias-label-primary);font-size:13px;cursor:pointer}
+.hp-edit-meta{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px}
+.hp-edit-check{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--dsw-alias-label-secondary);cursor:pointer;user-select:none}
+.hp-edit-check input{margin:0;cursor:pointer}
+.hp-edit-attach{font-size:12px;color:var(--dsw-alias-label-tertiary)}
+.hp-edit-bar{display:flex;align-items:center;justify-content:flex-end;gap:8px;margin-left:auto}
+.hp-edit-bar button{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:30px;padding:0 14px;border:1px solid var(--dsw-alias-border-l2);border-radius:15px;background:transparent;color:var(--dsw-alias-label-primary);font-size:13px;cursor:pointer;transition:background-color 100ms ease,opacity 100ms ease}
 .hp-edit-bar button:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover)}
 .hp-edit-bar .hp-edit-send{border-color:transparent;background:var(--dsw-alias-label-primary);color:var(--dsw-specific-bubble)}
 .hp-edit-bar .hp-edit-send:hover:not(:disabled){background:var(--dsw-alias-label-secondary)}
 .hp-edit-bar button:disabled{opacity:.5;cursor:default}
 .hp-edit-error{margin:0;font-size:12px;line-height:18px;color:var(--dsw-alias-state-error-primary)}
+@media (max-width:600px){.hp-edit{width:100%}.hp-rewind{padding:12px}}
 [data-composer-seat] [role=status]:has(~ [data-composer-card]){box-sizing:border-box;width:calc(100% - 2*var(--dsw-radius-panel));max-width:calc(var(--dsh-composer-card-max-width) - 2*var(--dsw-radius-panel))}
 .hp-set{display:flex;flex-direction:column;gap:12px;max-width:880px;color:var(--dsw-alias-label-primary)}
 .hp-set-page{margin:0;font-size:22px;font-weight:600}
@@ -1942,9 +2000,12 @@ ${nativeContextColors}
 const Pencil = () => <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden><path d="M10.2 3.3l2.5 2.5M3 13l.6-2.9 7.3-7.3a1.2 1.2 0 011.7 0l.6.6a1.2 1.2 0 010 1.7l-7.3 7.3L3 13z" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round"/></svg>;
 interface EditInjected {
   read(id: string): Promise<State>;
-  edit(id: string, seq: number, text: string, requestId: string): Promise<State>;
+  cached?(id: string): State | undefined;
+  edit(id: string, seq: number, text: string, requestId: string, restoreFiles?: boolean): Promise<State>;
   previewRewind(id: string, turn: number): Promise<RewindPreview>;
-  confirmRewind(id: string, token: string): Promise<State>;
+  rewindDiff?(id: string, token: string): Promise<RewindDiff>;
+  confirmRewind(id: string, token: string, mode?: RewindMode): Promise<State>;
+  restoreDraft?(id: string, text: string): void;
   subscribe?: Injected['subscribe'];
   /** The user renderer this one shadows (the host's bubble). */
   host(): ComponentType<ChatNodeViewProps<'user'>> | undefined;
@@ -2009,79 +2070,247 @@ export function wrapUserRenderers(slots: Pick<Context['slots'], 'entries' | 'sub
     refresh();
   };
 }
+function DiffLines({ diff }: { diff: string }) {
+  return <div className="hp-rewind-diff">{diff.split('\n').map((line, i) => {
+    const cls = line.startsWith('+++') || line.startsWith('---') || line.startsWith('diff --git') ? 'hp-diff-head'
+      : line.startsWith('@@') ? 'hp-diff-hunk'
+      : line.startsWith('+') ? 'hp-diff-add'
+      : line.startsWith('-') ? 'hp-diff-del' : '';
+    return <div key={i} className={`hp-diff-line ${cls}`}>{line || ' '}</div>;
+  })}</div>;
+}
+
 export function EditableUserMessage(props: ChatNodeViewProps<'user'> & InjectFace<EditInjected>) {
-  const { sessionId, useSessions, node, read, edit, previewRewind, confirmRewind, subscribe, host, ht } = props;
+  const { sessionId, useSessions, node, read, cached, edit, previewRewind, rewindDiff, confirmRewind, restoreDraft, subscribe, host, ht } = props;
   const Host = host();
   const running = !!useSessions(s => s.byId[sessionId]?.running);
-  const [state, setState] = useState<State>();
+  const [state, setState] = useState<State | undefined>(() => cached?.(sessionId));
   const [draft, setDraft] = useState<string>();
+  const [editRestoreFiles, setEditRestoreFiles] = useState(false);
   const [busy, setBusy] = useState(false), [error, setError] = useState('');
+  const [rewindOpen, setRewindOpen] = useState(false);
+  const [loadingPreview, setLoadingPreview] = useState(false);
   const [preview, setPreview] = useState<RewindPreview>();
+  const [mode, setMode] = useState<RewindMode>('both');
+  const [diffOpen, setDiffOpen] = useState(false);
+  const [diffLoading, setDiffLoading] = useState(false);
+  const [diffData, setDiffData] = useState<RewindDiff>();
   const [reload, setReload] = useState(0);
   const requestId = useRef('');
-  useEffect(() => subscribe?.(() => setReload(n => n + 1)), [subscribe]);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const previewReq = useRef(0);
+  useEffect(() => subscribe?.(() => {
+    const next = cached?.(sessionId);
+    if (next) setState(next); else setReload(n => n + 1);
+  }), [subscribe, cached, sessionId]);
   useEffect(() => {
     let live = true;
     void read(sessionId).then(next => { if (live) setState(next); }, () => {});
     return () => { live = false; };
   }, [sessionId, running, reload, read]);
+  useLayoutEffect(() => {
+    const el = textareaRef.current;
+    if (draft === undefined || !el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(260, Math.max(44, el.scrollHeight))}px`;
+  }, [draft]);
+  const openEditor = () => {
+    requestId.current = crypto.randomUUID();
+    setError('');
+    setRewindOpen(false);
+    setEditRestoreFiles(false);
+    setDraft(text);
+    requestAnimationFrame(() => {
+      const el = textareaRef.current;
+      if (!el) return;
+      el.focus();
+      el.setSelectionRange(el.value.length, el.value.length);
+    });
+  };
+  const closeRewind = () => {
+    previewReq.current++;
+    setRewindOpen(false);
+    setLoadingPreview(false);
+    setPreview(undefined);
+    setDiffOpen(false);
+    setDiffData(undefined);
+    setError('');
+  };
   const content = node.data.content;
   const text = content.flatMap(part => part.type === 'text' ? [part.text] : []).join('');
-  const attached = content.some(part => part.type !== 'text');
+  const attachmentCount = content.filter(part => part.type !== 'text').length;
+  const attached = attachmentCount > 0;
   const turn = node.location.kind === 'turn' || node.location.kind === 'step' ? node.location.turn.turn : undefined;
   const editable = !running && !!state && !state.recoveryRequired && !state.rewindRecoveryToken && turn !== undefined && state.editableTurns.includes(turn);
   const rewindable = editable && state.rewindableTurns?.includes(turn!);
   async function loadPreview() {
     if (busy || turn === undefined) return;
-    setBusy(true); setError('');
-    try { setPreview(await previewRewind(sessionId, turn)); }
+    const id = ++previewReq.current;
+    setError('');
+    setRewindOpen(true);
+    setLoadingPreview(true);
+    setPreview(undefined);
+    setDiffOpen(false);
+    setDiffData(undefined);
+    try {
+      const next = await previewRewind(sessionId, turn);
+      if (previewReq.current !== id) return;
+      setPreview(next);
+      const canFiles = next.canRestoreFiles !== false && !next.conflicts.length;
+      setMode(canFiles ? 'both' : 'conversation');
+      if (next.diff) setDiffData({ diff: next.diff, truncated: next.truncated });
+    } catch (cause) {
+      if (previewReq.current !== id) return;
+      setRewindOpen(false);
+      setError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      if (previewReq.current === id) setLoadingPreview(false);
+    }
+  }
+  async function toggleDiff() {
+    if (!preview || diffLoading) return;
+    if (diffOpen) { setDiffOpen(false); return; }
+    setDiffOpen(true);
+    if (diffData) return;
+    if (preview.diff) { setDiffData({ diff: preview.diff, truncated: preview.truncated }); return; }
+    if (!rewindDiff) return;
+    setDiffLoading(true);
+    try { setDiffData(await rewindDiff(sessionId, preview.token)); }
     catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
-    finally { setBusy(false); }
+    finally { setDiffLoading(false); }
   }
   async function restore() {
-    if (!preview || busy || preview.conflicts.length) return;
+    if (!preview || busy) return;
+    const needsFiles = mode === 'both' || mode === 'files';
+    if (needsFiles && (preview.canRestoreFiles === false || preview.conflicts.length)) return;
     setBusy(true); setError('');
-    try { setState(await confirmRewind(sessionId, preview.token)); setPreview(undefined); }
-    catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
+    try {
+      const next = await confirmRewind(sessionId, preview.token, mode);
+      setState(next);
+      closeRewind();
+      if ((mode === 'both' || mode === 'conversation') && text.trim()) restoreDraft?.(sessionId, text);
+    } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
     finally { setBusy(false); }
   }
   async function submit() {
     if (draft === undefined || busy || (!draft.trim() && !attached)) return;
     setBusy(true); setError('');
-    try { setState(await edit(sessionId, node.data.seq, draft, requestId.current)); setDraft(undefined); }
+    try { setState(await edit(sessionId, node.data.seq, draft, requestId.current, editRestoreFiles && rewindable)); setDraft(undefined); }
     catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
     finally { setBusy(false); }
   }
   if (draft !== undefined) return <div className="hp-edit">
-    <textarea autoFocus value={draft} disabled={busy} aria-label={ht('edit')} rows={Math.min(12, draft.split('\n').length + 1)}
+    <textarea ref={textareaRef} autoFocus value={draft} disabled={busy} aria-label={ht('edit')} rows={1}
       onChange={event => setDraft(event.target.value)}
       onKeyDown={event => {
         if (event.key === 'Escape' && !busy) setDraft(undefined);
         else if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void submit(); }
       }} />
+    {attached && <span className="hp-edit-attach">{ht('editAttachments', { count: String(attachmentCount) })}</span>}
     {error && <p className="hp-edit-error" role="alert">{error}</p>}
-    <div className="hp-edit-bar">
-      <button type="button" disabled={busy} onClick={() => setDraft(undefined)}>{ht('editCancel')}</button>
-      <button type="button" className="hp-edit-send" disabled={busy || (!draft.trim() && !attached)} onClick={() => void submit()}>{ht('editSend')}</button>
+    <div className="hp-edit-meta">
+      {rewindable && <label className="hp-edit-check" title={ht('editRestoreFilesHint')}>
+        <input type="checkbox" checked={editRestoreFiles} disabled={busy} onChange={event => setEditRestoreFiles(event.target.checked)} />
+        <span>{ht('editRestoreFiles')}</span>
+      </label>}
+      <div className="hp-edit-bar">
+        <button type="button" disabled={busy} onClick={() => setDraft(undefined)}>{ht('editCancel')}</button>
+        <button type="button" className="hp-edit-send" disabled={busy || (!draft.trim() && !attached)} onClick={() => void submit()}>
+          {busy && <span className="hp-spinner" aria-hidden />}
+          {busy ? ht(editRestoreFiles && rewindable ? 'editSendingFiles' : 'editSending') : ht('editSend')}
+        </button>
+      </div>
     </div>
   </div>;
+  const stats = preview?.stats?.length ? preview.stats : (preview?.paths ?? []).map(path => ({ path, added: 0, removed: 0, binary: false, status: 'M' as const }));
+  const totalAdded = stats.reduce((sum, item) => sum + item.added, 0);
+  const totalRemoved = stats.reduce((sum, item) => sum + item.removed, 0);
+  const canFiles = !!preview && preview.canRestoreFiles !== false && !preview.conflicts.length;
+  const canFilesOnly = canFiles && stats.length > 0;
+  const needsFiles = mode === 'both' || mode === 'files';
+  const confirmLabel = mode === 'both' ? ht('rewindModeBoth') : mode === 'files' ? ht('rewindModeFiles') : ht('rewindModeConversation');
   return <div className={editable ? 'hp-user hp-user-editable' : 'hp-user'}>
     {Host && <Host {...props} />}
-    {editable && !preview && <div className="hp-user-actions">
-      {rewindable && <button type="button" className="hp-edit-action hp-rewind-action" disabled={busy} aria-label={ht('rewind')} title={ht('rewind')} onClick={() => void loadPreview()}><svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden><path d="M5.5 3.5l-3 3 3 3M2.5 6.5h6a4 4 0 010 8H7" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round"/></svg></button>}
-      <button type="button" className="hp-edit-action" disabled={busy} aria-label={ht('edit')} title={ht('edit')}
-        onClick={() => { requestId.current = crypto.randomUUID(); setError(''); setDraft(text); }}><Pencil /></button>
+    {editable && !rewindOpen && <div className="hp-user-actions">
+      <button type="button" className="hp-edit-action hp-rewind-action" disabled={busy} aria-label={ht('rewind')} title={ht('rewind')} onClick={() => void loadPreview()}><svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden><path d="M5.5 3.5l-3 3 3 3M2.5 6.5h6a4 4 0 010 8H7" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round"/></svg></button>
+      <button type="button" className="hp-edit-action" disabled={busy} aria-label={ht('edit')} title={ht('edit')} onClick={openEditor}><Pencil /></button>
     </div>}
-    {preview && <section className="hp-rewind" role="region" aria-label={ht('rewind')} aria-busy={busy} onKeyDown={event => { if (event.key === 'Escape' && !busy) setPreview(undefined); }}>
-      <strong>{ht('rewind')}</strong><p>{ht('rewindScope')}</p><p>{ht('rewindConcurrent')}</p>
-      {preview.conflicts.length ? <div role="alert"><p>{ht('rewindConflicts')}</p><ul>{preview.conflicts.map(path => <li key={path}>{path}</li>)}</ul></div>
-        : preview.paths.length ? <ul>{preview.paths.map(path => <li key={path}>{path}</li>)}</ul> : <p>{ht('rewindEmpty')}</p>}
-      {preview.diff && <details><summary>{ht('rewindDiff')}</summary><pre>{preview.diff}</pre></details>}
-      {preview.truncated && <p role="status">{ht('rewindTruncated')}</p>}
-      <div className="hp-edit-bar"><button type="button" autoFocus disabled={busy} onClick={() => setPreview(undefined)}>{ht('editCancel')}</button>
-        <button type="button" className="hp-edit-send" disabled={busy || running || !!preview.conflicts.length} onClick={() => void restore()}>{ht('rewindConfirm')}</button></div>
+    {rewindOpen && <section className="hp-rewind" role="region" aria-label={ht('rewindTitle')} aria-busy={loadingPreview || busy} onKeyDown={event => { if (event.key === 'Escape' && !busy) closeRewind(); }}>
+      <div className="hp-rewind-head">
+        <strong>{ht('rewindTitle')}</strong>
+        <button type="button" className="hp-rewind-close" disabled={busy} aria-label={ht('editCancel')} onClick={closeRewind}>×</button>
+      </div>
+      {loadingPreview ? <div className="hp-rewind-loading" role="status"><span className="hp-spinner" aria-hidden /><span>{ht('rewindLoading')}</span></div> : preview && <>
+        <div className="hp-rewind-modes" role="radiogroup" aria-label={ht('rewindTitle')}>
+          <button type="button" role="radio" className="hp-rewind-mode" aria-checked={mode === 'both'} disabled={busy || !canFiles} onClick={() => setMode('both')}>
+            <span className="hp-rewind-radio" aria-hidden />
+            <span className="hp-rewind-mode-body">
+              <span className="hp-rewind-mode-title">{ht('rewindModeBoth')}</span>
+              <span className="hp-rewind-mode-desc">{preview.canRestoreFiles === false && preview.filesUnavailableReason ? preview.filesUnavailableReason : ht('rewindModeBothDesc')}</span>
+            </span>
+          </button>
+          <button type="button" role="radio" className="hp-rewind-mode" aria-checked={mode === 'conversation'} disabled={busy} onClick={() => setMode('conversation')}>
+            <span className="hp-rewind-radio" aria-hidden />
+            <span className="hp-rewind-mode-body">
+              <span className="hp-rewind-mode-title">{ht('rewindModeConversation')}</span>
+              <span className="hp-rewind-mode-desc">{ht('rewindModeConversationDesc')}</span>
+            </span>
+          </button>
+          <button type="button" role="radio" className="hp-rewind-mode" aria-checked={mode === 'files'} disabled={busy || !canFilesOnly} onClick={() => setMode('files')}>
+            <span className="hp-rewind-radio" aria-hidden />
+            <span className="hp-rewind-mode-body">
+              <span className="hp-rewind-mode-title">{ht('rewindModeFiles')}</span>
+              <span className="hp-rewind-mode-desc">{!stats.length && canFiles ? ht('rewindEmpty') : ht('rewindModeFilesDesc')}</span>
+            </span>
+          </button>
+        </div>
+        {preview.conflicts.length > 0 && <div className="hp-rewind-conflict" role="alert">
+          <div>{ht('rewindConflicts')}</div>
+          <ul>{preview.conflicts.map(path => <li key={path}>{path}</li>)}</ul>
+        </div>}
+        {needsFiles && canFiles && <div className="hp-rewind-files">
+          <div className="hp-rewind-files-head">
+            <span>{stats.length ? ht('rewindFilesCount', { count: String(stats.length) }) : ht('rewindEmpty')}</span>
+            {stats.length > 0 && (totalAdded > 0 || totalRemoved > 0) && <span className="hp-rewind-stat">
+              {totalAdded > 0 && <span className="hp-stat-add">+{totalAdded}</span>}
+              {totalRemoved > 0 && <span className="hp-stat-del">-{totalRemoved}</span>}
+            </span>}
+          </div>
+          {stats.length > 0 && <ul className="hp-rewind-files-list">{stats.map(item => <li key={item.path} className="hp-rewind-file">
+            <span className="hp-rewind-file-left">
+              <span className={`hp-rewind-badge hp-rewind-badge-${item.status}`}>{item.status}</span>
+              <span className="hp-rewind-path" title={item.path}>{item.path}</span>
+            </span>
+            <span className="hp-rewind-stat">
+              {item.binary ? <span className="hp-stat-bin">{ht('rewindBinary')}</span> : <>
+                {item.added > 0 && <span className="hp-stat-add">+{item.added}</span>}
+                {item.removed > 0 && <span className="hp-stat-del">-{item.removed}</span>}
+              </>}
+            </span>
+          </li>)}</ul>}
+          {stats.length > 0 && (rewindDiff || preview.diff) && <>
+            <button type="button" className="hp-rewind-diff-toggle" disabled={diffLoading} onClick={() => void toggleDiff()}>
+              {diffLoading && <span className="hp-spinner" aria-hidden />}
+              {diffLoading ? ht('rewindDiffLoading') : diffOpen ? ht('rewindDiffHide') : ht('rewindDiff')}
+            </button>
+            {diffOpen && diffData?.diff && <DiffLines diff={diffData.diff} />}
+            {diffOpen && diffData?.truncated && <p className="hp-rewind-hint" role="status">{ht('rewindTruncated')}</p>}
+          </>}
+        </div>}
+        {error && <p className="hp-edit-error" role="alert" style={{ marginTop: 8 }}>{error}</p>}
+        <div className="hp-rewind-foot">
+          <span className="hp-rewind-hint">{(mode === 'both' || mode === 'conversation') && text.trim() ? ht('rewindDraftHint') : needsFiles ? ht('rewindKeepLater') : ''}</span>
+          <div className="hp-edit-bar">
+            <button type="button" autoFocus disabled={busy} onClick={closeRewind}>{ht('editCancel')}</button>
+            <button type="button" className="hp-edit-send" disabled={busy || running || (needsFiles && !canFiles) || (mode === 'files' && !canFilesOnly)} onClick={() => void restore()}>
+              {busy && <span className="hp-spinner" aria-hidden />}
+              {busy ? ht('rewindApplying') : confirmLabel}
+            </button>
+          </div>
+        </div>
+      </>}
     </section>}
-    {error && <p className="hp-edit-error" role="alert">{error}</p>}
+    {!rewindOpen && error && <p className="hp-edit-error" role="alert">{error}</p>}
   </div>;
 }
 
@@ -2417,17 +2646,44 @@ export async function apply(ctx: Context): Promise<void> {
       },
       subscribe:listener=>{listeners.add(listener);return ()=>{listeners.delete(listener);};},
     };
+    const stateCache = new Map<string, State>();
+    const notifyState = (id: string, next: State) => {
+      stateCache.set(id, next);
+      paintEditedTurns(id, next);
+      for (const listener of listeners) listener();
+      return next;
+    };
     const editApi: EditInjected = {
+      cached: id => stateCache.get(id),
       read: id => {
         let read = reads.get(id);
-        if (!read) { reads.set(id, read = api.read(id)); read.finally(() => reads.delete(id)).catch(() => {}); }
+        if (!read) {
+          reads.set(id, read = api.read(id).then(next => { stateCache.set(id, next); return next; }));
+          read.finally(() => reads.delete(id)).catch(() => {});
+        }
         return read;
       },
-      edit: (sessionId, seq, text, requestId) => value(scope.remote.harness.edit({ sessionId, seq, text, requestId }))
-        .then(state => { paintEditedTurns(sessionId, state); return state; }),
+      edit: (sessionId, seq, text, requestId, restoreFiles) => value(scope.remote.harness.edit({ sessionId, seq, text, requestId, ...(restoreFiles ? { restoreFiles } : {}) }))
+        .then(state => notifyState(sessionId, state)),
       previewRewind: (sessionId, turn) => value(scope.remote.harness.previewRewind({ sessionId, turn })),
-      confirmRewind: (sessionId, token) => value(scope.remote.harness.confirmRewind({ sessionId, token }))
-        .then(state => { paintEditedTurns(sessionId, state); return state; }),
+      rewindDiff: (sessionId, token) => value(scope.remote.harness.rewindDiff({ sessionId, token })),
+      confirmRewind: (sessionId, token, mode) => value(scope.remote.harness.confirmRewind({ sessionId, token, ...(mode ? { mode } : {}) }))
+        .then(state => notifyState(sessionId, state)),
+      restoreDraft: (sessionId, text) => {
+        if (!text.trim()) return;
+        try {
+          const conv = scope.get('conversation' as never) as {
+            input?: {
+              requestDraftInitialization?: (binding: unknown, opts: { prompt: string; whenDraftExists: 'keep' }) => unknown;
+              for?: (actx: unknown) => { focus?: () => void };
+            };
+          } | undefined;
+          const binding = (scope.sessions as unknown as { binding?: (id: string) => { ctx: unknown } | undefined }).binding?.(sessionId);
+          if (!conv?.input || !binding) return;
+          conv.input.requestDraftInitialization?.(binding, { prompt: text, whenDraftExists: 'keep' });
+          conv.input.for?.(binding.ctx)?.focus?.();
+        } catch { /* Best-effort: older host builds may not expose draft initialization. */ }
+      },
       subscribe: api.subscribe,
       host: () => scope.slots.entries('conversation.chat.node').filter(entry => entry.options.key === 'user' && entry.component !== EditableUserMessage)
         .sort((a, b) => (a.options.priority ?? 0) - (b.options.priority ?? 0))[0]?.component as ComponentType<ChatNodeViewProps<'user'>> | undefined,
