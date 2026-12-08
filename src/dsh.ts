@@ -810,6 +810,13 @@ export class HarnessService extends TypertRemoteService {
   }
 
   async state(raw: unknown) {
+    const view = await this.sessionState(raw);
+    // A Team member keeps the Harness and permission it was dispatched with; an unloaded session here is always one.
+    const agent = await this.loadedAgent(address.parse(raw).sessionId);
+    return !agent || agent.session.header.origin === 'subagent' ? { ...view, locked: true, subagent: true } : view;
+  }
+
+  private async sessionState(raw: unknown) {
     const { sessionId } = address.parse(raw);
     const agent = await this.loadedAgent(sessionId); // Same authorization/ownership rules as native Session commands.
     if (!agent) {
@@ -1108,6 +1115,7 @@ export class HarnessService extends TypertRemoteService {
       if (await this.bindings.managedOwner(request.sessionId)) throw new Error('受控会话的 Harness 由工单管理方决定');
       const delegated = await this.bindings.readDelegated(request.sessionId);
       if (delegated) throw new Error(delegated.delegation.discussion ? '只读会话不能切换 Harness' : '委派会话不能切换 Harness');
+      if (agent.session.header.origin === 'subagent') throw new Error('团队队友不能切换 Harness');
       if (this.hasPendingRequest(agent)) throw new Error('请先等待当前请求结束');
       if (current?.pending) throw new Error('请先等待当前请求结束并处理未确认结果');
       if (current?.fileRewind) throw new Error('请先完成文件与对话恢复，再切换 Harness');
@@ -1616,6 +1624,7 @@ export class HarnessService extends TypertRemoteService {
       const agent = await this.loadedAgent(request.sessionId);
       const binding = await this.bindings.read(request.sessionId);
       if (!binding) throw new Error('请使用 DSH 原生权限选择器');
+      if (!agent || agent.session.header.origin === 'subagent') throw new Error('团队队友不能切换权限，请在派发默认设置中配置');
       if (isFullAccessOnly(this.kindOf(binding.harness)) && request.permission !== 'default') throw new Error(`${this.labelOf(binding.harness)} 仅支持完全访问`);
       if (binding.delegation?.discussion) throw new Error('只读会话权限已锁定，不能切换权限模式');
       if (this.hasPendingRequest(agent) || binding.pending || binding.fileRewind) throw new Error('请等待当前请求结束');

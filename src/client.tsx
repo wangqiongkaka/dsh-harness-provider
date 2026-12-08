@@ -78,7 +78,7 @@ type Api = {
 const zh = {
   workingDirectory: '工作目录', noWorkingDirectory: '未连接工作目录', collapseAllProjects: '折叠所有项目',
   harness: '选择 Harness', model: '选择 Harness 模型', native: 'DSH 原生', defaultModel: '默认模型',
-  retry: '重试', locked: '团队只读或 worktree 队友、旧版委派或受控会话不支持切换 Harness', switchBusy: '请先等待当前请求或恢复完成后再切换 Harness',
+  retry: '重试', locked: '团队队友、旧版委派或受控会话不支持切换 Harness', teammatePermission: '团队队友不支持切换权限，请在设置的派发默认设置中配置', switchBusy: '请先等待当前请求或恢复完成后再切换 Harness',
   recovery: '上次请求结果未确认，已暂停发送以避免重复执行。', loading: '加载中',
   teamMode: '启用智能体团队协作', teamModeInfo: '关于智能体团队协作', teamModeHint: '通过共享任务板协调多个智能体的分工与进度，复杂任务表现更佳，token 开销也相应更高。', teamModeFailed: '无法确认智能体团队协作设置已保存，请重试：{message}',
   menuModel: '模型', menuEffort: '强度', effortDefault: '默认', emptyModels: '没有可用模型', emptyEfforts: '当前模型不支持调整强度',
@@ -145,7 +145,7 @@ const zh = {
 const en: Record<keyof typeof zh,string> = {
   workingDirectory: 'Working directory', noWorkingDirectory: 'No working directory connected', collapseAllProjects: 'Collapse all projects',
   harness:'Select Harness', model:'Select Harness model', native:'Native DSH', defaultModel:'Default model',
-  retry:'Retry', locked:'Read-only and worktree teammates, legacy delegated sessions, and managed sessions cannot switch Harness.', switchBusy:'Wait for the current request or recovery to finish before switching Harness.',
+  retry:'Retry', locked:'Team teammates, legacy delegated sessions, and managed sessions cannot switch Harness.', teammatePermission:'Team teammates cannot switch permission; set it in Dispatch defaults in Settings.', switchBusy:'Wait for the current request or recovery to finish before switching Harness.',
   recovery:'The previous request was not confirmed. Sending is paused to avoid duplicate execution.', loading:'Loading',
   teamMode:'Enable agent teamwork', teamModeInfo:'About agent teamwork', teamModeHint:'Coordinate work and progress across agents with a shared task board for better results on complex tasks, with correspondingly higher token costs.', teamModeFailed:'Could not confirm the agent teamwork setting was saved. Try again: {message}',
   menuModel:'Model', menuEffort:'Effort', effortDefault:'Default', emptyModels:'No models available', emptyEfforts:'This model has no effort levels',
@@ -1151,7 +1151,7 @@ export function HarnessSelect({ sessionId, useSessions, read, select, quota, sub
   return <div className="hp-root" aria-busy={busy || !state}>
     <div ref={root} className="hp-anchor">
       <button type="button" className="hp-chip" aria-label={t('harness')} aria-haspopup="menu" aria-expanded={open} title={disabled ? disabledTitle : undefined}
-        disabled={disabled} onClick={() => setOpen(v => !v)}>
+        data-teammate={state?.subagent || undefined} disabled={disabled} onClick={() => setOpen(v => !v)}>
         <span className="hp-chip-label">{harnessLabel(current, t)}</span><Chevron open={open} />
       </button>
       {open && <div className="hp-menu hp-menu-left" role="menu" aria-label={t('harness')}>
@@ -1211,7 +1211,7 @@ export function HarnessPermission({ sessionId, locked, useSessions, read, models
   const label = (id: string, fallback: string) => (isFullAccessOnly(harnessKind(state.harness)) || harnessKind(state.harness) === 'pi') && id === 'default'
     ? t('mode.agent-full-access') : modeLabel(t, id, fallback);
   const selectable = modes.length > 0;
-  const disabled = !selectable || locked || busy || !!summary?.running || state.recoveryRequired;
+  const disabled = !selectable || locked || busy || !!summary?.running || state.recoveryRequired || !!state.subagent;
   async function choose(id: string) {
     const version = generation.current; setBusy(true); setError(undefined); close();
     try { const next = await selectPermission(sessionId, id); if (generation.current === version) setState(next); }
@@ -1221,7 +1221,7 @@ export function HarnessPermission({ sessionId, locked, useSessions, read, models
   return <div ref={root} className="hp-root">
     <div className="hp-anchor">
       <button type="button" className="hp-chip" aria-label={t('permissionAria')} aria-haspopup={selectable ? 'menu' : undefined} aria-expanded={selectable ? open : undefined}
-        title={label(current.id, current.label)} disabled={disabled} onClick={() => setOpen(v => !v)}>
+        title={state.subagent ? t('teammatePermission') : label(current.id, current.label)} data-teammate={state.subagent || undefined} disabled={disabled} onClick={() => setOpen(v => !v)}>
         <span className="hp-chip-icon"><Shield kind={shieldKind(current.id, current.dangerous)} /></span>
         <span className="hp-chip-label">{label(current.id, current.label)}</span>
         {selectable && <Chevron open={open} />}
@@ -1836,7 +1836,7 @@ ${nativeContextColors}
 .hp-sub-text{margin:0;white-space:pre-wrap;word-break:break-word}
 .hp-sub-tool summary{display:flex;align-items:center;gap:6px;cursor:pointer;font-size:12px;color:var(--dsw-alias-label-secondary);overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .hp-sub-tool pre{max-height:240px;margin:4px 0 0;padding:8px;overflow:auto;border-radius:8px;background:var(--dsw-specific-menu);font-size:12px;line-height:18px;white-space:pre-wrap;word-break:break-word}
-.hp-secret{position:absolute;bottom:100%;left:0;z-index:110;max-height:60vh;overflow:auto;width:340px;padding:16px;border-radius:12px;background:var(--dsw-specific-menu);box-shadow:var(--dsw-elevation-prominent);font-size:14px;-webkit-backdrop-filter:var(--dsw-menu-backdrop-filter);backdrop-filter:var(--dsw-menu-backdrop-filter)}.hp-secret input,.hp-secret select{display:block;box-sizing:border-box;width:100%;margin-top:4px}.hp-secret p{font-size:12px}.hp-alert{max-width:360px;font-size:12px;line-height:18px;color:var(--dsw-alias-state-error-primary)}
+.hp-secret{position:absolute;bottom:100%;left:0;z-index:110;max-height:60vh;overflow:auto;width:340px;padding:16px;border-radius:12px;background:var(--dsw-specific-menu);box-shadow:var(--dsw-elevation-prominent);font-size:14px;-webkit-backdrop-filter:var(--dsw-menu-backdrop-filter);backdrop-filter:var(--dsw-menu-backdrop-filter)}.hp-secret input,.hp-secret select{display:block;box-sizing:border-box;width:100%;margin-top:4px}.hp-secret p{font-size:12px}.hp-fieldset{display:contents;border:0;margin:0;padding:0;min-width:0}.hp-chip[data-teammate]:disabled,.hp-chip[data-teammate]:disabled .hp-chevron{color:var(--dsw-alias-label-dimmed)}.hp-alert{max-width:360px;font-size:12px;line-height:18px;color:var(--dsw-alias-state-error-primary)}
 .hp-user-editable{position:relative}
 .hp-user-editable>div>div:last-child{padding-right:calc(36px + var(--dsh-content-font-delta,0px))}
 .hp-edit-action{position:absolute;right:0;bottom:0;display:inline-flex;align-items:center;justify-content:center;width:calc(28px + var(--dsh-content-font-delta,0px));height:calc(28px + var(--dsh-content-font-delta,0px));padding:6px;border:none;border-radius:28px;background:transparent;color:var(--dsw-alias-label-tertiary);cursor:pointer}
@@ -1949,6 +1949,37 @@ interface EditInjected {
   ht: T;
 }
 // Keep the host registration's injected child-slot capabilities when decorating its renderer.
+/**
+ * The host refuses `/permission` for every subagent Session, so the host's permission menu is shown disabled on a teammate's
+ * page. Its own entry is decorated in place, keeping the props the host injects into it; our Harness menu is left alone.
+ */
+export function disableTeammatePermission(slots: Pick<Context['slots'], 'entries' | 'subscribe' | 'register'>, isTeammate: (sessionId: string) => boolean, title: () => string) {
+  const name = 'conversation.input.permission';
+  const wrapped = new Map<{ component: unknown }, { original: unknown; wrapper: unknown }>();
+  // A lowest-priority-renders seat: a higher priority publishes a revision without being drawn.
+  const refresh = () => { if (slots.entries(name).length) slots.register({ name, priority: 1 }, () => null)(); };
+  const sync = () => {
+    let changed = false;
+    for (const entry of slots.entries(name)) {
+      if (entry.component === HarnessPermission || wrapped.has(entry)) continue;
+      const Original = entry.component as ComponentType<{ sessionId?: string }>;
+      const Wrapper = (props: { sessionId?: string }) => props.sessionId && isTeammate(props.sessionId)
+        ? <fieldset disabled className="hp-fieldset" title={title()}><Original {...props} /></fieldset> : <Original {...props} />;
+      wrapped.set(entry, { original: Original, wrapper: Wrapper });
+      entry.component = Wrapper;
+      changed = true;
+    }
+    if (changed) refresh();
+  };
+  const stop = slots.subscribe(name, sync);
+  sync();
+  return () => {
+    stop();
+    for (const [entry, { original, wrapper }] of wrapped) if (entry.component === wrapper) entry.component = original;
+    refresh();
+  };
+}
+
 export function wrapUserRenderers(slots: Pick<Context['slots'], 'entries' | 'subscribe' | 'register'>, api: EditInjected) {
   const wrapped = new Map<{ component: unknown }, { original: unknown; wrapper: unknown }>();
   const refresh = () => {
@@ -2430,6 +2461,9 @@ export async function apply(ctx: Context): Promise<void> {
       syncModel();
       return ()=>{stop();hiddenStyle.remove();for (const dispose of nativeSeats) dispose();};
     },'harness: native model seat');
+    const sessions = scope.sessions, teammateText = ctx.locale.bind('harness'); // Captured now: a render cannot read `ctx`.
+    scope.effect(() => disableTeammatePermission(scope.slots, id => sessions.subagentAddress(id as SessionId) !== undefined, () => teammateText('teammatePermission')),
+      'harness: teammate permission');
     scope.effect(()=>{
       const observer=new MutationObserver(schedule);
       observer.observe(document.body,{childList:true,subtree:true});

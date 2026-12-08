@@ -23,6 +23,8 @@ export const stateSchema = z.object({
   /** Directories outside the registered projects, linked to this session alone. */
   linkedPaths: z.array(z.string()),
   recoveryRequired: z.boolean(),
+  /** A Team member: it keeps the Harness and permission it was dispatched with. */
+  subagent: z.boolean().optional(),
   rewindRecoveryToken: z.string().nullable(),
   rewindableTurns: z.array(z.number().int()),
   /** DSH turns whose native boundary is known, so their prompt can be edited and rerun in place. */

@@ -287,6 +287,31 @@ test('picking from the permission menu shows the new mode and leaves the control
  } finally { await browser.close(); }
 });
 
+test('a Team teammate shows its permission disabled', async () => {
+ const script = await clientBundle();
+ const browser = await chromium.launch({ headless: true });
+ try {
+  const page = await browser.newPage();
+  await page.setContent('<div id="root"></div>');
+  await page.addScriptTag({ content: script });
+  await page.evaluate(() => {
+   const { createElement, createRoot, HarnessPermission } = window.HarnessProvider;
+   const view = { harness: 'claude-code', locked: true, subagent: true, model: null, thinking: null, permission: 'default', configs: {}, recoveryRequired: false, editableTurns: [], supersededTurns: [] };
+   createRoot(document.getElementById('root')).render(createElement(HarnessPermission, {
+    sessionId: 's1', locked: false, useSessions: selector => selector({ byId: {} }), t: key => key, subscribe: () => () => {}, read: async () => view,
+    models: async () => ({ models: [], defaultModel: null, thinkingOptions: [], defaultThinkingOptionId: null, configOptions: [], error: null,
+     permissionModes: [{ id: 'default', label: 'Default', dangerous: false }, { id: 'plan', label: 'Plan', dangerous: false }], defaultPermissionModeId: 'default' }),
+    selectPermission: async () => { throw new Error('unexpected'); },
+   }));
+  });
+  const chip = page.getByRole('button', { name: 'permissionAria', exact: true });
+  await chip.waitFor();
+  await page.waitForFunction(() => document.querySelector('[aria-label="permissionAria"]')?.textContent.includes('mode.default'));
+  assert.equal(await chip.isDisabled(), true);
+  assert.equal(await chip.getAttribute('title'), 'teammatePermission');
+ } finally { await browser.close(); }
+});
+
 // Only a different session or account makes the last reading someone else's; a turn starting or ending merely re-reads it.
 test('a turn starting keeps the context reading on screen while it is re-read', async () => {
  const script = await clientBundle();
@@ -356,7 +381,7 @@ test('command/executed for /clear notifies HarnessContext to clear the context r
   MutationObserver: class { observe() {} disconnect() {} }, requestAnimationFrame: () => 1, cancelAnimationFrame() {}, setInterval: () => 1, clearInterval() {},
  });
  const events = new Map(), registered = [];
- const slots = { inject: (_name, register) => register(), register(options, component) { registered.push({ options, component }); return () => {}; } };
+ const slots = { inject: (_name, register) => register(), entries: () => [], subscribe: () => () => {}, register(options, component) { registered.push({ options, component }); return () => {}; } };
  const sessions = { list: { getSnapshot: () => ({ byId: { s1: { id: 's1', running: false, retainedBy: { mainView: 1 } } } }), subscribe: () => () => {} } };
  const remote = { harness: { harnesses: async () => ({ ok: true, value: {} }) }, async $mount() { return () => {}; }, $on: () => () => {} };
  const scope = {

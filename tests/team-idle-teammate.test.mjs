@@ -75,7 +75,7 @@ const waitFor = async (check, what) => {
   throw new Error(`timeout waiting for ${what}`);
 };
 
-test('an idle teammate the host unloaded still switches model, thinking, permission and config; a worktree being closed refuses native turns', { timeout: 30_000 }, async () => {
+test('an idle teammate the host unloaded still switches model, thinking and config but not permission or Harness; a worktree being closed refuses native turns', { timeout: 30_000 }, async () => {
   const root = await mkdtemp(join(tmpdir(), 'dsh-team-idle-'));
   const ctx = new Context();
   const subagentIds = new Set();
@@ -137,12 +137,16 @@ test('an idle teammate the host unloaded still switches model, thinking, permiss
     const sessionId = mate.sessionId;
     await ctx.harness.selectModel({ sessionId, model: 'm2' });
     await ctx.harness.selectThinking({ sessionId, thinking: 'high' });
-    await ctx.harness.selectPermission({ sessionId, permission: 'read-only' });
     await ctx.harness.selectConfig({ sessionId, configId: 'fast', value: true });
     const binding = await ctx.harness.bindings.read(sessionId);
     assert.equal(binding.model.id, 'm2');
     assert.equal(binding.thinking, 'high');
-    assert.equal(binding.permission, 'read-only');
+    // A teammate keeps the Harness and permission it was dispatched with: the page shows both locked, and the server refuses.
+    await assert.rejects(ctx.harness.selectPermission({ sessionId, permission: 'read-only' }), /团队队友不能切换权限/);
+    assert.equal((await ctx.harness.bindings.read(sessionId)).permission, binding.permission);
+    assert.deepEqual(await ctx.harness.state({ sessionId }).then(state => [state.locked, state.subagent, state.harness]), [true, true, 'codex']);
+    assert.deepEqual(await ctx.harness.state({ sessionId: 'lead' }).then(state => [state.locked, state.subagent]), [false, undefined]);
+    await assert.rejects(ctx.harness.select({ sessionId, harness: 'dsh' }));
     assert.equal(binding.configs.fast, true);
     await ctx.harness.viewing({ sessionId });
     await ctx.harness.usage({ sessionId });
@@ -154,6 +158,7 @@ test('an idle teammate the host unloaded still switches model, thinking, permiss
     await assert.rejects(ctx.subagents.selectModelByUser({ childSessionId: sessionId, provider: 'fixture', model: 'm-b' }, signal()), /Harness 模型选择器/);
     const native = await ctx.harness.spawnTeammate(lead, { harness: 'dsh', task: 'hello native', name: 'native' }, signal());
     await waitFor(() => !ctx.agents.get(native.sessionId), 'the native teammate unloaded');
+    assert.deepEqual(await ctx.harness.state({ sessionId: native.sessionId }).then(state => [state.locked, state.subagent, state.harness]), [true, true, 'dsh']);
     assert.deepEqual((await ctx.subagents.selectModelByUser({ childSessionId: native.sessionId, provider: 'fixture', model: 'm-b' }, signal())).selected, { provider: 'fixture', model: 'm-b' });
 
     // A native member in a worktree checkout (as one started by a worktree teammate is) has no binding for the runner to check.

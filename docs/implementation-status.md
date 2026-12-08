@@ -134,7 +134,7 @@
 - 外部会话的说明是在进程启动时注入的，而团队开关可能在会话中途变化。所以团队开启时，在每轮输入末尾追加“智能体团队协作已开启”提示；讨论会话和受控会话不追加。
 - 验证：`tests/agent-team.test.mjs` 在本地参考宿主 0.2.3-alpha.3 和从 App 解包的 0.2.2-rc.5 上都通过。覆盖范围包括：关闭时被拒、外部队友继承权限和目录、队友自己的那一轮通过 CLI 认领并完成任务、结果唤醒外部 Lead 和原生 Lead、消息唤醒队友并带发送方、Lead 当前轮进行中派出的队友结果插入同一轮（不取消该轮）、只读 Codex Lead 派出的 Claude Code 队友得到 `plan`、DSH 队友拒绝模型参数、未知 Harness 被拒、原生 Lead 的工具只在团队开启时出现、外部 Lead 派出的原生队友预设、启动失败时清除预写绑定。全量 `npm test` 的失败清单与改动前的 HEAD 相同（67 项既有失败，来自参考宿主版本差异），没有新增失败。最终改动后重跑全量 `npm test`：471 项中 67 项失败，与 HEAD 的失败清单逐条一致。`npm run typecheck` 只剩改动前已存在的错误（`dsh.ts` 的 `sandbox`/`pending`/`lastUsed` 与第 1545 行、`client.tsx` 模型标签槽位、`completion-projection.ts`、`agent-board-view.tsx`），新代码没有引入新错误。
 - 桌面宿主探针（App 内置 CLI 0.2.2-rc.5，Codex 使用 fixture 模型，无界面浏览器）：Codex 根会话的模型菜单显示开关，打开后成功保存、没有报错；390 px 深色窄屏下菜单完整，页面没有横向溢出。
-- 未验证：真实 Codex 或 Claude Code CLI 加真实模型的端到端运行；队友子会话内的审批提示（宿主对委派子会话固定 `approval/policy: never`）；真实宿主重启后冷恢复团队成员（单测已用宿主子智能体服务覆盖空闲卸载后的恢复）；worktree 合并卡片能否在运行中的 Lead 页面弹出并作答（未跑桌面探针）；空闲（已卸载）队友页面上切模型、推理强度、权限、配置已改为直接写绑定（见“团队协作复核修复”一节）；插件开关保存失败时的报错路径（仓库内没有对应测试）；中文界面下开关的视觉效果（探针只用了英文界面）。外部 Lead 的插件子代理侧栏仍然显示外部 Harness 自己的子代理，团队成员请在宿主标题栏的子智能体菜单中查看。
+- 未验证：真实 Codex 或 Claude Code CLI 加真实模型的端到端运行；队友子会话内的审批提示（宿主对委派子会话固定 `approval/policy: never`）；真实宿主重启后冷恢复团队成员（单测已用宿主子智能体服务覆盖空闲卸载后的恢复）；worktree 合并卡片能否在运行中的 Lead 页面弹出并作答（未跑桌面探针）；空闲（已卸载）队友页面上切模型、推理强度、配置已改为直接写绑定，权限和 Harness 置灰（见“团队协作复核修复”一节）；插件开关保存失败时的报错路径（仓库内没有对应测试）；中文界面下开关的视觉效果（探针只用了英文界面）。外部 Lead 的插件子代理侧栏仍然显示外部 Harness 自己的子代理，团队成员请在宿主标题栏的子智能体菜单中查看。
 
 ## 兼容 DSH 0.2.2-rc.5（2026-11-19，插件 0.2.8）
 
@@ -735,7 +735,11 @@ Codex app-server 初始化现在声明标准及扩展 MCP 表单能力。MCP 工
 - 修复：这些入口改用 `loadedAgent()`（会话不存在仍报错；宿主 `resolveAgent` 路径上 `session/agent-busy` 只来自子会话归属拒绝 `apiSessionSubagentOwnershipError`，其余同码错误出自 prompt/continue，不经此路径）；未加载的队友按空闲处理（`hasPendingRequest(undefined)` 为 false），直接写绑定，下一轮按新绑定打开或恢复。`watchQuota` 每次判断运行状态时重新读取已加载的 agent。
 - 宿主 `subagents.selectModelByUser` 原先没有拦截：在主视图以外打开外部队友时，宿主模型菜单会给子会话记一个 Harness 看不到的模型。现在与 `sessionController.selectModel` 一样，有绑定的会话会被拒绝，并提示“请使用 Harness 模型选择器”。DSH 原生队友仍走宿主路径。宿主网关每次调用时用 `Reflect.get` 从服务实例取方法，与 `sessionController.selectModel` 的包装同理生效。
 - 遗留：关联项目（`linkProjects`、`directories`）仍用 `this.agent()`，空闲队友页面上会报同样的路由错误。
-- 已知限制（用户决定保持现状）：DSH 原生队友页面切换权限不生效，选项弹回。宿主 `/permission` 经 `commands.execute` 的 agent 查找，对所有 `origin: 'subagent'` 的会话（不论是否加载）一律拒绝，宿主原生团队模式同样如此。队友权限在“派发默认设置”中配置。
+- 权限与 Harness 置灰（2026-12-08，用户实测后决定，取代上面“四项切换”中的权限一项和“原生队友权限保持现状”）：队友（`origin: 'subagent'`，含外部和 DSH 原生）的权限与 Harness 都不支持切换，页面直接置灰。
+  - 服务端：`state` 对子会话返回 `locked: true, subagent: true`；`selectPermission` 和 `select` 拒绝子会话（“团队队友不能切换权限/Harness”）。
+  - 外部队友：插件自己的权限芯片按 `state.subagent` 禁用，提示“团队队友不支持切换权限，请在设置的派发默认设置中配置”。
+  - 原生队友：权限芯片由宿主渲染（宿主 `/permission` 经 `commands.execute` 对所有子会话一律拒绝，选项会弹回），插件就地包装 `conversation.input.permission` 槽位条目，在子会话页面套一层 `fieldset disabled`，保留宿主条目注入的 props。
+  - 模型、推理强度、配置仍可切换。队友权限在“派发默认设置”中配置。
 
 ### 合并期间原生会话可以开始新一轮
 - 根因：`closingWorktrees` 只在外部 Harness 的 `runTurn` 里检查；DSH 原生会话没有绑定，`agent/pre-step` 直接放行。worktree 队友派出的 DSH 原生队友就在检出目录中工作：合并的忙碌检查通过之后到删除完成之前，它可以开始新一轮写入正在合并的目录；删除之后，它也仍能在已不存在的目录里继续。
@@ -746,7 +750,8 @@ Codex app-server 初始化现在声明标准及扩展 MCP 表单能力。MCP 工
 - 修复：改为返回对象，输出声明为开放对象，并以 JSON 文本呈现给模型（同宿主 `jsonOutput`）。DSH 原生 Lead 看到的文本不变。
 
 ### 验证
-- 新增 `tests/team-idle-teammate.test.mjs`（真实宿主子智能体服务）：队友卸载后四项切换都写进绑定，`viewing`、`usage`、`subagents` 不报错，未知会话仍被拒绝；宿主模型菜单对外部队友被拒，对原生队友照常；工作目录在正在合并的 worktree 中时原生一轮被拒，删除后同样被拒。`tests/agent-team.test.mjs` 的 CLI 辅助函数不再兼容二次编码，改为断言结果是对象。
+- 新增 `tests/team-idle-teammate.test.mjs`（真实宿主子智能体服务）：队友卸载后模型、推理强度、配置写进绑定，权限和 Harness 切换被拒且 `state` 返回锁定，`viewing`、`usage`、`subagents` 不报错，未知会话仍被拒绝；宿主模型菜单对外部队友被拒，对原生队友照常；工作目录在正在合并的 worktree 中时原生一轮被拒，删除后同样被拒。`tests/agent-team.test.mjs` 的 CLI 辅助函数不再兼容二次编码，改为断言结果是对象。
 - 旧源码上两项测试都失败（二次编码、`session/agent-busy`）；分别在构建产物中去掉 `selectModelByUser` 拦截和 pre-step 检查，对应断言失败。
-- 全量 469 项：除 `tests/quota-live.test.mjs` 一个直接调用 `watchQuota` 的夹具改名为 `loadedAgent` 外，失败集合与改动前一致（62 项）。类型检查错误与改动前相同。没有在真实宿主中截图核对。
+- 全量 469 项：除 `tests/quota-live.test.mjs` 一个直接调用 `watchQuota` 的夹具改名为 `loadedAgent` 外，失败集合与改动前一致（62 项）。类型检查错误与改动前相同。
+- 置灰补充：`tests/quota-refresh.test.mjs` 新增队友权限芯片禁用用例；两个测试的假 `slots` 补了 `entries`、`subscribe`。全量失败集合仍与改动前一致，类型检查无新增错误。隔离宿主（用户会话副本、Web 端、1440 宽、深浅主题）中核对：外部队友页的“Full access”和“Antigravity”、原生子智能体页的“Full access”和“Native DSH”均置灰且带提示，模型选择器可用，Lead 页不受影响，无控制台报错。未核对窄屏（探针在窄屏下点不到收起的侧栏）和中文界面。
 

@@ -159,7 +159,7 @@ test('sidebar marks active turns as breathing, completed sessions as static, and
  const summary={id:'s',retainedBy:{},running:false};
  const snapshot={ids:['s'],byId:{s:summary}};
  const remote={harness:{harnesses:async()=>({ok:true,value:{s:{harness:'opencode',delegated:true,running:processRunning}}})}};
- const slots={inject(){},register(){return ()=>{};}};
+ const slots={inject(){},entries:()=>[],subscribe:()=>()=>{},register(){return ()=>{};}};
  await module.exports.apply({remote:{...remote,async $mount(){return ()=>{};}},locale:{register(){return ()=>{};},bind:()=>key=>key},effect(fn){fn();},
   inject(keys,apply){if(keys.includes('sessions')&&!keys.includes('inputTriggers'))apply({sessions:{list:{getSnapshot:()=>snapshot,subscribe:()=>()=>{}}},slots,remote,on(){},effect(fn){fn();}});}});
  const settle=()=>new Promise(resolve=>setTimeout(resolve,10));
