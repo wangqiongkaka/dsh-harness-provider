@@ -1040,8 +1040,12 @@ class AcpSession implements HarnessSession {
     const models = pendingModels(profile);
     let authStatus: unknown;
     let sessionId = input.kind === 'resume' ? input.nativeRef.nativeSessionId : undefined;
-    // The policy reaches the gate extension (Pi) or launch flags (Antigravity) through the environment.
-    const gateEnvironment = { DSH_PERMISSION_GATE: gate ? input.permissionModeId : undefined };
+    // The policy reaches the gate extension (Pi), OpenCode config, or launch flags (Antigravity) through the environment.
+    // Managed sessions on OpenCode enforce `allow-all` in opencode.jsonc so user/project rules cannot override managed permissions.
+    const managed = input.mcpServers !== undefined;
+    const gatePolicy = gate ? input.permissionModeId : (kind === 'opencode' && managed && input.permissionModeId === 'default' ? 'allow-all' : undefined);
+    const managedMcp = (kind === 'pi' || kind === 'opencode') && input.mcpServers?.length ? JSON.stringify(input.mcpServers) : undefined;
+    const gateEnvironment = { DSH_PERMISSION_GATE: gatePolicy, ...(managedMcp ? { DSH_MCP_SERVERS: managedMcp } : {}) };
     const process_ = await AcpProcess.connect(profile, { ...options.environment, ...gateEnvironment, DSH_PERMISSION_MODE: bypass ? 'bypassPermissions' : undefined, DSH_DISCUSSION_READ_ONLY: input.discussion ? '1' : undefined }, input.cwd, {
       update: notification => {
         if (session) { session.#notify(notification); return; }
@@ -1060,13 +1064,14 @@ class AcpSession implements HarnessSession {
       const meta = profile.sessionMeta?.(input.kind, input.instructions, input.discussion, modelEnvironment, input.model && modelValue(input.model));
       // Both agents take the standard field on new, load and fork; omitted when empty so the request stays as before.
       const roots = input.additionalDirectories?.length ? { additionalDirectories: input.additionalDirectories } : {};
+      const sessionMcp = kind === 'pi' || kind === 'opencode' ? [] : (input.mcpServers ?? []);
       let opened: Opened;
       if (input.kind === 'create') {
-        const created = await request<acp.NewSessionResponse>(process_, 'session/new', { cwd: input.cwd, mcpServers: input.mcpServers ?? [], ...roots, ...(meta ? { _meta: meta } : {}) });
+        const created = await request<acp.NewSessionResponse>(process_, 'session/new', { cwd: input.cwd, mcpServers: sessionMcp, ...roots, ...(meta ? { _meta: meta } : {}) });
         sessionId = created.sessionId; opened = created;
       } else {
         sessionId = input.nativeRef.nativeSessionId;
-        opened = await request<acp.LoadSessionResponse>(process_, process_.protocolVersion === 2 ? 'session/resume' : 'session/load', { sessionId, cwd: input.cwd, mcpServers: input.mcpServers ?? [], ...roots,
+        opened = await request<acp.LoadSessionResponse>(process_, process_.protocolVersion === 2 ? 'session/resume' : 'session/load', { sessionId, cwd: input.cwd, mcpServers: sessionMcp, ...roots,
           ...(process_.protocolVersion === 2 ? { replayFrom: { type: 'start' } } : {}), ...(meta ? { _meta: meta } : {}) }, limitsOf(profile).loadTimeoutMs);
       }
       opened = withPermissionModes(profile, opened, input.discussion);

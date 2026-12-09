@@ -383,10 +383,15 @@ export function opencodeProfile(settings: SettingsSource = defaultSettings, envi
           modalities: { input: textOnly ? ['text'] : ['text', 'image'], output: ['text'] } } } } },
       } : undefined;
       if (!relay) delete rest.DSH_OPENCODE_GATEWAY_TOKEN;
+      let mcpServers: Array<{ type: 'http'; name: string; url: string; headers: Array<{ name: string; value: string }> }> | undefined;
+      if (rest.DSH_MCP_SERVERS) {
+        try { mcpServers = JSON.parse(rest.DSH_MCP_SERVERS); } catch { /* ignore malformed */ }
+        delete rest.DSH_MCP_SERVERS;
+      }
       // Catalog probes use the same workspace policy as an unconfigured OpenCode session.
       if (!Object.hasOwn(raw, 'DSH_PERMISSION_GATE')) rest.DSH_PERMISSION_GATE = 'ask';
-      return { command: command(env), args: ['acp'], ...opencodeConfig(relay ? withLoopbackNoProxy(rest) : rest,
-        interactionInstructions + '\n\n' + feedbackOf(settings()) + (instructions ?? ''), relay) };
+      return { command: command(env), args: ['acp'], ...opencodeConfig(relay || mcpServers?.length ? withLoopbackNoProxy(rest) : rest,
+        interactionInstructions + '\n\n' + feedbackOf(settings()) + (instructions ?? ''), relay, mcpServers) };
     },
     permissionModes: discussion => ({ currentModeId: discussion ? 'plan' : 'ask', availableModes: discussion ? modes.filter(mode => mode.id === 'plan') : modes }),
     permissionRestarts: (from, to) => from !== to,
@@ -438,8 +443,8 @@ export function piProfile(settings: SettingsSource = defaultSettings, environmen
     } : {}),
     spawn: (raw, instructions) => {
       const shell = withNodeOnPath(withUserShellEnvironment({ ...raw }));
-      // A proxy the user's shell sets must not swallow the loopback DSH gateway.
-      const { DSH_PI_EXTRA_ARGS: _inherited, ...env } = shell.DSH_PI_GATEWAY_URL ? withLoopbackNoProxy(shell) : shell;
+      // A proxy the user's shell sets must not swallow the loopback DSH gateway or managed MCP server.
+      const { DSH_PI_EXTRA_ARGS: _inherited, ...env } = shell.DSH_PI_GATEWAY_URL || shell.DSH_MCP_SERVERS ? withLoopbackNoProxy(shell) : shell;
       // The system prompt keeps progress feedback and Host instructions out of user turns, so replayed turn ids match.
       const gate = PI_GATE_POLICY[env.DSH_PERMISSION_GATE ?? ''];
       const args = ['--append-system-prompt', interactionInstructions + '\n\n' + feedbackOf(settings()) + (instructions ?? ''),
@@ -447,6 +452,7 @@ export function piProfile(settings: SettingsSource = defaultSettings, environmen
         '--extension', bundled('pi-account-usage.mjs'),
         ...(env.DSH_DISCUSSION_READ_ONLY === '1' ? ['--tools', PI_READ_ONLY_TOOLS] : []),
         ...(gate && env.DSH_DISCUSSION_READ_ONLY !== '1' ? ['--extension', bundled('pi-permission-gate.mjs')] : []),
+        ...(env.DSH_MCP_SERVERS && env.DSH_DISCUSSION_READ_ONLY !== '1' ? ['--extension', bundled('pi-mcp-bridge.mjs')] : []),
         // A DSH model runs through the bundled extension, started on that model so pi never stores it as its default.
         ...(env.DSH_PI_GATEWAY_URL && env.DSH_PI_MODEL ? ['--extension', bundled('pi-dsh-provider.mjs'), '--provider', 'dsh', '--model', env.DSH_PI_MODEL] : [])];
       return { command: process.execPath, args: [bundled('pi-acp.mjs')], env: { ...env, PI_ACP_PI_COMMAND: command(env), DSH_PI_EXTRA_ARGS: JSON.stringify(args) } };

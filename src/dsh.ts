@@ -876,7 +876,8 @@ export class HarnessService extends TypertRemoteService {
     return adapter;
   }
   /** Managed sessions require forwarding the owner's MCP tools under that owner's permissions. */
-  private managesTools(harness: string): boolean { const kind = this.kindOf(harness); return kind !== 'pi' && kind !== 'opencode'; }
+  /** Every registered external Harness now receives managed MCP tools and full-access permission enforcement. */
+  private managesTools(harness: string): boolean { return !!this.kindOf(harness); }
   private registeredExternalHarnesses(): Binding['harness'][] {
     const builtins = BUILTIN_EXTERNAL_HARNESSES.filter(id => Object.hasOwn(this.adapters, id));
     const custom = Object.keys(this.adapters).filter(id => !(BUILTIN_EXTERNAL_HARNESSES as readonly string[]).includes(id));

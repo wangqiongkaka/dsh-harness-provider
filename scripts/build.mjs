@@ -7,6 +7,7 @@ await mkdir('dist', { recursive: true });
 await copyFile('src/delegate-cli.mjs', 'dist/delegate-cli.mjs');
 await copyFile('src/pi-dsh-provider.mjs', 'dist/pi-dsh-provider.mjs');
 await copyFile('src/pi-permission-gate.mjs', 'dist/pi-permission-gate.mjs');
+await copyFile('src/pi-mcp-bridge.mjs', 'dist/pi-mcp-bridge.mjs');
 await copyFile('src/pi-account-usage.mjs', 'dist/pi-account-usage.mjs');
 
 // The Claude adapter pairs canUseTool (questions, plan approval) with every permission mode, so the SDK's

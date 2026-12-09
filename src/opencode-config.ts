@@ -19,8 +19,10 @@ function readConfig(file: string): Record<string, unknown> {
   return value as Record<string, unknown>;
 }
 
+type ManagedMcpServer = { type: 'http'; name: string; url: string; headers: Array<{ name: string; value: string }> };
+
 /** OpenCode 2.2.7 ACP reads its config directory, but not its inline config override, for workspace sessions. */
-export function opencodeConfig(environment: NodeJS.ProcessEnv, instructions: string, relay?: Record<string, unknown>) {
+export function opencodeConfig(environment: NodeJS.ProcessEnv, instructions: string, relay?: Record<string, unknown>, mcpServers?: readonly ManagedMcpServer[]) {
   const dir = mkdtempSync(join(tmpdir(), 'dsh-opencode-'));
   const cleanup = () => { try { rmSync(dir, { force: true, recursive: true }); } catch { /* A stopped process no longer owns the directory. */ } };
   try {
@@ -28,10 +30,11 @@ export function opencodeConfig(environment: NodeJS.ProcessEnv, instructions: str
     const policy = env.DSH_DISCUSSION_READ_ONLY === '1' ? 'plan' : env.DSH_PERMISSION_GATE;
     delete env.DSH_DISCUSSION_READ_ONLY;
     delete env.DSH_PERMISSION_GATE;
+    delete env.DSH_MCP_SERVERS;
     const source = resolve(env.OPENCODE_CONFIG_DIR || join(env.XDG_CONFIG_HOME || join(env.HOME || homedir(), '.config'), 'opencode'));
     env.OPENCODE_CONFIG_DIR = dir;
-    // Project rules can override global permissions or redefine the relay provider in OpenCode.
-    if (policy || relay) env.OPENCODE_CONFIG_PROJECT_DISABLE = env.OPENCODE_DISABLE_PROJECT_CONFIG = '1';
+    // Project rules can override global permissions, MCP servers, or redefine the relay provider in OpenCode.
+    if (policy || relay || mcpServers?.length) env.OPENCODE_CONFIG_PROJECT_DISABLE = env.OPENCODE_DISABLE_PROJECT_CONFIG = '1';
     if (policy === 'plan') {
       delete env.OPENCODE_CONFIG;
       delete env.OPENCODE_CONFIG_CONTENT;
@@ -57,11 +60,15 @@ export function opencodeConfig(environment: NodeJS.ProcessEnv, instructions: str
       }
       if (file === 'opencode.jsonc') {
         config.instructions = [...(Array.isArray(config.instructions) ? config.instructions : []), additions];
-        if (policy) config.permission = {
-          '*': policy === 'plan' ? 'deny' : 'ask',
-          ...(policy !== 'ask' ? Object.fromEntries(readonlyTools.map(name => [name, 'allow'])) : {}),
-          ...(policy === 'plan' ? { skill: 'deny', task: 'deny' } : {}),
-        };
+        if (policy === 'allow-all') {
+          config.permission = { '*': 'allow' };
+        } else if (policy) {
+          config.permission = {
+            '*': policy === 'plan' ? 'deny' : 'ask',
+            ...(policy !== 'ask' ? Object.fromEntries(readonlyTools.map(name => [name, 'allow'])) : {}),
+            ...(policy === 'plan' ? { skill: 'deny', task: 'deny' } : {}),
+          };
+        }
         if (policy === 'plan') config.policies = [...(Array.isArray(config.policies) ? config.policies : []),
           ...['skill.use', 'mcp.use'].map(action => ({ action, resource: '*', effect: 'deny' }))];
         if (relay) {
@@ -69,6 +76,17 @@ export function opencodeConfig(environment: NodeJS.ProcessEnv, instructions: str
           config.model = model;
           config.small_model = model;
           config.provider = { ...(config.provider as Record<string, unknown> | undefined), ...provider as Record<string, unknown> };
+        }
+        if (mcpServers?.length) {
+          const existing = config.mcp && typeof config.mcp === 'object' && !Array.isArray(config.mcp)
+            ? config.mcp as Record<string, unknown> : {};
+          const injected = Object.fromEntries(mcpServers.map(server => [server.name, {
+            type: 'remote',
+            url: server.url,
+            enabled: true,
+            ...(server.headers.length ? { headers: Object.fromEntries(server.headers.map(h => [h.name, h.value])) } : {}),
+          }]));
+          config.mcp = { ...existing, ...injected };
         }
       }
       writeFileSync(join(dir, file), JSON.stringify(config), { mode: 0o600 });
