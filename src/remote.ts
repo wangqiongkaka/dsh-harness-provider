@@ -132,6 +132,38 @@ export const secretStatusSchema = z.object({ id: z.string(), title: z.string(), 
   z.object({ id: z.string(), type: z.literal('text'), prompt: z.string(), secret: z.boolean(), multiline: z.boolean(), optional: z.boolean(), placeholder: z.string().optional() }),
   z.object({ id: z.string(), type: z.literal('choice'), prompt: z.string(), secret: z.boolean().optional(), multiple: z.boolean(), allowOther: z.boolean(), optional: z.boolean(), options: z.array(z.object({ value: z.string(), label: z.string(), description: z.string().optional() })) }),
 ])) }).nullable();
+export const pendingDispatchSchema = z.object({
+  id: z.string(),
+  leadSessionId: z.string(),
+  name: z.string().optional(),
+  task: z.string(),
+  cwd: z.string(),
+  harness: selection,
+  model: z.string().optional(),
+  thinking: z.string().optional(),
+  worktree: z.boolean().optional(),
+  canWorktree: z.boolean(),
+  defaultWorktree: z.boolean(),
+  availableHarnesses: z.array(z.object({
+    id: selection,
+    label: z.string(),
+    kind: z.enum(['dsh', 'codex', 'claude-code', 'antigravity', 'pi', 'opencode']),
+    defaults: z.object({
+      model: z.string().optional(),
+      thinking: z.string().optional(),
+      permission: z.string().optional(),
+    }),
+  })),
+}).nullable();
+export const answerDispatchRequest = z.object({
+  id: z.string().min(1),
+  cancelled: z.boolean().optional(),
+  harness: selection.optional(),
+  model: z.string().max(500).optional(),
+  thinking: z.string().max(200).optional(),
+  permission: z.string().max(200).optional(),
+  worktree: z.boolean().optional(),
+}).strict();
 /** This plugin's settings for a page without the Host settings form (a remote browser); null when the Host does not serve them. */
 export const settingsViewSchema = z.object({ value: z.record(z.string(), z.unknown()), user: z.unknown(), revision: z.number().int(), writable: z.boolean() }).nullable();
 /** Top-level field edits, fenced by the revision last read; the Host checks the field names against `Config`. */
@@ -147,6 +179,7 @@ export const descriptors: InvocationDescriptor[] = [
   ['recover', recoveryRequest, recoverySchema], ['rollback', address, stateSchema], ['edit', editRequest, stateSchema],
   ['previewRewind', rewindRequest, rewindPreviewSchema], ['rewindDiff', rewindDiffRequest, rewindDiffSchema], ['confirmRewind', confirmRewindRequest, stateSchema],
   ['secretStatus', address, secretStatusSchema], ['answerSecret', secretAnswerRequest, z.object({ accepted: z.boolean() })],
+  ['answerDispatch', answerDispatchRequest, z.object({ accepted: z.boolean() })],
   ['state', address, stateSchema], ['select', selectRequest, stateSchema], ['availableHarnesses', z.object({}).strict(), z.array(selection)], ['harnessCatalog', z.object({}).strict(), z.array(harnessMetaSchema)],
   ['models', modelsRequest, modelsSchema], ['dispatchModels', dispatchModelsRequest, modelsSchema], ['selectModel', modelRequest, stateSchema],
   ['selectThinking', thinkingRequest, stateSchema], ['selectPermission', permissionRequest, stateSchema], ['selectConfig', configRequest, stateSchema], ['linkProjects', linkRequest, stateSchema], ['directories', directoriesRequest, directoriesSchema],
@@ -166,5 +199,10 @@ descriptors.push({
   mode: 'stream', invocation: { kind: 'direct' },
   parameters: [{ name: 'request', wire: 'request', source: 'json', codec: codec(address) }],
   cancellation: { parameter: 'signal' }, result: codec(z.null()),
+}, {
+  id: 'dsh-harness-provider#harness/watchDispatch', service: 'harness', namespace: 'harness', method: 'watchDispatch',
+  mode: 'stream', invocation: { kind: 'direct' },
+  parameters: [{ name: 'request', wire: 'request', source: 'json', codec: codec(z.object({}).strict()) }],
+  cancellation: { parameter: 'signal' }, result: codec(pendingDispatchSchema),
 });
 export const contribution = { package: 'dsh-harness-provider', descriptors };

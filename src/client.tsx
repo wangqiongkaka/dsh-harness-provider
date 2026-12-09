@@ -27,13 +27,15 @@ import { SubagentCleanup, SubagentCleanupFooter, subagentCleanupEn, subagentClea
 import { parseLocalFileUrl, sessionFileResource } from './file-links.js';
 import { contribution, SETTINGS_ENTRY, type stateSchema, type modelsSchema, type usageSchema, type quotaSchema, type secretStatusSchema, type subagentsSchema, type pluginsSchema, type settingsViewSchema, type updateSettingsRequest, type workspacesSchema, type directoriesSchema } from './remote.js';
 import type { z } from 'zod';
-import type { rewindDiffSchema, rewindModeSchema, rewindPreviewSchema } from './remote.js';
+import type { rewindDiffSchema, rewindModeSchema, rewindPreviewSchema, pendingDispatchSchema, answerDispatchRequest } from './remote.js';
 
 type State = z.infer<typeof stateSchema>;
 type Models = z.infer<typeof modelsSchema>;
 type Usage = z.infer<typeof usageSchema>;
 type Quota = z.infer<typeof quotaSchema>;
 type SecretStatus = z.infer<typeof secretStatusSchema>;
+type PendingDispatch = z.infer<typeof pendingDispatchSchema>;
+type DispatchAnswer = z.infer<typeof answerDispatchRequest>;
 type Subagents = z.infer<typeof subagentsSchema>;
 type Plugin = z.infer<typeof pluginsSchema>[number];
 type SettingsView = z.infer<typeof settingsViewSchema>;
@@ -66,6 +68,8 @@ type Api = {
   completions(request: {sessionIds: string[]}): Promise<RemoteResult<Record<string, number | null>>>;
   quota(request: {sessionId: string; provider?: string}): Promise<RemoteResult<Quota>>;
   watchQuota(request: {sessionId: string}, signal?: AbortSignal): AsyncIterable<null>;
+  watchDispatch?(request: Record<string, never>, signal?: AbortSignal): AsyncIterable<PendingDispatch>;
+  answerDispatch?(request: DispatchAnswer): Promise<RemoteResult<{accepted: boolean}>>;
   viewing(request: {sessionId: string}): Promise<RemoteResult<null>>;
   subagents(request: {sessionId: string}): Promise<RemoteResult<Subagents>>;
   subagentCleanup(request: {sessionId: string}): Promise<RemoteResult<{removed: string[]; direct: string[]}>>;
@@ -135,6 +139,10 @@ const zh = {
   customHarnessYaml: '新增、删除，以及启动命令、参数、环境变量、配置目录、DSH 外部模型和 OneAPI 额度只能在 YAML 中修改。',
   'setting.idleCloseSeconds': '空闲回收', 'setting.idleCloseSeconds.hint': '会话不在屏幕上且空闲超过该时长后关闭原生进程，下一轮按原生会话恢复；仍有后台任务时保留。',
   'setting.dispatchModels': '派发默认设置', 'setting.dispatchModels.hint': '关闭后 Lead 不能派出该 Harness 的队友。开启时，队友未指定模型就使用这里的模型和推理强度，并按这里的权限启动；未设置的项跟随上方该 Harness 的设置。', menuPermission: '权限', pickHarness: '跟随 Harness 设置', 'preset.read-only': '只读', 'preset.workspace-write': '工作区可写', 'preset.danger-full-access': '完全访问', dispatchEnabled: '允许派出 {name}',
+  dispatchConfirmTitle: '确认派出队友', dispatchConfirmTask: '任务分工', dispatchConfirmHarness: '选择 Harness', dispatchConfirmRecommended: '推荐',
+  dispatchConfirmDefault: '使用后台默认', dispatchConfirmDefaultWith: '使用默认 · {value}', dispatchConfirmDirectory: '工作目录',
+  dispatchConfirmShared: '共用当前目录', dispatchConfirmWorktree: '使用独立 worktree', dispatchConfirmWorktreeHint: '独立 worktree 隔离修改，每轮结束后询问是否合并',
+  dispatchConfirmHint: '已按后台默认配置预选，可直接确认或修改后派出', dispatchConfirmSubmit: '确认派出', dispatchConfirmSubmitting: '正在派出…', dispatchConfirmLoadingModels: '正在加载该 Harness 选项…',
   'setting.progressFeedback': '注入进展反馈说明', 'setting.progressFeedback.hint': '要求外部 Harness（Codex、Claude Code、Antigravity、Pi、OpenCode）在执行过程中用中文汇报进展。',
   'setting.progressFeedbackText': '进展反馈说明', 'setting.progressFeedbackText.hint': '作为系统说明交给新启动的原生会话，不进入用户消息。',
   'setting.requestTimeoutSeconds': 'ACP 请求超时', 'setting.requestTimeoutSeconds.hint': '新建会话、切换模型等单次请求的等待上限，不限制对话轮次本身。',
@@ -207,6 +215,10 @@ const en: Record<keyof typeof zh,string> = {
   customHarnessYaml:'Adding or removing entries, and their command, args, env, config directory, DSH external models and OneAPI quota, stay YAML-only.',
   'setting.idleCloseSeconds':'Idle close', 'setting.idleCloseSeconds.hint':'An off-screen session idle this long closes its native process and resumes on the next turn; background tasks keep it open.',
   'setting.dispatchModels':'Dispatch defaults', 'setting.dispatchModels.hint':'A Lead cannot dispatch a Harness switched off. When on, teammates started without a model pick use the model and effort here and start in the permissions here; anything unset follows that Harness\'s setting above.', menuPermission:'Permissions', pickHarness:'Follow Harness setting', 'preset.read-only':'Read only', 'preset.workspace-write':'Workspace write', 'preset.danger-full-access':'Full access', dispatchEnabled:'Allow dispatching {name}',
+  dispatchConfirmTitle:'Confirm teammate dispatch', dispatchConfirmTask:'Task', dispatchConfirmHarness:'Harness', dispatchConfirmRecommended:'Suggested',
+  dispatchConfirmDefault:'Use configured default', dispatchConfirmDefaultWith:'Default · {value}', dispatchConfirmDirectory:'Working directory',
+  dispatchConfirmShared:'Shared directory', dispatchConfirmWorktree:'Isolated worktree', dispatchConfirmWorktreeHint:'Changes stay isolated and prompt to merge after each turn',
+  dispatchConfirmHint:'Prefilled with backend defaults; confirm as is or customize before dispatching', dispatchConfirmSubmit:'Dispatch', dispatchConfirmSubmitting:'Dispatching…', dispatchConfirmLoadingModels:'Loading Harness options…',
   'setting.progressFeedback':'Progress feedback contract', 'setting.progressFeedback.hint':'Asks external Harnesses (Codex, Claude Code, Antigravity, Pi, OpenCode) to report progress in Chinese while they work.',
   'setting.progressFeedbackText':'Contract text', 'setting.progressFeedbackText.hint':'Given to newly started native sessions as system instructions, never as a user message.',
   'setting.requestTimeoutSeconds':'ACP request timeout', 'setting.requestTimeoutSeconds.hint':'Limit for one request such as a new session or a model switch; turns themselves are not limited.',
@@ -1045,6 +1057,179 @@ function SessionRecovery({ sessionId, recover, running, onChange }: {
       {detail && <p role="status" style={{whiteSpace:'pre-wrap',maxHeight:240,overflow:'auto'}}>{detail}</p>}
     </div>}
   </span>;
+}
+
+export type DispatchConfirmInjected = {
+  subscribe(listener: (pending: PendingDispatch) => void): () => void;
+  loadModels(harness: State['harness']): Promise<Models>;
+  answer(payload: DispatchAnswer): Promise<{ accepted: boolean }>;
+};
+
+export function DispatchConfirmOverlay({ subscribe, loadModels, answer, t }: InjectFace<DispatchConfirmInjected>) {
+  const [pending, setPending] = useState<PendingDispatch>(null);
+  const [harness, setHarness] = useState<State['harness']>('dsh');
+  const [model, setModel] = useState('');
+  const [thinking, setThinking] = useState('');
+  const [permission, setPermission] = useState('');
+  const [worktree, setWorktree] = useState(false);
+  const [catalogs, setCatalogs] = useState<Record<string, Models>>({});
+  const [loadingCatalog, setLoadingCatalog] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const pendingId = pending?.id;
+  const applyDefaults = useCallback((item: NonNullable<PendingDispatch>, target: State['harness']) => {
+    const entry = item.availableHarnesses.find(row => row.id === target);
+    const sameAsSuggested = target === item.harness;
+    setHarness(target);
+    setModel(entry?.defaults.model ?? (sameAsSuggested ? item.model : undefined) ?? '');
+    setThinking(entry?.defaults.thinking ?? (sameAsSuggested ? item.thinking : undefined) ?? '');
+    setPermission(entry?.defaults.permission ?? '');
+  }, []);
+  useEffect(() => subscribe(next => {
+    setPending(prev => {
+      if (prev?.id === next?.id) return next;
+      if (next) {
+        setError('');
+        setBusy(false);
+        setWorktree(next.defaultWorktree);
+        applyDefaults(next, next.harness);
+      } else {
+        setError('');
+        setBusy(false);
+      }
+      return next;
+    });
+  }), [subscribe, applyDefaults]);
+  useEffect(() => {
+    if (!pending) return;
+    if (catalogs[harness]) { setLoadingCatalog(false); return; }
+    let live = true;
+    setLoadingCatalog(true);
+    void loadModels(harness).then(next => {
+      if (!live) return;
+      setCatalogs(prev => ({ ...prev, [harness]: next }));
+    }, () => {}).finally(() => { if (live) setLoadingCatalog(false); });
+    return () => { live = false; };
+  }, [pendingId, harness, loadModels]);
+  useEffect(() => {
+    if (!pending) return;
+    const onKeyDown = (event: KeyboardEvent) => { if (event.key === 'Escape' && !busy) void submit(true); };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [pending, busy]);
+  if (!pending) return null;
+  const catalog = catalogs[harness];
+  const models = catalog?.models ?? [];
+  const selectedModel = models.find(entry => entry.id === model);
+  const effectiveModel = selectedModel ?? models.find(entry => entry.id === catalog?.defaultModel?.id);
+  const efforts = (catalog?.thinkingOptions ?? []).filter(option => !effectiveModel?.thinkingOptionIds || effectiveModel.thinkingOptionIds.includes(option.id));
+  const modes = catalog?.permissionModes ?? [];
+  const permissionName = (id: string, fallback: string) => harness === 'dsh' ? nativePresetLabel(t, id, fallback)
+    : harnessKind(harness) === 'pi' && id === 'default' ? t('mode.agent-full-access') : modeLabel(t, id, fallback);
+  const defaultModelLabel = catalog?.defaultModel?.label;
+  const defaultEffort = efforts.find(option => option.id === catalog?.defaultThinkingOptionId);
+  const defaultEffortLabel = defaultEffort && effortLabel(t, defaultEffort.id, defaultEffort.label);
+  const defaultMode = modes.find(option => option.id === catalog?.defaultPermissionModeId);
+  const defaultPermissionLabel = defaultMode && permissionName(defaultMode.id, defaultMode.label);
+  const showWorktree = pending.canWorktree && harness !== 'dsh';
+  async function submit(cancelled: boolean) {
+    if (!pending || busy) return;
+    setBusy(true);
+    setError('');
+    try {
+      await answer(cancelled ? { id: pending.id, cancelled: true } : {
+        id: pending.id,
+        harness,
+        ...(model ? { model } : {}),
+        ...(thinking ? { thinking } : {}),
+        ...(permission ? { permission } : {}),
+        ...(showWorktree ? { worktree } : {}),
+      });
+      setPending(null);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return <div className="hp-dispatch-backdrop" role="presentation" onClick={event => { if (event.target === event.currentTarget && !busy) void submit(true); }}>
+    <div className="hp-dispatch-modal" role="dialog" aria-modal="true" aria-label={t('dispatchConfirmTitle')} aria-busy={busy}>
+      <div className="hp-dispatch-head">
+        <div className="hp-dispatch-title">
+          <strong>{t('dispatchConfirmTitle')}</strong>
+          {pending.name && <span className="hp-dispatch-badge">{pending.name}</span>}
+        </div>
+        <button type="button" className="hp-rewind-close" disabled={busy} aria-label={t('editCancel')} onClick={() => void submit(true)}>×</button>
+      </div>
+      <div className="hp-dispatch-section">
+        <span className="hp-dispatch-label">{t('dispatchConfirmTask')}</span>
+        <div className="hp-dispatch-task">{pending.task}</div>
+        <div className="hp-dispatch-cwd" title={pending.cwd}>{shortPath(pending.cwd)}</div>
+      </div>
+      <div className="hp-dispatch-section">
+        <span className="hp-dispatch-label">{t('dispatchConfirmHarness')}</span>
+        <div className="hp-dispatch-harnesses" role="group" aria-label={t('dispatchConfirmHarness')}>
+          {pending.availableHarnesses.map(item => <button key={item.id} type="button" className="hp-dispatch-pill" disabled={busy}
+            aria-pressed={harness === item.id} onClick={() => applyDefaults(pending, item.id)}>
+            <span className="hp-set-dot" style={{ background: logos[item.kind]?.color }} aria-hidden />
+            <span>{item.label}</span>
+            {item.id === pending.harness && <span className="hp-dispatch-rec">{t('dispatchConfirmRecommended')}</span>}
+          </button>)}
+        </div>
+      </div>
+      <div className="hp-dispatch-grid">
+        <label className="hp-dispatch-field hp-dispatch-field-full">
+          <span className="hp-dispatch-label">{t('menuModel')}</span>
+          <select className="hp-dispatch-select" disabled={busy} value={model} onChange={event => {
+            const nextModel = event.target.value;
+            setModel(nextModel);
+            const target = models.find(entry => entry.id === nextModel);
+            if (thinking && target?.thinkingOptionIds && !target.thinkingOptionIds.includes(thinking)) setThinking('');
+          }}>
+            <option value="">{defaultModelLabel ? t('dispatchConfirmDefaultWith', { value: defaultModelLabel }) : t('dispatchConfirmDefault')}</option>
+            {model && !models.some(entry => entry.id === model) && <option value={model}>{model}</option>}
+            {models.map(entry => <option key={entry.id} value={entry.id}>{entry.label}</option>)}
+          </select>
+        </label>
+        <label className="hp-dispatch-field">
+          <span className="hp-dispatch-label">{t('menuEffort')}</span>
+          <select className="hp-dispatch-select" disabled={busy || (!!catalog && efforts.length === 0 && !thinking)} value={thinking} onChange={event => setThinking(event.target.value)}>
+            <option value="">{defaultEffortLabel ? t('dispatchConfirmDefaultWith', { value: defaultEffortLabel }) : t('dispatchConfirmDefault')}</option>
+            {thinking && !efforts.some(option => option.id === thinking) && <option value={thinking}>{effortLabel(t, thinking, thinking)}</option>}
+            {efforts.map(option => <option key={option.id} value={option.id}>{effortLabel(t, option.id, option.label)}</option>)}
+          </select>
+        </label>
+        <label className="hp-dispatch-field">
+          <span className="hp-dispatch-label">{t('menuPermission')}</span>
+          <select className="hp-dispatch-select" disabled={busy || (!!catalog && modes.length <= 1 && !permission)} value={permission} onChange={event => setPermission(event.target.value)}>
+            <option value="">{defaultPermissionLabel ? t('dispatchConfirmDefaultWith', { value: defaultPermissionLabel }) : t('dispatchConfirmDefault')}</option>
+            {permission && !modes.some(mode => mode.id === permission) && <option value={permission}>{permissionName(permission, permission)}</option>}
+            {modes.map(mode => <option key={mode.id} value={mode.id}>{permissionName(mode.id, mode.label)}</option>)}
+          </select>
+        </label>
+      </div>
+      {loadingCatalog && <div className="hp-rewind-hint" role="status"><span className="hp-spinner" style={{ marginRight: 6, verticalAlign: '-2px' }} aria-hidden />{t('dispatchConfirmLoadingModels')}</div>}
+      {showWorktree && <div className="hp-dispatch-section">
+        <span className="hp-dispatch-label">{t('dispatchConfirmDirectory')}</span>
+        <div className="hp-dispatch-seg" role="group" aria-label={t('dispatchConfirmDirectory')}>
+          <button type="button" disabled={busy} aria-pressed={!worktree} onClick={() => setWorktree(false)}>{t('dispatchConfirmShared')}</button>
+          <button type="button" disabled={busy} aria-pressed={worktree} onClick={() => setWorktree(true)}>{t('dispatchConfirmWorktree')}</button>
+        </div>
+        {worktree && <span className="hp-rewind-hint">{t('dispatchConfirmWorktreeHint')}</span>}
+      </div>}
+      {error && <p className="hp-edit-error" role="alert">{error}</p>}
+      <div className="hp-dispatch-foot">
+        <span className="hp-rewind-hint">{t('dispatchConfirmHint')}</span>
+        <div className="hp-edit-bar">
+          <button type="button" disabled={busy} onClick={() => void submit(true)}>{t('editCancel')}</button>
+          <button type="button" className="hp-edit-send" disabled={busy} onClick={() => void submit(false)}>
+            {busy && <span className="hp-spinner" aria-hidden />}
+            {busy ? t('dispatchConfirmSubmitting') : t('dispatchConfirmSubmit')}
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>;
 }
 
 /** Password values remain in the form DOM until submission; never put them in a draft/store. */
@@ -1943,6 +2128,32 @@ ${nativeContextColors}
 .hp-edit-bar button:disabled{opacity:.5;cursor:default}
 .hp-edit-error{margin:0;font-size:12px;line-height:18px;color:var(--dsw-alias-state-error-primary)}
 @media (max-width:600px){.hp-edit{width:100%}.hp-edit-card{padding:12px 12px 10px 14px}.hp-rewind{padding:12px}}
+.hp-dispatch-backdrop{position:fixed;inset:0;z-index:220;display:flex;align-items:center;justify-content:center;padding:16px;background:rgba(0,0,0,.46);-webkit-backdrop-filter:blur(3px);backdrop-filter:blur(3px)}
+.hp-dispatch-modal{box-sizing:border-box;width:min(100%,520px);max-height:min(88vh,680px);overflow:auto;display:flex;flex-direction:column;gap:14px;padding:18px 20px 16px;border:1px solid var(--dsw-alias-border-l2);border-radius:16px;background:var(--dsw-specific-menu,#1f2023);box-shadow:var(--dsw-elevation-prominent,0 16px 40px rgba(0,0,0,.42));color:var(--dsw-alias-label-primary);font-size:13px;line-height:1.5}
+.hp-dispatch-head{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.hp-dispatch-title{display:flex;align-items:center;gap:8px;min-width:0}
+.hp-dispatch-title strong{font-size:15px;font-weight:600}
+.hp-dispatch-badge{display:inline-flex;align-items:center;padding:1px 7px;border-radius:999px;background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-secondary);font-size:11.5px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+.hp-dispatch-task{padding:10px 12px;border:1px solid var(--dsw-alias-border-l2);border-radius:10px;background:rgba(127,127,127,.06);max-height:92px;overflow:auto;white-space:pre-wrap;word-break:break-word;color:var(--dsw-alias-label-primary);font-size:13px}
+.hp-dispatch-cwd{margin-top:4px;font-size:11.5px;color:var(--dsw-alias-label-tertiary);font-family:ui-monospace,SFMono-Regular,Menlo,monospace;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.hp-dispatch-section{display:flex;flex-direction:column;gap:6px}
+.hp-dispatch-label{font-size:12px;font-weight:500;color:var(--dsw-alias-label-secondary)}
+.hp-dispatch-harnesses{display:flex;flex-wrap:wrap;gap:6px}
+.hp-dispatch-pill{display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 11px;border:1px solid var(--dsw-alias-border-l2);border-radius:10px;background:transparent;color:var(--dsw-alias-label-primary);font:inherit;font-size:13px;cursor:pointer;transition:border-color 120ms ease,background-color 120ms ease}
+.hp-dispatch-pill:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover)}
+.hp-dispatch-pill[aria-pressed='true']{border-color:var(--dsw-alias-brand-primary,#4D6BFE);background:rgba(77,107,254,.14);color:var(--dsw-alias-label-primary)}
+.hp-dispatch-rec{font-size:10.5px;padding:0 5px;border-radius:999px;background:rgba(77,107,254,.18);color:var(--dsw-alias-brand-primary,#4D6BFE)}
+.hp-dispatch-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.hp-dispatch-field{display:flex;flex-direction:column;gap:4px;min-width:0}
+.hp-dispatch-field-full{grid-column:1 / -1}
+.hp-dispatch-select{box-sizing:border-box;width:100%;height:34px;padding:0 10px;border:1px solid var(--dsw-alias-border-l2);border-radius:9px;background:var(--dsw-specific-input-major,var(--dsw-alias-bg-layer-3,#2b2c30));color:var(--dsw-alias-label-primary);font:inherit;font-size:13px;outline:none}
+.hp-dispatch-select:focus{border-color:var(--dsw-alias-brand-primary,#4D6BFE)}
+.hp-dispatch-seg{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+.hp-dispatch-seg button{height:34px;padding:0 10px;border:1px solid var(--dsw-alias-border-l2);border-radius:9px;background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:12.5px;cursor:pointer;transition:border-color 120ms ease,background-color 120ms ease,color 120ms ease}
+.hp-dispatch-seg button:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}
+.hp-dispatch-seg button[aria-pressed='true']{border-color:var(--dsw-alias-brand-primary,#4D6BFE);background:rgba(77,107,254,.14);color:var(--dsw-alias-label-primary);font-weight:500}
+.hp-dispatch-foot{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;padding-top:4px;border-top:.5px solid var(--dsw-alias-border-l2)}
+@media (max-width:520px){.hp-dispatch-modal{padding:15px 14px 14px}.hp-dispatch-grid{grid-template-columns:1fr}}
 [data-composer-seat] [role=status]:has(~ [data-composer-card]){box-sizing:border-box;width:calc(100% - 2*var(--dsw-radius-panel));max-width:calc(var(--dsh-composer-card-max-width) - 2*var(--dsw-radius-panel))}
 .hp-set{display:flex;flex-direction:column;gap:12px;max-width:880px;color:var(--dsw-alias-label-primary)}
 .hp-set-page{margin:0;font-size:22px;font-weight:600}
@@ -3005,6 +3216,22 @@ export async function apply(ctx: Context): Promise<void> {
     };
     scope.effect(() => scope.slots.inject('shell.overlay', () => scope.slots.register({ name: 'shell.overlay', id: 'harness-subagent-cleanup', locale: 'harness',
       inject: () => cleanup }, SubagentCleanup as never)), 'harness: subagent cleanup');
+    const dispatchConfirm: DispatchConfirmInjected = {
+      subscribe: listener => {
+        if (!scope.remote.harness.watchDispatch) return () => {};
+        const stream = scope.remote.$stream({
+          name: 'harness dispatch confirm',
+          open: signal => scope.remote.harness.watchDispatch!({}, signal),
+          ended: () => new Error('派发确认订阅已结束'),
+        });
+        void (async () => { for await (const item of stream) { item.accept(); listener(item.value as PendingDispatch); } })().catch(() => {});
+        return () => { void stream.dispose(); };
+      },
+      loadModels: harness => value(scope.remote.harness.dispatchModels!({ harness })),
+      answer: payload => value(scope.remote.harness.answerDispatch!(payload)),
+    };
+    scope.effect(() => scope.slots.inject('shell.overlay', () => scope.slots.register({ name: 'shell.overlay', id: 'harness-dispatch-confirm', locale: 'harness',
+      inject: () => dispatchConfirm }, DispatchConfirmOverlay as never)), 'harness: dispatch confirm');
     const footer = 'conversation.session.header.actions.subagent.footer' as 'shell.overlay';
     scope.effect(() => scope.slots.inject(footer, () => scope.slots.register({ name: footer, id: 'harness-subagent-cleanup', locale: 'harness',
       inject: () => cleanup }, SubagentCleanupFooter as never)), 'harness: subagent cleanup footer');

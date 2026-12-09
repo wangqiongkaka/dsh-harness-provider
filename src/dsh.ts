@@ -45,7 +45,7 @@ import { QueuedTurns } from './queued-turns.js';
 import { fetchNativeQuota, fetchReclaudeSeat, nativeQuotaRoute, parseAccountBalance, type NativeRoute, type Quota, type QuotaWindow } from './native-quota.js';
 import { findDuccLoginCredentials, findDuccCredentials, findDucxCredentials, fetchOneApiQuota, fetchOneApiModelMetadata, parseOneApiModelMetadata, type OneApiCredentials, type OneApiModelMetadata } from './oneapi-quota.js';
 import { reclaudeOrgId, resolveClaudeExecutable } from './claude-sdk.js';
-import { address, contribution, quotaRequest, selectRequest, modelPick, modelRequest, modelsRequest, dispatchModelsRequest, thinkingRequest, permissionRequest, configRequest, linkRequest, directoriesRequest, secretAnswerRequest, recoveryRequest, harnessesRequest, editRequest, SETTINGS_ENTRY, updateSettingsRequest } from './remote.js';
+import { address, contribution, quotaRequest, selectRequest, modelPick, modelRequest, modelsRequest, dispatchModelsRequest, thinkingRequest, permissionRequest, configRequest, linkRequest, directoriesRequest, secretAnswerRequest, answerDispatchRequest, pendingDispatchSchema, recoveryRequest, harnessesRequest, editRequest, SETTINGS_ENTRY, updateSettingsRequest } from './remote.js';
 import { DelegationBridge, renameRequest, directoryRequest } from './delegation.js';
 import { completionProjection } from './completion-projection.js';
 import { TEAMMATE_REQUEST_PREFIX, TEAMMATE_TOOL, runTeamTool, teamEnabled, teamRequest, teammateRequest } from './team.js';
@@ -339,6 +339,14 @@ export class HarnessService extends TypertRemoteService {
   private readonly nativeConfigured = new Set<string>();
   /** Per-Lead remembered choice for external teammates' directory mode (true = worktree, false = shared). */
   private readonly teamWorktreeMode = new Map<string, boolean>();
+  /** Pending teammate dispatch confirmations awaiting a live UI client. */
+  private readonly dispatchQueue: Array<{
+    item: NonNullable<z.infer<typeof pendingDispatchSchema>>;
+    resolve: (answer: z.infer<typeof answerDispatchRequest>) => void;
+    reject: (error: Error) => void;
+  }> = [];
+  private readonly dispatchWatchers = new Set<() => void>();
+  private notifyDispatch(): void { for (const wake of this.dispatchWatchers) wake(); }
   private readonly worktrees: string;
   private readonly registryMetadata: Record<string, ExternalHarnessMetadata>;
   constructor(ctx: Context, root: string, private readonly adapters: Record<string, HarnessAdapter>, private readonly settings: SettingsSource = defaultSettings, metadata: Record<string, ExternalHarnessMetadata> = {}) {
@@ -364,6 +372,8 @@ export class HarnessService extends TypertRemoteService {
     ctx.effect(() => ctx.typert.register({ package: contribution.package, face: 'host', schemas: [], invocations: contribution.descriptors, model: { services: [], events: [], objects: [] } }), 'harness: Remote contracts');
     ctx.effect(() => async () => {
       this.stopped = true;
+      for (const entry of this.dispatchQueue.splice(0)) entry.reject(new Error('插件正在停止，已取消派出队友'));
+      this.notifyDispatch();
       await this.delegation.close();
       const agents = [...this.runner.live.keys()].flatMap(id => {
         const agent = ctx.agents.get(SessionId(id)); return agent ? [agent] : [];
@@ -803,6 +813,34 @@ export class HarnessService extends TypertRemoteService {
     this.runner.secrets.answer(sessionId, id, { type: 'question', answers, ...(cancelled ? { cancelled } : {}) });
     return { accepted: true };
   }
+  async answerDispatch(raw: unknown) {
+    const answer = answerDispatchRequest.parse(raw);
+    const index = this.dispatchQueue.findIndex(entry => entry.item.id === answer.id);
+    if (index < 0) return { accepted: false };
+    const [entry] = this.dispatchQueue.splice(index, 1);
+    this.notifyDispatch();
+    entry!.resolve(answer);
+    return { accepted: true };
+  }
+  async *watchDispatch(raw: unknown, signal: AbortSignal): AsyncIterable<z.infer<typeof pendingDispatchSchema>> {
+    z.object({}).strict().parse(raw);
+    if (signal.aborted) return;
+    let pending = true, resume: (() => void) | undefined;
+    const wake = () => { pending = true; resume?.(); resume = undefined; };
+    this.dispatchWatchers.add(wake);
+    signal.addEventListener('abort', wake, { once: true });
+    try {
+      while (!signal.aborted) {
+        if (!pending) await new Promise<void>(resolve => { resume = resolve; });
+        if (signal.aborted) break;
+        pending = false;
+        yield this.dispatchQueue[0]?.item ?? null;
+      }
+    } finally {
+      this.dispatchWatchers.delete(wake);
+      signal.removeEventListener('abort', wake);
+    }
+  }
 
   private missingAdapterMessage(harness: string): string {
     return `Harness "${harness}" 未配置或已移除，请在 cordis.patch.yml 中恢复后再继续`;
@@ -1000,49 +1038,50 @@ export class HarnessService extends TypertRemoteService {
     // A Lead running in a delegation worktree works there, as the runner resolves it.
     const cwd = parentBinding?.delegation?.worktree ? parentBinding.cwd : this.sessionCwd(parent, parentBinding);
     if (!cwd) throw new Error('请先连接工作目录');
+    const lead = (() => { try { return subagents.rootOf?.(parent).id ?? parent.id; } catch { return parent.id; } })();
+    const confirmed = await this.confirmTeammateDispatch(lead, request, cwd, Boolean(parentBinding?.delegation?.worktree), signal);
+    const effective = confirmed.request;
     const childId = SessionId(randomUUID());
     let worktree: Awaited<ReturnType<typeof createWorktree>> | undefined;
     let agentOptions: Awaited<ReturnType<HarnessService['nativeStarting']>>;
-    if (this.settings().dispatchModels?.[request.harness]?.disabled) throw new Error(`${this.labelOf(request.harness)} 已在设置中关闭派发，不能作为队友；请换用其他 Harness，或请用户在设置的“派发默认设置”中开启`);
-    if (request.harness === 'dsh') {
-      if (request.worktree) throw new Error('独立 worktree 队友仅支持外部 Harness');
+    if (this.settings().dispatchModels?.[effective.harness]?.disabled) throw new Error(`${this.labelOf(effective.harness)} 已在设置中关闭派发，不能作为队友；请换用其他 Harness，或请用户在设置的“派发默认设置”中开启`);
+    if (effective.harness === 'dsh') {
+      if (effective.worktree) throw new Error('独立 worktree 队友仅支持外部 Harness');
       // The dispatch preset wins over the DSH config's; neither set leaves the host's own choice.
-      const dispatched = this.settings().dispatchPermissions?.dsh;
+      const dispatched = confirmed.permission ?? this.settings().dispatchPermissions?.dsh;
       const names = this.ctx.get('permissionPresets')?.names ?? [];
       if (dispatched && !names.includes(dispatched)) throw new Error(`设置中为 ${this.labelOf('dsh')} 指定的队友权限 ${dispatched} 已不可用；请用户在设置的“派发默认设置”中改选`);
       const preset = dispatched ?? [this.harnessConfig('dsh').permission].find(id => id && names.includes(id));
-      agentOptions = await this.nativeStarting(request, subagents.getProvider('spawn')?.capabilities?.agentOptions === true);
+      agentOptions = await this.nativeStarting(effective, subagents.getProvider('spawn')?.capabilities?.agentOptions === true);
       if (preset) this.teammatePresets.set(childId, preset);
     } else {
-      if (!this.adapters[request.harness]) throw new Error(this.missingAdapterMessage(request.harness));
-      if (!this.isHarnessInstalled(request.harness)) throw new Error(`${this.labelOf(request.harness)} 未安装，请先安装对应 CLI`);
+      if (!this.adapters[effective.harness]) throw new Error(this.missingAdapterMessage(effective.harness));
+      if (!this.isHarnessInstalled(effective.harness)) throw new Error(`${this.labelOf(effective.harness)} 未安装，请先安装对应 CLI`);
       // A nested checkout merges into its parent's, which may already be merged and gone.
-      if (request.worktree && parentBinding?.delegation?.worktree) throw new Error('独立 worktree 队友不能再派出独立 worktree 队友；不设 worktree 派出的队友会在同一检出目录中工作');
-      const inspection = await this.inspection({ version: 1, sessionId: childId, harness: request.harness, cwd, locked: false });
+      if (effective.worktree && parentBinding?.delegation?.worktree) throw new Error('独立 worktree 队友不能再派出独立 worktree 队友；不设 worktree 派出的队友会在同一检出目录中工作');
+      const inspection = await this.inspection({ version: 1, sessionId: childId, harness: effective.harness, cwd, locked: false });
       if ('error' in inspection) throw new Error(inspection.error);
       // The dispatch mode wins over the Harness config's; a dispatch mode no longer offered is the user's to fix, not silently replaced.
       const modes = inspection.permissionModes?.modes ?? [];
-      const dispatched = this.settings().dispatchPermissions?.[request.harness];
-      if (dispatched && !modes.some(mode => mode.id === dispatched)) throw new Error(`设置中为 ${this.labelOf(request.harness)} 指定的队友权限 ${dispatched} 已不可用；请用户在设置的“派发默认设置”中改选`);
-      const mode = dispatched ?? this.startingPermission(request.harness, modes) ?? inspection.permissionModes?.defaultModeId;
-      const starting = await this.startingModel(request.harness, cwd, request, true);
-      // The Team root, not a teammate that spawned this one, is where worktree cards and merge questions go.
-      const lead = (() => { try { return subagents.rootOf?.(parent).id ?? parent.id; } catch { return parent.id; } })();
-      const useWorktree = await this.resolveTeammateWorktree(parent, lead, request, cwd, Boolean(parentBinding?.delegation?.worktree), signal);
+      const dispatched = confirmed.permission ?? this.settings().dispatchPermissions?.[effective.harness];
+      if (dispatched && !modes.some(mode => mode.id === dispatched)) throw new Error(`设置中为 ${this.labelOf(effective.harness)} 指定的队友权限 ${dispatched} 已不可用；请用户在设置的“派发默认设置”中改选`);
+      const mode = dispatched ?? this.startingPermission(effective.harness, modes) ?? inspection.permissionModes?.defaultModeId;
+      const starting = await this.startingModel(effective.harness, cwd, effective, true);
+      const useWorktree = await this.resolveTeammateWorktree(parent, lead, effective, cwd, Boolean(parentBinding?.delegation?.worktree), signal);
       if (useWorktree) worktree = await createWorktree(cwd, resolve(this.worktrees, childId));
-      await this.bindings.write({ version: 1, sessionId: childId, harness: request.harness, cwd: worktree?.cwd ?? cwd, locked: false, ...starting,
+      await this.bindings.write({ version: 1, sessionId: childId, harness: effective.harness, cwd: worktree?.cwd ?? cwd, locked: false, ...starting,
         ...(mode ? { permission: harnessPermissionModeIdSchema.parse(mode) } : {}),
         ...(worktree ? { delegation: { parentSessionId: lead, requestHash: `${TEAMMATE_REQUEST_PREFIX}${childId}`, reportBack: false,
           worktree: { repo: worktree.repo, path: worktree.path, base: worktree.base } } } : {}) })
         .catch(async (error: unknown) => { if (worktree) await removeWorktree(worktree).catch(() => {}); throw error; });
     }
     try {
-      const started = await subagents.startActivation({ provider: 'spawn', childId, label: `${this.labelOf(request.harness)} · ${request.task.split('\n').find(line => line.trim())!.trim().slice(0, 40)}`,
-        ...(request.name ? { name: request.name } : {}), prompt: [{ type: 'text', text: request.task }], parent, signal, delivery: 'parent',
+      const started = await subagents.startActivation({ provider: 'spawn', childId, label: `${this.labelOf(effective.harness)} · ${effective.task.split('\n').find(line => line.trim())!.trim().slice(0, 40)}`,
+        ...(effective.name ? { name: effective.name } : {}), prompt: [{ type: 'text', text: effective.task }], parent, signal, delivery: 'parent',
         // The host starts a child in its parent's DSH directory, which for a worktree Lead is the source checkout, not where it works.
         ...(parentBinding?.delegation?.worktree ? { cwd } : {}), ...(agentOptions ? { agentOptions } : {}),
         ...(() => { const maxDepth = subagents.resolveMaxDepth(undefined); return maxDepth === undefined ? {} : { maxDepth }; })() });
-      return { name: started.name, sessionId: childId, harness: request.harness };
+      return { name: started.name, sessionId: childId, harness: effective.harness };
     } catch (error) {
       this.teammatePresets.delete(childId);
       // Only a child that never came to exist loses its binding; one that did keeps running where it was bound.
@@ -1052,6 +1091,73 @@ export class HarnessService extends TypertRemoteService {
       }
       throw error;
     }
+  }
+
+  /** Asks a connected UI client to confirm or override the Harness, model, thinking, permission and worktree before spawning a teammate. */
+  private async confirmTeammateDispatch(leadId: string, request: z.infer<typeof teammateRequest>, cwd: string, parentWorktree: boolean, signal: AbortSignal): Promise<{ request: z.infer<typeof teammateRequest>; permission?: string }> {
+    if (!this.dispatchWatchers.size) return { request };
+    const settings = this.settings();
+    const offered = (['dsh', ...this.availableExternalHarnesses()] as const).filter(id => !settings.dispatchModels?.[id]?.disabled);
+    if (!offered.length) return { request };
+    const canWorktree = !parentWorktree && await isGitRepo(cwd);
+    const availableHarnesses = offered.map(id => {
+      const dispatch = settings.dispatchModels?.[id];
+      const cfg = this.harnessConfig(id);
+      const model = dispatch?.model ?? cfg.model;
+      const thinking = dispatch?.thinking ?? cfg.thinking;
+      const permission = settings.dispatchPermissions?.[id] ?? cfg.permission;
+      return {
+        id,
+        label: this.labelOf(id),
+        kind: (id === 'dsh' ? 'dsh' : this.kindOf(id) ?? 'codex') as 'dsh' | BuiltinExternalHarness,
+        defaults: { ...(model ? { model } : {}), ...(thinking ? { thinking } : {}), ...(permission ? { permission } : {}) },
+      };
+    });
+    const initialHarness = offered.includes(request.harness) ? request.harness : offered[0]!;
+    const item: NonNullable<z.infer<typeof pendingDispatchSchema>> = {
+      id: randomUUID(),
+      leadSessionId: leadId,
+      ...(request.name ? { name: request.name } : {}),
+      task: request.task,
+      cwd,
+      harness: initialHarness,
+      ...(request.model ? { model: request.model } : {}),
+      ...(request.thinking ? { thinking: request.thinking } : {}),
+      ...(request.worktree !== undefined ? { worktree: request.worktree } : {}),
+      canWorktree,
+      defaultWorktree: request.worktree ?? this.teamWorktreeMode.get(leadId) ?? false,
+      availableHarnesses,
+    };
+    const answer = await new Promise<z.infer<typeof answerDispatchRequest>>((resolvePromise, rejectPromise) => {
+      if (signal.aborted) { rejectPromise(new Error('已取消派出队友')); return; }
+      const entry = { item, resolve: resolvePromise, reject: rejectPromise };
+      const onAbort = () => {
+        const index = this.dispatchQueue.indexOf(entry);
+        if (index >= 0) { this.dispatchQueue.splice(index, 1); this.notifyDispatch(); }
+        rejectPromise(new Error('已取消派出队友'));
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+      entry.resolve = value => { signal.removeEventListener('abort', onAbort); resolvePromise(value); };
+      entry.reject = err => { signal.removeEventListener('abort', onAbort); rejectPromise(err); };
+      this.dispatchQueue.push(entry);
+      this.notifyDispatch();
+    });
+    if (answer.cancelled) throw new Error('已取消派出队友');
+    const harness = answer.harness ?? initialHarness;
+    const model = answer.model?.trim() || undefined;
+    const thinking = answer.thinking?.trim() || undefined;
+    const permission = answer.permission?.trim() || undefined;
+    const worktree = harness === 'dsh' ? undefined : (answer.worktree !== undefined ? answer.worktree : request.worktree);
+    return {
+      request: {
+        ...request,
+        harness,
+        ...(model ? { model } : { model: undefined }),
+        ...(thinking ? { thinking } : { thinking: undefined }),
+        ...(worktree !== undefined ? { worktree } : { worktree: undefined }),
+      },
+      ...(permission ? { permission } : {}),
+    };
   }
 
   /** Decides whether an external teammate starts in an isolated worktree, asking the Lead user when not explicitly set. */
