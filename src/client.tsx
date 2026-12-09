@@ -86,7 +86,7 @@ const zh = {
   workingDirectory: '工作目录', noWorkingDirectory: '未连接工作目录', collapseAllProjects: '折叠所有项目',
   harness: '选择 Harness', model: '选择 Harness 模型', native: 'DSH 原生', defaultModel: '默认模型',
   retry: '重试', locked: '团队队友、旧版委派或受控会话不支持切换 Harness', teammatePermission: '团队队友不支持切换权限，请在设置的派发默认设置中配置', switchBusy: '请先等待当前请求或恢复完成后再切换 Harness',
-  recovery: '上次请求结果未确认，已暂停发送以避免重复执行。', loading: '加载中',
+  recovery: '上次请求结果未确认，已暂停发送以避免重复执行。', loading: '加载中', reloading: '插件正在重载，正在自动恢复…',
   teamMode: '启用智能体团队协作', teamModeInfo: '关于智能体团队协作', teamModeHint: '通过共享任务板协调多个智能体的分工与进度，复杂任务表现更佳，token 开销也相应更高。', teamModeFailed: '无法确认智能体团队协作设置已保存，请重试：{message}',
   menuModel: '模型', menuEffort: '强度', effortDefault: '默认', emptyModels: '没有可用模型', emptyEfforts: '当前模型不支持调整强度',
   modelRates: '模型计费倍率', billingMultiplier: '计费 {value}',
@@ -162,7 +162,7 @@ const en: Record<keyof typeof zh,string> = {
   workingDirectory: 'Working directory', noWorkingDirectory: 'No working directory connected', collapseAllProjects: 'Collapse all projects',
   harness:'Select Harness', model:'Select Harness model', native:'Native DSH', defaultModel:'Default model',
   retry:'Retry', locked:'Team teammates, legacy delegated sessions, and managed sessions cannot switch Harness.', teammatePermission:'Team teammates cannot switch permission; set it in Dispatch defaults in Settings.', switchBusy:'Wait for the current request or recovery to finish before switching Harness.',
-  recovery:'The previous request was not confirmed. Sending is paused to avoid duplicate execution.', loading:'Loading',
+  recovery:'The previous request was not confirmed. Sending is paused to avoid duplicate execution.', loading:'Loading', reloading:'Plugin is reloading, recovering…',
   teamMode:'Enable agent teamwork', teamModeInfo:'About agent teamwork', teamModeHint:'Coordinate work and progress across agents with a shared task board for better results on complex tasks, with correspondingly higher token costs.', teamModeFailed:'Could not confirm the agent teamwork setting was saved. Try again: {message}',
   menuModel:'Model', menuEffort:'Effort', effortDefault:'Default', emptyModels:'No models available', emptyEfforts:'This model has no effort levels',
   modelRates:'Model billing multipliers', billingMultiplier:'Billing {value}',
@@ -260,6 +260,19 @@ async function value<T>(promise: Promise<RemoteResult<T>>): Promise<T> {
   const result = await promise;
   if (!result.ok) throw new Error(result.error.message);
   return result.value;
+}
+const TRANSIENT_RELOAD_RE = /typert gateway:.*(?:strict definition was withdrawn|not registered|unavailable)/i;
+export const isTransientReloadError = (cause: unknown): boolean => TRANSIENT_RELOAD_RE.test(cause instanceof Error ? cause.message : String(cause));
+export const displayError = (cause: unknown, t: T): string => isTransientReloadError(cause) ? t('reloading') : (cause instanceof Error ? cause.message : String(cause));
+const RELOAD_BACKOFF_MS = [250, 500, 800, 1200, 1500] as const;
+export async function retryTransient<T>(call: () => Promise<RemoteResult<T>>, delays: readonly number[] = RELOAD_BACKOFF_MS): Promise<T> {
+  for (let i = 0; ; i++) {
+    try { return await value(call()); }
+    catch (cause) {
+      if (!isTransientReloadError(cause) || i >= delays.length) throw cause;
+      await new Promise(resolve => setTimeout(resolve, delays[i]!));
+    }
+  }
 }
 interface Injected {
   /** Save the host's Agent Team selection for a root session; null on success, else the failure. */
@@ -1283,6 +1296,7 @@ export function HarnessSelect({ sessionId, useSessions, read, select, quota, sub
   useEffect(() => subscribe?.(() => setRevision(value => value + 1)), [subscribe]);
   const reported = useRef('');
   const [error,setError] = useState<string>();
+  const [retryTick,setRetryTick] = useState(0);
   const [busy,setBusy] = useState(false);
   const [open,setOpen] = useState(false);
   const generation = useRef(0);
@@ -1301,9 +1315,13 @@ export function HarnessSelect({ sessionId, useSessions, read, select, quota, sub
       const key = `${sessionId}\0${next.harness}`;
       if (reported.current !== key) { reported.current = key; changed(sessionId, next.harness); }
     } })
-      .catch(error => { if (generation.current === version) setError(error instanceof Error ? error.message : String(error)); });
+      .catch(error => {
+        if (generation.current !== version) return;
+        setError(displayError(error, t));
+        if (isTransientReloadError(error)) setTimeout(() => { if (generation.current === version) setRetryTick(n => n + 1); }, 2000);
+      });
     return () => { generation.current++; };
-  }, [sessionId,summary?.running,summary?.blank,read,changed,revision]);
+  }, [sessionId,summary?.running,summary?.blank,read,changed,revision,retryTick]);
   useEffect(() => {
     if (!open) return;
     let live = true;
@@ -1336,7 +1354,7 @@ export function HarnessSelect({ sessionId, useSessions, read, select, quota, sub
       const result = await select(sessionId, next);
       if (generation.current !== version) return;
       setState(result); setKnownAvailableHarnesses(result.availableHarnesses); setKnownHarnessCatalog(result.harnessCatalog); changed(sessionId, result.harness);
-    } catch(error) { if (generation.current === version) setError(error instanceof Error ? error.message : String(error)); }
+    } catch(error) { if (generation.current === version) setError(displayError(error, t)); }
     finally { if (generation.current === version) setBusy(false); }
   }
   const current = state?.harness ?? 'dsh';
@@ -1396,7 +1414,7 @@ export function HarnessPermission({ sessionId, locked, useSessions, read, models
       if (next.harness === 'dsh') { setCatalog(undefined); return; }
       const list = await models(sessionId);
       if (generation.current === version) setCatalog({ harness: next.harness, data: list });
-    }).catch(error => { if (generation.current === version) setError(error instanceof Error ? error.message : String(error)); });
+    }).catch(error => { if (generation.current === version) setError(displayError(error, t)); });
     return () => { generation.current++; };
   }, [sessionId,summary?.running,reload,read,models]);
   if (!state || state.harness === 'dsh') return null;
@@ -1413,7 +1431,7 @@ export function HarnessPermission({ sessionId, locked, useSessions, read, models
   async function choose(id: string) {
     const version = generation.current; setBusy(true); setError(undefined); close();
     try { const next = await selectPermission(sessionId, id); if (generation.current === version) setState(next); }
-    catch(error) { if (generation.current === version) setError(error instanceof Error ? error.message : String(error)); }
+    catch(error) { if (generation.current === version) setError(displayError(error, t)); }
     finally { if (generation.current === version) setBusy(false); }
   }
   return <div ref={root} className="hp-root">
@@ -1464,13 +1482,13 @@ export function HarnessModel({ sessionId, locked, useSessions, read, models, sel
       if (next.harness === 'dsh') { setCatalog(undefined); return; }
       const list = await models(sessionId);
       if (generation.current === version) setCatalog({ harness: next.harness, data: list });
-    }).catch(error => { if (generation.current === version) setError(error instanceof Error ? error.message : String(error)); });
+    }).catch(error => { if (generation.current === version) setError(displayError(error, t)); });
     return () => { generation.current++; };
   }, [sessionId,summary?.running,reload,read,models]);
   async function choose(work: () => Promise<State>) {
     const version = generation.current; setBusy(true); setError(undefined); close();
     try { const next = await work(); if (generation.current === version) setState(next); }
-    catch(error) { if (generation.current === version) setError(error instanceof Error ? error.message : String(error)); }
+    catch(error) { if (generation.current === version) setError(displayError(error, t)); }
     finally { if (generation.current === version) setBusy(false); }
   }
   if (!state || state.harness === 'dsh') return null;
@@ -2920,9 +2938,9 @@ export async function apply(ctx: Context): Promise<void> {
       confirmRewind:(sessionId,token)=>value(scope.remote.harness.confirmRewind({sessionId,token})),
       secretStatus:id=>value(scope.remote.harness.secretStatus({sessionId:id})),
       answerSecret:(sessionId,id,answers,cancelled)=>value(scope.remote.harness.answerSecret({sessionId,id,answers,cancelled})),
-      read:async id=>{ const next = await value(scope.remote.harness.state({sessionId:id})); paintEditedTurns(id, next); return next; },
+      read:async id=>{ const next = await retryTransient(() => scope.remote.harness.state({sessionId:id})); paintEditedTurns(id, next); return next; },
       select:async (id,harness)=>{ const next = await value(scope.remote.harness.select({sessionId:id,harness})); paintEditedTurns(id, next); return next; },
-      models:id=>value(scope.remote.harness.models({sessionId:id})),
+      models:id=>retryTransient(() => scope.remote.harness.models({sessionId:id})),
       selectModel:async(id,model)=>{ const next = await value(scope.remote.harness.selectModel({sessionId:id,model})); for (const listener of listeners) listener(); return next; },
       selectThinking:(id,thinking)=>value(scope.remote.harness.selectThinking({sessionId:id,thinking})),
       selectPermission:(id,permission)=>value(scope.remote.harness.selectPermission({sessionId:id,permission})),
