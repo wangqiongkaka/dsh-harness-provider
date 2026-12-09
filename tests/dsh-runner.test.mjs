@@ -784,3 +784,44 @@ test('原生轮次已结束而拒绝插入时，消息改在下一轮发送，�
   validateStoredEvents(agent.session.header,structuredClone(events));
  }finally{await ctx.fiber.dispose();await rm(root,{recursive:true,force:true});}
 });
+
+test('Adapter 返回 unsupported 拒绝插入时，消息延后到下一轮发送且会话不暂停',{timeout:10000},async()=>{
+ const root=await mkdtemp(join(tmpdir(),'dsh-steer-unsupported-')),ctx=new Context();
+ const bindings=new Bindings(join(root,'bindings')),id=SessionId('steer-unsupported');
+ try{
+  for(const plugin of [Llm,Sessions,Projections,Prompt,Tools]) await ctx.plugin(plugin);
+  const registry=await import('@deepseek-ai/dsh-tool-registry-native').catch(()=>undefined);
+  if(registry) await ctx.plugin(registry.default??{name:registry.name,apply:registry.apply,inject:registry.inject,Config:registry.Config});
+  await ctx.plugin(Agents);
+  await ctx.plugin(Persistence,{root:join(root,'sessions'),compression:'none'});
+  const commands=[];let finish;
+  const adapter={async open(){
+   const channel=new HarnessOutputChannel(),emit=event=>channel.emit({kind:'event',event});
+   return {ok:true,value:{initialState:{nativeRef:{harnessId:'pi',nativeSessionId:'native-pi',formatVersion:1}},initialUsage:null,outputs:channel.outputs,
+    async steer(){setTimeout(()=>finish(),0);return {ok:false,error:{code:'unsupported',message:'Method not found',retryable:false}};},
+    async execute(command){
+     if(command.type!=='turn.start') return {ok:true,value:{}};
+     commands.push(command);const turnId=command.turnId,n=commands.length;
+     const ref={harnessId:'pi',nativeSessionId:'native-pi',nativeTurnKey:`prompt.${n}`,formatVersion:1};
+     emit({type:'turn.started',turnId,nativeTurnRef:ref});
+     finish=()=>emit({type:'turn.completed',turnId,nativeTurnRef:ref,outcome:{status:'succeeded'}});
+     if(n>1) finish();
+     return {ok:true,value:{turnId}};
+    },async close(){channel.end();}}};
+  }};
+  const runner=new DshRunner(ctx,bindings,{pi:adapter});
+  ctx.on('agent/pre-step',async payload=>{await runner.run(payload,await bindings.read(id));return {kind:'enter',messages:[]};});
+  ctx.on('agent/inbox/inserted',({agent})=>{runner.drainSteering(agent);});
+  await ctx.plugin(Loop,{agents:[]});
+  await bindings.write({version:1,sessionId:id,harness:'pi',cwd:root,locked:true});
+  const {agent}=await ctx.agents.create({agentOptions:{provider:'fixture',model:'fixture'},sessionId:id,meta:{cwd:root}});
+  agent.followup(createUserMessage({content:[{type:'text',text:'dispatch teammates'}],source:{kind:'user'}}));
+  const deadline=Date.now()+5000;
+  while(commands.length<1){assert.ok(Date.now()<deadline,'第一轮没有开始');await new Promise(resolve=>setTimeout(resolve,5));}
+  agent.steer(createUserMessage({content:[{type:'text',text:'teammate done'}],source:{kind:'user'}}));
+  while(commands.length<2){assert.ok(Date.now()<deadline,'未支持的插入没有改在下一轮发送');await new Promise(resolve=>setTimeout(resolve,5));}
+  await agent.whenIdle();
+  assert.match(JSON.stringify(commands[1].input),/teammate done/);
+  assert.equal((await bindings.read(id)).pending,undefined,'会话没有暂停');
+ }finally{await ctx.fiber.dispose();await rm(root,{recursive:true,force:true});}
+});

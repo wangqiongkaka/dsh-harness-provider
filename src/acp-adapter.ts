@@ -134,7 +134,8 @@ const failed = <T>(code: HarnessError['code'], message: string, retryable = fals
 function toError(cause: unknown, fallback: string): HarnessError {
   if (cause instanceof RequestError) {
     const detail = cause.data === undefined ? '' : ` ${JSON.stringify(cause.data).slice(0, 500)}`;
-    return error(cause.code === -32000 ? 'authenticationRequired' : 'nativeFailure', `${cause.message || fallback}${detail}`, cause.code === -32000);
+    const code = cause.code === -32000 ? 'authenticationRequired' : cause.code === -32601 ? 'unsupported' : 'nativeFailure';
+    return error(code, `${cause.message || fallback}${detail}`, cause.code === -32000);
   }
   const known = record(cause);
   if (typeof known.code === 'string' && typeof known.message === 'string') return error(known.code as HarnessError['code'], known.message);
@@ -948,6 +949,7 @@ class AcpSession implements HarnessSession {
   readonly harnessId: HarnessId;
   capabilities: HarnessSessionCapabilities;
   readonly initialUsage: HostUsage | null;
+  readonly steer?: (input: HostInput[]) => Promise<HarnessResult<{ accepted: true }>>;
   readonly #channel = new HarnessOutputChannel<HarnessOutput>();
   readonly outputs = this.#channel.outputs;
   readonly #transcript: Transcript;
@@ -998,6 +1000,7 @@ class AcpSession implements HarnessSession {
     this.#requestedThinking = options.input.thinkingOptionId;
     this.#commands = commands;
     this.capabilities = capabilitiesOf(process_.initialized.agentCapabilities, catalogs, options.profile);
+    if (record(record(process_.initialized._meta).steering).supported === true) this.steer = input => this.#steer(input);
     this.#titlePending = options.input.kind === 'create' && !!options.profile.titleCommand;
     this.#state = {
       nativeRef: nativeSessionRefSchema.parse({ harnessId: this.harnessId, nativeSessionId: sessionId, formatVersion: 1 }),
@@ -1181,7 +1184,7 @@ class AcpSession implements HarnessSession {
     } catch (cause) { return { ok: false, error: toError(cause, '无法创建原生会话分支') }; }
   }
 
-  async steer(input: HostInput[]): Promise<HarnessResult<{ accepted: true }>> {
+  async #steer(input: HostInput[]): Promise<HarnessResult<{ accepted: true }>> {
     if (!this.#active || this.#fault) return failed('invalidState', '当前没有可插入的原生轮次');
     try {
       const result = record(await request(this.#process, '_session/steering', { sessionId: this.#sessionId, prompt: blocksOf(input, this.#profile.kind === 'opencode') }));

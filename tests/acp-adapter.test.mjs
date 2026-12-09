@@ -44,7 +44,7 @@ const update = (update) => ctx.notify('session/update', { sessionId, update });
 const commands = () => update({ sessionUpdate: 'available_commands_update', availableCommands: [{ name: '$probe-skill', description: 'probe', input: null }, { name: 'status', description: 'Show status', input: { hint: 'none' } }] });
 let counter = 0;
 const app = agent({ name: 'peer' })
-  .onRequest('initialize', ({ params, client }) => { ctx = client; note({ initialize: params.clientCapabilities, instructions: process.env.PEER_INSTRUCTIONS ?? null }); return { protocolVersion: 1, agentCapabilities: { loadSession: true, promptCapabilities: { image: true }, sessionCapabilities: { fork: {}, resume: {}, close: {} } }, authMethods: [], _meta: { steering: { supported: true } } }; })
+  .onRequest('initialize', ({ params, client }) => { ctx = client; note({ initialize: params.clientCapabilities, instructions: process.env.PEER_INSTRUCTIONS ?? null }); return { protocolVersion: 1, agentCapabilities: { loadSession: true, promptCapabilities: { image: true }, sessionCapabilities: { fork: {}, resume: {}, close: {} } }, authMethods: [], ...(process.env.NO_STEERING ? {} : { _meta: { steering: { supported: true } } }) }; })
   .onRequest('session/new', async ({ params, client }) => { ctx = client; note({ new: params }); setTimeout(commands, 10);
     if (process.env.DELAY_MODELS) {
       setTimeout(() => update({sessionUpdate: 'config_option_update', configOptions: options()}), 80);
@@ -1546,4 +1546,13 @@ test('Antigravity 用量窗口保留分组并转换剩余比例', async () => {
   assert.equal(account.credits.periodType, 'seven_day');
   assert.deepEqual(account.credits.productUsage, [{product:'Claude and GPT models · Five Hour Limit', usagePercent:0, resetsAt:stamp}]);
   assert.equal(parse('login required'), null);
+});
+
+test('未声明 steering 能力的 ACP 适配器不暴露 steer，避免 Pi 等 Harness 在中途消息到达时触发未确认暂停', async () => {
+  const f = await fixture();
+  const adapter = new AcpAdapter({ profile: { ...f.profile, harnessId: 'pi' }, environment: { NO_STEERING: '1' } });
+  try {
+    const session = value(await adapter.open({ kind: 'create', cwd: f.root, permissionModeId: 'agent' }));
+    assert.equal(session.steer, undefined);
+  } finally { await adapter.close(); await f.close(); }
 });

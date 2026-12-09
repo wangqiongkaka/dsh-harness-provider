@@ -201,8 +201,8 @@ export class DshRunner {
         agent.session.append('user/message', message, { surfaceOp: 'append' });
         await this.ctx.sessions.flush(agent.session);
         const result = await live.session.steer!(input);
-        if (!result.ok && result.error.code === 'invalidState') {
-          // The native turn had already ended and took nothing; the message starts the next turn instead of pausing this one.
+        if (!result.ok && (result.error.code === 'invalidState' || result.error.code === 'unsupported')) {
+          // The native turn took nothing (already ended, or adapter does not support mid-turn steering); queue for the next turn.
           this.resent.add(message.id);
           live.steerMessages = live.steerMessages?.filter(entry => entry !== message);
           // Once idle: a wake sent while the ending turn is settling would be dropped by the host loop.
