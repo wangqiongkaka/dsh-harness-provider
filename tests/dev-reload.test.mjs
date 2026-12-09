@@ -9,7 +9,8 @@ test('dev:reload publishes what a DSH profile loads, the entry last', async () =
   const live = await mkdtemp(join(tmpdir(), 'dsh-harness-live-'));
   try {
     execFileSync(process.execPath, ['scripts/dev-reload.mjs'], { env: { ...process.env, DSH_PLUGIN_LIVE: live }, stdio: 'pipe' });
-    const others = ['package.json', 'cordis.patch.yml', 'dist/client.js', 'dist/delegate-cli.mjs', 'dist/codex-acp.mjs', 'dist/claude-agent-acp.mjs'];
+    const bundled = [...new Set([...(await readFile('src/acp-profiles.ts', 'utf8')).matchAll(/bundled\('([^']+)'\)/g)].map(match => `dist/${match[1]}`))];
+    const others = [...new Set(['package.json', 'cordis.patch.yml', 'dist/client.js', 'dist/delegate-cli.mjs', ...bundled])];
     for (const file of [...others, 'dist/dsh.js']) assert.deepEqual(await readFile(join(live, file)), await readFile(file), file);
     // DSH reloads when the entry changes, so the programs the entry spawns must be written before it.
     const written = async file => (await stat(join(live, file), { bigint: true })).ctimeNs;
