@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type ComponentType, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type ComponentType, type CSSProperties, type ReactNode } from 'react';
 import { BUILTIN_EXTERNAL_HARNESSES, HARNESS_SELECTION_PATTERN, isFullAccessOnly, supportsModelConfig, type HarnessMeta, type ModelStatus } from './contracts.js';
 import { createPortal } from 'react-dom';
 import { Button, IconInfoOutlineRegular, Switch, Tag, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives';
@@ -1085,6 +1085,132 @@ function SessionRecovery({ sessionId, recover, running, onChange }: {
   </span>;
 }
 
+type ModalSelectOption = { value: string; label: string; hint?: string; icon?: ReactNode };
+/** Modal dropdown using the project's `.hp-menu` + `Option` surface, portaled above the modal so long lists never clip. */
+function ModalSelect({ value, options, label, disabled = false, onChange }: {
+  value: string;
+  options: ModalSelectOption[];
+  label: string;
+  disabled?: boolean;
+  onChange: (value: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [pos, setPos] = useState<CSSProperties>();
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const scrolledRef = useRef(false);
+  const close = useCallback(() => setOpen(false), []);
+
+  useEffect(() => { if (disabled) setOpen(false); }, [disabled]);
+  useEffect(() => { if (!open) { scrolledRef.current = false; setPos(undefined); } }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target;
+      if (target instanceof Node && (triggerRef.current?.contains(target) || menuRef.current?.contains(target))) return;
+      close();
+      // Clicking the modal backdrop while the menu is open should only close the menu, not dismiss the whole dialog.
+      if (target instanceof HTMLElement && target.classList.contains('hp-dispatch-backdrop')) {
+        let timer = 0;
+        const eatClick = (clickEvent: MouseEvent) => {
+          window.clearTimeout(timer);
+          if (clickEvent.target instanceof HTMLElement && clickEvent.target.classList.contains('hp-dispatch-backdrop')) {
+            clickEvent.preventDefault();
+            clickEvent.stopPropagation();
+          }
+        };
+        document.addEventListener('click', eatClick, { capture: true, once: true });
+        timer = window.setTimeout(() => document.removeEventListener('click', eatClick, true), 400);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      close();
+      triggerRef.current?.focus();
+    };
+    document.addEventListener('pointerdown', onPointerDown, true);
+    document.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown, true);
+      document.removeEventListener('keydown', onKeyDown, true);
+    };
+  }, [open, close]);
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    const GAP = 4, MARGIN = 12, MAX_H = 320;
+    const place = () => {
+      const trigger = triggerRef.current;
+      if (!trigger) return;
+      const rect = trigger.getBoundingClientRect();
+      const vw = document.documentElement.clientWidth || window.innerWidth;
+      const vh = document.documentElement.clientHeight || window.innerHeight;
+      if (rect.bottom < 0 || rect.top > vh) { close(); return; }
+      const width = Math.min(Math.max(rect.width, 160), vw - MARGIN * 2);
+      const left = Math.min(Math.max(MARGIN, rect.left), Math.max(MARGIN, vw - width - MARGIN));
+      const below = vh - rect.bottom - GAP - MARGIN;
+      const above = rect.top - GAP - MARGIN;
+      const openAbove = below < 200 && above > below;
+      const maxHeight = Math.max(100, Math.min(MAX_H, openAbove ? above : below));
+      setPos(openAbove
+        ? { position: 'fixed', left, width, bottom: vh - rect.top + GAP, top: 'auto', maxHeight }
+        : { position: 'fixed', left, width, top: rect.bottom + GAP, bottom: 'auto', maxHeight });
+    };
+    place();
+    const onScroll = (event: Event) => {
+      if (event.target instanceof Node && menuRef.current?.contains(event.target)) return;
+      place();
+    };
+    window.addEventListener('resize', place);
+    document.addEventListener('scroll', onScroll, true);
+    return () => {
+      window.removeEventListener('resize', place);
+      document.removeEventListener('scroll', onScroll, true);
+    };
+  }, [open, close]);
+
+  useLayoutEffect(() => {
+    if (!open || !pos || scrolledRef.current) return;
+    scrolledRef.current = true;
+    menuRef.current?.querySelector<HTMLElement>('[aria-checked="true"]')?.scrollIntoView({ block: 'nearest' });
+  }, [open, pos]);
+
+  const selected = options.find(option => option.value === value);
+  const focusItem = (step: number) => {
+    const items = [...(menuRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]:not(:disabled)') ?? [])];
+    if (!items.length) return;
+    const current = items.indexOf(document.activeElement as HTMLButtonElement);
+    const next = current < 0 ? (step > 0 ? 0 : items.length - 1) : (current + step + items.length) % items.length;
+    items[next]?.focus();
+  };
+
+  return <div className="hp-dispatch-select-wrap">
+    <button ref={triggerRef} type="button" className="hp-dispatch-select" aria-label={label} aria-haspopup="menu" aria-expanded={open}
+      disabled={disabled} onClick={() => setOpen(v => !v)}
+      onKeyDown={event => {
+        if (event.key === 'ArrowDown' || event.key === 'ArrowUp') { event.preventDefault(); setOpen(true); }
+      }}>
+      {selected?.icon && <span className="hp-option-icon">{selected.icon}</span>}
+      <span className="hp-dispatch-select-label">{selected?.label ?? value}</span>
+      <Chevron open={open} />
+    </button>
+    {open && createPortal(<div ref={menuRef} className="hp-menu hp-dispatch-menu" role="menu" aria-label={label} style={pos}
+      onKeyDown={event => {
+        if (event.key === 'ArrowDown') { event.preventDefault(); focusItem(1); }
+        else if (event.key === 'ArrowUp') { event.preventDefault(); focusItem(-1); }
+        else if (event.key === 'Home') { event.preventDefault(); menuRef.current?.querySelector<HTMLButtonElement>('[role="menuitemradio"]:not(:disabled)')?.focus(); }
+        else if (event.key === 'End') { event.preventDefault(); const items = menuRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]:not(:disabled)'); items?.[items.length - 1]?.focus(); }
+      }}>
+      {options.map(option => <Option key={option.value} icon={option.icon} label={option.label} hint={option.hint}
+        selected={option.value === value}
+        onClick={() => { close(); if (option.value !== value) onChange(option.value); }} />)}
+    </div>, document.body)}
+  </div>;
+}
+
 export type DispatchConfirmInjected = {
   subscribe(listener: (pending: PendingDispatch) => void): () => void;
   loadModels(harness: State['harness']): Promise<Models>;
@@ -1210,14 +1336,16 @@ export function ForkDialogOverlay({ subscribe, close, loadState, loadWorkspaces,
         <button type="button" className="hp-rewind-close" disabled={busy} aria-label={t('editCancel')} onClick={close}>×</button>
       </div>
       {workspaces.length > 0 && <div className="hp-dispatch-section">
-        <label className="hp-dispatch-field">
+        <div className="hp-dispatch-field">
           <span className="hp-dispatch-label">{t('forkDialogWorkspace')}</span>
-          <select className="hp-dispatch-select" aria-label={t('forkDialogWorkspace')} disabled={busy || loading} value={workspaceId} onChange={event => setWorkspaceId(event.target.value)}>
-            {workspaces.map(item => <option key={item.id} value={item.id}>
-              {item.current ? `${item.title} (${t('forkDialogCurrent')})` : item.title}
-            </option>)}
-          </select>
-        </label>
+          <ModalSelect label={t('forkDialogWorkspace')} disabled={busy || loading} value={workspaceId}
+            options={workspaces.map(item => ({
+              value: item.id,
+              label: item.current ? `${item.title} (${t('forkDialogCurrent')})` : item.title,
+              hint: projectPlace(item),
+            }))}
+            onChange={setWorkspaceId} />
+        </div>
         {selectedWorkspace && <div className="hp-dispatch-cwd" title={selectedWorkspace.path}>{shortPath(selectedWorkspace.path)}</div>}
       </div>}
       <div className="hp-dispatch-section">
@@ -1368,35 +1496,40 @@ export function DispatchConfirmOverlay({ subscribe, loadModels, answer, t }: Inj
         </div>
       </div>
       <div className="hp-dispatch-grid">
-        <label className="hp-dispatch-field hp-dispatch-field-full">
+        <div className="hp-dispatch-field hp-dispatch-field-full">
           <span className="hp-dispatch-label">{t('menuModel')}</span>
-          <select className="hp-dispatch-select" disabled={busy} value={model} onChange={event => {
-            const nextModel = event.target.value;
-            setModel(nextModel);
-            const target = models.find(entry => entry.id === nextModel);
-            if (thinking && target?.thinkingOptionIds && !target.thinkingOptionIds.includes(thinking)) setThinking('');
-          }}>
-            <option value="">{defaultModelLabel ? t('dispatchConfirmDefaultWith', { value: defaultModelLabel }) : t('dispatchConfirmDefault')}</option>
-            {model && !models.some(entry => entry.id === model) && <option value={model}>{model}</option>}
-            {models.map(entry => <option key={entry.id} value={entry.id}>{entry.label}</option>)}
-          </select>
-        </label>
-        <label className="hp-dispatch-field">
+          <ModalSelect label={t('menuModel')} disabled={busy} value={model}
+            options={[
+              { value: '', label: defaultModelLabel ? t('dispatchConfirmDefaultWith', { value: defaultModelLabel }) : t('dispatchConfirmDefault') },
+              ...(model && !models.some(entry => entry.id === model) ? [{ value: model, label: model }] : []),
+              ...models.map(entry => ({ value: entry.id, label: entry.label })),
+            ]}
+            onChange={nextModel => {
+              setModel(nextModel);
+              const target = models.find(entry => entry.id === nextModel);
+              if (thinking && target?.thinkingOptionIds && !target.thinkingOptionIds.includes(thinking)) setThinking('');
+            }} />
+        </div>
+        <div className="hp-dispatch-field">
           <span className="hp-dispatch-label">{t('menuEffort')}</span>
-          <select className="hp-dispatch-select" disabled={busy || (!!catalog && efforts.length === 0 && !thinking)} value={thinking} onChange={event => setThinking(event.target.value)}>
-            <option value="">{defaultEffortLabel ? t('dispatchConfirmDefaultWith', { value: defaultEffortLabel }) : t('dispatchConfirmDefault')}</option>
-            {thinking && !efforts.some(option => option.id === thinking) && <option value={thinking}>{effortLabel(t, thinking, thinking)}</option>}
-            {efforts.map(option => <option key={option.id} value={option.id}>{effortLabel(t, option.id, option.label)}</option>)}
-          </select>
-        </label>
-        <label className="hp-dispatch-field">
+          <ModalSelect label={t('menuEffort')} disabled={busy || (!!catalog && efforts.length === 0 && !thinking)} value={thinking}
+            options={[
+              { value: '', label: defaultEffortLabel ? t('dispatchConfirmDefaultWith', { value: defaultEffortLabel }) : t('dispatchConfirmDefault') },
+              ...(thinking && !efforts.some(option => option.id === thinking) ? [{ value: thinking, label: effortLabel(t, thinking, thinking) }] : []),
+              ...efforts.map(option => ({ value: option.id, label: effortLabel(t, option.id, option.label) })),
+            ]}
+            onChange={setThinking} />
+        </div>
+        <div className="hp-dispatch-field">
           <span className="hp-dispatch-label">{t('menuPermission')}</span>
-          <select className="hp-dispatch-select" disabled={busy || (!!catalog && modes.length <= 1 && !permission)} value={permission} onChange={event => setPermission(event.target.value)}>
-            <option value="">{defaultPermissionLabel ? t('dispatchConfirmDefaultWith', { value: defaultPermissionLabel }) : t('dispatchConfirmDefault')}</option>
-            {permission && !modes.some(mode => mode.id === permission) && <option value={permission}>{permissionName(permission, permission)}</option>}
-            {modes.map(mode => <option key={mode.id} value={mode.id}>{permissionName(mode.id, mode.label)}</option>)}
-          </select>
-        </label>
+          <ModalSelect label={t('menuPermission')} disabled={busy || (!!catalog && modes.length <= 1 && !permission)} value={permission}
+            options={[
+              { value: '', label: defaultPermissionLabel ? t('dispatchConfirmDefaultWith', { value: defaultPermissionLabel }) : t('dispatchConfirmDefault') },
+              ...(permission && !modes.some(mode => mode.id === permission) ? [{ value: permission, label: permissionName(permission, permission), icon: <Shield kind={shieldKind(permission, false)} /> }] : []),
+              ...modes.map(mode => ({ value: mode.id, label: permissionName(mode.id, mode.label), icon: <Shield kind={shieldKind(mode.id, mode.dangerous)} /> })),
+            ]}
+            onChange={setPermission} />
+        </div>
       </div>
       {loadingCatalog && <div className="hp-rewind-hint" role="status"><span className="hp-spinner" style={{ marginRight: 6, verticalAlign: '-2px' }} aria-hidden />{t('dispatchConfirmLoadingModels')}</div>}
       {showWorktree && <div className="hp-dispatch-section">
@@ -2341,8 +2474,17 @@ ${nativeContextColors}
 .hp-dispatch-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
 .hp-dispatch-field{display:flex;flex-direction:column;gap:4px;min-width:0}
 .hp-dispatch-field-full{grid-column:1 / -1}
-.hp-dispatch-select{box-sizing:border-box;width:100%;height:34px;padding:0 10px;border:1px solid var(--dsw-alias-border-l2);border-radius:9px;background:var(--dsw-specific-input-major,var(--dsw-alias-bg-layer-3,#2b2c30));color:var(--dsw-alias-label-primary);font:inherit;font-size:13px;outline:none}
-.hp-dispatch-select:focus{border-color:var(--dsw-alias-brand-primary,#4D6BFE)}
+.hp-dispatch-select-wrap{position:relative;display:flex;width:100%;min-width:0}
+.hp-dispatch-select{box-sizing:border-box;display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;height:34px;padding:0 10px;border:1px solid var(--dsw-alias-border-l2);border-radius:9px;background:var(--dsw-specific-input-major,var(--dsw-alias-bg-layer-3,#2b2c30));color:var(--dsw-alias-label-primary);font:inherit;font-size:13px;text-align:left;outline:none;cursor:pointer;transition:border-color 120ms ease,background-color 120ms ease}
+.hp-dispatch-select:hover:not(:disabled),.hp-dispatch-select[aria-expanded='true']{border-color:var(--dsw-alias-border-l3);background:var(--dsw-alias-interactive-bg-hover-solid,var(--dsw-specific-input-major,var(--dsw-alias-bg-layer-3,#2b2c30)))}
+.hp-dispatch-select:focus-visible{border-color:var(--dsw-alias-brand-primary,#4D6BFE)}
+.hp-dispatch-select:disabled{opacity:.5;cursor:not-allowed}
+.hp-dispatch-select-label{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.hp-dispatch-menu{position:fixed;z-index:1100;bottom:auto;left:auto;min-width:0;max-width:none;border:1px solid var(--dsw-alias-border-l2);border-radius:12px;--dsh-scrollbar-thumb:var(--dsw-alias-scrollbar-bg-l2);--dsh-scrollbar-thumb-hover:var(--dsw-alias-scrollbar-hover-l2)}
+.hp-dispatch-menu .hp-option{min-height:32px;padding:5px 8px;border-radius:8px}
+.hp-dispatch-menu .hp-option-name{font-size:13px;line-height:20px;font-weight:400}
+.hp-dispatch-menu .hp-option[aria-checked='true'] .hp-option-name{font-weight:500}
+.hp-dispatch-menu .hp-option-hint{font-size:11.5px;line-height:16px}
 .hp-dispatch-seg{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
 .hp-dispatch-seg button{height:34px;padding:0 10px;border:1px solid var(--dsw-alias-border-l2);border-radius:9px;background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:12.5px;cursor:pointer;transition:border-color 120ms ease,background-color 120ms ease,color 120ms ease}
 .hp-dispatch-seg button:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}
@@ -2419,7 +2561,7 @@ ${nativeContextColors}
 /* Phone (host settings breakpoint): the group nav sticks to the top of the host's scrolling options pane (bg-layer-2) so jumps stay reachable on the long page. */
 @media(max-width:767px){.hp-set-builtin-edit:has(input+.hp-anchor){flex-wrap:wrap}.hp-set-builtin input+.hp-anchor{order:1;flex-basis:100%}.hp-set-nav{position:sticky;top:0;z-index:2;margin:-4px 0 -8px;padding:8px 0;background:var(--dsw-alias-bg-layer-2)}.hp-set-group{scroll-margin-top:72px}}
 /* Touch: 44px targets, and 16px fields so iOS does not zoom on focus (host Input does the same). */
-@media(pointer:coarse){.hp-set-nav button,.hp-set-control .hp-dispatch .hp-chip,.hp-set-select,.hp-set-unit,.hp-set-control .hp-set-builtin input{height:44px}.hp-set-menu .hp-option{min-height:44px}.hp-set-control input,.hp-set-control textarea,.hp-set-select{font-size:16px}.hp-set-control textarea{line-height:24px}.hp-set-reset::before{content:'';position:absolute;inset:-12px -6px}}
+@media(pointer:coarse){.hp-set-nav button,.hp-set-control .hp-dispatch .hp-chip,.hp-set-select,.hp-set-unit,.hp-set-control .hp-set-builtin input,.hp-dispatch-select{height:44px}.hp-set-menu .hp-option,.hp-dispatch-menu .hp-option{min-height:44px}.hp-set-control input,.hp-set-control textarea,.hp-set-select,.hp-dispatch-select{font-size:16px}.hp-set-control textarea{line-height:24px}.hp-set-reset::before{content:'';position:absolute;inset:-12px -6px}}
 @media(prefers-reduced-motion:reduce){.hp-switch-thumb{transition:none}}
 `;
 
