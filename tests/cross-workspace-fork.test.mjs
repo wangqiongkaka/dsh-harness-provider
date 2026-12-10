@@ -125,7 +125,22 @@ test('后端 harness.fork 支持跨工作区、仅带本轮上下文、切换 Ha
     progressFeedbackText: '', acpStderr: false, builtinHarnesses: {}, customHarnessOverrides: {},
   });
 
-  const service = new HarnessService(ctx, root, { codex: stubAdapter, 'claude-code': stubAdapter }, settings);
+  let service;
+  ctx.plugin({
+    name: 'host-loader',
+    inject: ['sessionController', 'sessions', 'agents', 'typert'],
+    apply(loaderCtx) {
+      loaderCtx.plugin({
+        name: 'harness-cross-fork-test',
+        inject: ['sessionController', 'sessions', 'agents', 'typert'],
+        apply(pluginCtx) {
+          service = new HarnessService(pluginCtx, root, { codex: stubAdapter, 'claude-code': stubAdapter }, settings);
+        },
+      });
+    },
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(service, 'HarnessService should mount inside a nested plugin context');
   try {
     // Seed source binding as Codex in ws-a
     await service.bindings.write({
@@ -215,6 +230,128 @@ test('后端 harness.fork 支持跨工作区、仅带本轮上下文、切换 Ha
   } finally {
     await ctx.fiber.dispose();
     await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('真实宿主全栈（SQLite 持久化 + WorkspaceRegistry + AgentLoop + 两层嵌套插件）下跨工作区分支与插件卸载后存活', async () => {
+  const [
+    { realpath },
+    { default: Storage },
+    storageJson,
+    storageDomain,
+    { default: SessionStore, SessionId },
+    { createUserMessage, createAssistantMessage },
+    { SessionProjectionRegistry },
+    sqlitePersistence,
+    { AgentRegistry },
+    { AgentLoop },
+    { default: WorkspaceRegistry },
+  ] = await Promise.all([
+    import('node:fs/promises'),
+    import('@deepseek-ai/dsh-storage'),
+    import('@deepseek-ai/dsh-storage-json'),
+    import('@deepseek-ai/dsh-storage-domain'),
+    import('@deepseek-ai/dsh-session'),
+    import('@deepseek-ai/dsh-llm'),
+    import('@deepseek-ai/dsh-session-projection'),
+    import('@deepseek-ai/dsh-session-persistence-sqlite'),
+    import('@deepseek-ai/dsh-agent'),
+    import('@deepseek-ai/dsh-agent-loop'),
+    import('@deepseek-ai/dsh-workspace'),
+  ]);
+
+  const rootDir = await mkdtemp(join(tmpdir(), 'dsh-real-cross-fork-'));
+  const wsADir = await realpath(await mkdir(join(rootDir, 'work'), { recursive: true }).then(() => join(rootDir, 'work')));
+  const wsBDir = await realpath(await mkdir(join(rootDir, 'life'), { recursive: true }).then(() => join(rootDir, 'life')));
+  const ctx = new Context();
+  try {
+    ctx.provide('typert', { register: () => () => {} });
+    ctx.provide('llm', { complete: async () => { throw new Error('unused'); } });
+    ctx.provide('tools', { list: () => [], definitions: () => [] });
+    ctx.provide('systemPrompt', { assemble: async () => ({ messages: [] }), context: () => () => {}, variable: () => () => {} });
+    await ctx.plugin(Storage);
+    await ctx.plugin(storageJson, { root: join(rootDir, 'data') });
+    await ctx.plugin(storageDomain, { backend: 'json', routes: {} });
+    await ctx.plugin(SessionStore);
+    await ctx.plugin(SessionProjectionRegistry);
+    await ctx.plugin(sqlitePersistence, { root: join(rootDir, 'sessions') });
+    await ctx.plugin(AgentRegistry);
+    await ctx.plugin(AgentLoop, {});
+    await ctx.plugin(WorkspaceRegistry, {});
+    await new Promise(r => setTimeout(r, 150));
+
+    const wsA = await ctx.workspaceRegistry.create(wsADir, 'work');
+    const wsB = await ctx.workspaceRegistry.create(wsBDir, 'life');
+    const srcId = SessionId('session-src-real-1');
+    const { agent: srcAgent } = await ctx.agents.create({
+      sessionId: srcId,
+      meta: { cwd: wsADir },
+      agentOptions: { provider: 'mock', model: 'mock' },
+    });
+    const modelSource = { kind: 'model', provider: 'mock', model: 'mock' };
+    srcAgent.session.append('turn/start', { turn: 1 });
+    srcAgent.session.append('user/message', createUserMessage({ content: [{ type: 'text', text: '第一轮' }], source: { kind: 'user' } }), { surfaceOp: 'append' });
+    srcAgent.session.append('assistant/message', { turn: 1, step: 1, stream: [], message: createAssistantMessage({ content: [{ type: 'text', text: '答复一' }], source: modelSource }) }, { surfaceOp: 'append' });
+    srcAgent.session.append('turn/end', { turn: 1, reason: { kind: 'stop' } });
+    srcAgent.session.append('turn/start', { turn: 2 });
+    srcAgent.session.append('user/message', createUserMessage({ content: [{ type: 'text', text: '第二轮' }], source: { kind: 'user' } }), { surfaceOp: 'append' });
+    srcAgent.session.append('assistant/message', { turn: 2, step: 1, stream: [], message: createAssistantMessage({ content: [{ type: 'text', text: '答复二' }], source: modelSource }) }, { surfaceOp: 'append' });
+    srcAgent.session.append('turn/end', { turn: 2, reason: { kind: 'stop' } });
+    await ctx.sessions.flush(srcAgent.session);
+    await wsA.attachSession(srcId);
+
+    ctx.provide('sessionController', {
+      prompt() {},
+      fork() { throw new Error('cross-workspace must not call sessionController.fork'); },
+      selectModel() {},
+      updateQueue() {},
+      async resolveAgent(id) { const a = ctx.agents.get(id); return a ? { agent: a } : { error: new Error('not found') }; },
+    });
+
+    let service, pluginFiber;
+    await ctx.plugin({
+      name: 'loader',
+      inject: ['sessionController', 'sessions', 'agents', 'typert'],
+      apply(loaderCtx) {
+        pluginFiber = loaderCtx.plugin({
+          name: 'harness-provider',
+          inject: ['sessionController', 'sessions', 'agents', 'typert'],
+          apply(pluginCtx) {
+            service = new HarnessService(pluginCtx, rootDir, {
+              codex: {
+                async open() { throw new Error('unused'); },
+                async inspect() { return { catalog: { models: [], thinkingOptions: [] }, skills: [] }; },
+                async close() {},
+              },
+            }, () => ({
+              defaultHarness: 'dsh', idleCloseSeconds: 600, branchContextChars: 40000, requestTimeoutSeconds: 30,
+              sessionLoadTimeoutSeconds: 30, toolOutputChars: 12000, catalogCacheSeconds: 60, quotaCacheSeconds: 60,
+              antigravityQuotaSeconds: 60, pluginCacheSeconds: 60, recoveryCheckSeconds: 30, progressFeedback: false,
+              progressFeedbackText: '', acpStderr: false, builtinHarnesses: {}, customHarnessOverrides: {},
+            }));
+          },
+        });
+      },
+    });
+    await new Promise(r => setTimeout(r, 150));
+    assert.ok(service);
+
+    const resCodex = await service.fork({ sessionId: srcId, atSeq: 7, workspaceId: wsB.id, scope: 'turn', harness: 'codex' });
+    assert.ok(wsB.sessionIds.includes(resCodex.sessionId));
+    assert.ok(!wsA.sessionIds.includes(resCodex.sessionId));
+    assert.equal(ctx.agents.get(resCodex.sessionId)?.session.header.cwd, wsBDir);
+    assert.equal((await ctx.sessionPersistence.stat(resCodex.sessionId))?.header.cwd, wsBDir);
+
+    const resDsh = await service.fork({ sessionId: srcId, atSeq: 7, workspaceId: wsB.id, scope: 'turn', harness: 'dsh' });
+    assert.ok(wsB.sessionIds.includes(resDsh.sessionId));
+    assert.equal((await ctx.sessionPersistence.stat(resDsh.sessionId))?.header.cwd, wsBDir);
+
+    await pluginFiber.dispose();
+    assert.ok(ctx.agents.get(resCodex.sessionId), '跨工作区分叉会话在插件重载后应继续存活');
+    assert.ok(ctx.agents.get(resDsh.sessionId), 'DSH 原生跨工作区分叉会话在插件重载后应继续存活');
+  } finally {
+    await ctx.fiber.dispose();
+    await rm(rootDir, { recursive: true, force: true });
   }
 });
 
