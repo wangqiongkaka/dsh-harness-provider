@@ -1238,9 +1238,7 @@ export class HarnessService extends TypertRemoteService {
     atSeq: number | undefined,
     targetWorkspace: { id: string; path: string; attachSession(id: SessionId): Promise<void> },
   ): Promise<{ sessionId: SessionId }> {
-    let rootFiber = this.ctx.fiber as { parent?: unknown; ctx?: Context } | undefined;
-    while (rootFiber?.parent) rootFiber = rootFiber.parent as { parent?: unknown; ctx?: Context };
-    const hostCtx = rootFiber?.ctx ?? this.ctx;
+    const hostCtx = (this.ctx as Context & { [Context.root]?: Context })[Context.root] ?? this.ctx;
     const hostAgents = (hostCtx.get('agents') ?? this.ctx.agents) as typeof this.ctx.agents & {
       create?: (options: Record<string, unknown>) => Promise<{ agent?: Agent; dispose?: () => Promise<void> }>;
     };
@@ -1261,28 +1259,32 @@ export class HarnessService extends TypertRemoteService {
       );
     }
     await this.ctx.sessions.flush(sourceAgent.session);
+    const stored = await (this.ctx.get('sessionPersistence') as { stat?(id: SessionId): Promise<{ eventCount?: number } | undefined> } | undefined)?.stat?.(sourceAgent.id).catch(() => undefined);
+    const endSeq = toOffset(Math.min(boundary + 1, stored?.eventCount ?? boundary + 1));
     const seed = buildForkSeed(events, boundary);
     const childId = brandString<SessionId>(`session-${randomUUID()}`);
     const defaults = this.ctx.get('agentDefaultModel')?.currentSelection?.();
     const presets = this.ctx.get('agentPresets') as {
-      presetForSession?(session: Agent['session']): string | undefined;
+      presetForSession?(session: Agent['session']): string | null | undefined;
       resolve?(id?: string): Promise<{ id: string }>;
       mount?(agentCtx: Context, id: string): Promise<void>;
     } | undefined;
-    const sourcePreset = presets?.presetForSession?.(sourceAgent.session) ?? sourceAgent.session.header.agentPreset;
+    const sourcePreset = (presets?.presetForSession?.(sourceAgent.session) ?? sourceAgent.session.header.agentPreset) || undefined;
     const resolvedPreset = presets?.resolve ? (await presets.resolve(sourcePreset)).id : sourcePreset;
     const targetCwd = await realpath(targetWorkspace.path).catch(() => targetWorkspace.path);
     const handle = await hostAgents.create({
       sessionId: childId,
       seed,
-      parentSource: { sessionId: sourceAgent.id, endSeq: toOffset(boundary + 1) },
+      parentSource: { sessionId: sourceAgent.id, endSeq },
       inheritedEventCount: toOffset(boundary + 1),
       meta: {
         cwd: targetCwd,
         isSeeded: true,
         ...(resolvedPreset === undefined ? {} : { agentPreset: resolvedPreset }),
       },
-      agentOptions: defaults ? { provider: defaults.provider, model: defaults.model } : {},
+      agentOptions: defaults
+        ? { provider: defaults.provider, model: defaults.model, ...(defaults.reasoningEffort ? { reasoningEffort: defaults.reasoningEffort } : {}) }
+        : {},
       setup: async (agentCtx: Context) => {
         (dshAgent as { installModelSelection?: (ctx: Context) => void }).installModelSelection?.(agentCtx);
         if (resolvedPreset !== undefined && presets?.mount) await presets.mount(agentCtx, resolvedPreset);
