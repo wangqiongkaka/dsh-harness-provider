@@ -292,14 +292,34 @@ createRoot(root).render(<App />);
     const dialog = page.getByRole('dialog', { name: '在新对话中分支' });
     await expect(dialog).toBeVisible();
 
-    // Verify defaults: current workspace, all context, current harness (Codex)
-    const wsSelect = dialog.getByLabel('目标工作区');
-    await expect(wsSelect).toHaveValue('ws-provider');
+    // Verify defaults: custom dropdown (no native <select>), current workspace, all context, current harness (Codex)
+    await expect(dialog.locator('select')).toHaveCount(0);
+    const wsTrigger = dialog.getByRole('button', { name: '目标工作区' });
+    await expect(wsTrigger).toHaveAttribute('aria-haspopup', 'menu');
+    await expect(wsTrigger).toHaveAttribute('aria-expanded', 'false');
+    await expect(wsTrigger).toContainText('dsh-harness-provider (当前)');
     await expect(dialog.getByRole('button', { name: '全部上下文' })).toHaveAttribute('aria-pressed', 'true');
     await expect(dialog.getByRole('button', { name: /Codex/ })).toHaveAttribute('aria-pressed', 'true');
 
-    // Switch to another workspace, single-turn context, and Claude Code
-    await wsSelect.selectOption('ws-superagent');
+    // Open menu, verify width aligns with trigger, press Escape -> closes menu only without dismissing the fork dialog
+    await wsTrigger.click();
+    const wsMenu = page.getByRole('menu', { name: '目标工作区' });
+    await expect(wsMenu).toBeVisible();
+    await expect(wsTrigger).toHaveAttribute('aria-expanded', 'true');
+    const [triggerBox, menuBox] = await Promise.all([wsTrigger.boundingBox(), wsMenu.boundingBox()]);
+    assert.ok(triggerBox && menuBox && Math.abs(menuBox.width - triggerBox.width) <= 2,
+      `menu width ${menuBox?.width} should match trigger width ${triggerBox?.width}`);
+    await expect(wsMenu.getByRole('menuitemradio', { name: /dsh-harness-provider \(当前\)/ })).toHaveAttribute('aria-checked', 'true');
+    await page.keyboard.press('Escape');
+    await expect(wsMenu).toBeHidden();
+    await expect(dialog).toBeVisible();
+
+    // Switch to another workspace via custom menu, single-turn context, and Claude Code
+    await wsTrigger.click();
+    await expect(wsMenu).toBeVisible();
+    await wsMenu.getByRole('menuitemradio', { name: /dsh-superagent/ }).click();
+    await expect(wsMenu).toBeHidden();
+    await expect(wsTrigger).toContainText('dsh-superagent');
     await dialog.getByRole('button', { name: '仅当前轮次' }).click();
     await expect(dialog.getByText('仅带入本轮的提问与助手回复，不带更早的历史')).toBeVisible();
     await dialog.getByRole('button', { name: /Claude Code/ }).click();

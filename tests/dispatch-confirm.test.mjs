@@ -202,25 +202,31 @@ window.pushDispatch = item => { latest = item; emit?.(item); };`,
     const dialog = page.getByRole('dialog', { name: '确认派出队友' });
     await expect(dialog).toBeVisible();
     await expect(dialog).toContainText('frontend-dev');
-    // 默认预填后台配置的 Codex 模型、强度和权限
-    const selects = dialog.locator('select');
-    await expect(selects.nth(0)).toHaveValue('gpt-5.4');
-    await expect(selects.nth(1)).toHaveValue('high');
-    await expect(selects.nth(2)).toHaveValue('agent-full-access');
+    // 默认预填后台配置的 Codex 模型、强度和权限，均使用项目统一的自定义下拉框而非原生 <select>
+    await expect(dialog.locator('select')).toHaveCount(0);
+    const modelBtn = dialog.getByRole('button', { name: '模型' });
+    const effortBtn = dialog.getByRole('button', { name: '强度' });
+    const permBtn = dialog.getByRole('button', { name: '权限' });
+    await expect(modelBtn).toContainText('GPT-5.4');
+    await expect(effortBtn).toContainText('高');
+    await expect(permBtn).toContainText('完全权限');
     await page.waitForTimeout(160);
     await mkdir('.cache', { recursive: true });
     await page.screenshot({ path: resolve('.cache/dispatch-confirm-desktop.png') });
 
     // 切换到 Claude Code，自动切换为 Claude Code 的后台默认配置
     await dialog.getByRole('button', { name: /Claude Code/ }).click();
-    await expect(selects.nth(0)).toHaveValue('claude-sonnet-4-6');
-    await expect(selects.nth(1)).toHaveValue('medium');
-    await expect(selects.nth(2)).toHaveValue('acceptEdits');
+    await expect(modelBtn).toContainText('Claude Sonnet 4.6');
+    await expect(effortBtn).toContainText('中');
+    await expect(permBtn).toContainText('接受编辑');
 
-    // 修改模型、强度、权限并启用独立 worktree
-    await selects.nth(0).selectOption('claude-opus-4-6');
-    await selects.nth(1).selectOption('max');
-    await selects.nth(2).selectOption('bypassPermissions');
+    // 通过自定义下拉菜单修改模型、强度、权限并启用独立 worktree
+    await modelBtn.click();
+    await page.getByRole('menu', { name: '模型' }).getByRole('menuitemradio', { name: 'Claude Opus 4.6' }).click();
+    await effortBtn.click();
+    await page.getByRole('menu', { name: '强度' }).getByRole('menuitemradio', { name: '最大' }).click();
+    await permBtn.click();
+    await page.getByRole('menu', { name: '权限' }).getByRole('menuitemradio', { name: '完全权限' }).click();
     await dialog.getByRole('button', { name: '使用独立 worktree', exact: true }).click();
 
     // 手机端窄屏截图核对
