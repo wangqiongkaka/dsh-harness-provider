@@ -280,15 +280,18 @@ test('cold completion reads fail visibly and can retry without inventing a times
   render(sessions);
   click(host().querySelector('.hp-agents-tile[data-state="done"]'));
   await settle();
-  expect(host().querySelector('[role="alert"]').textContent).toContain('agents.completionsError');
+  const notice = host().querySelector('.hp-agents-list');
+  expect(notice.querySelector('[role="alert"]').textContent).toBe('任务完成记录读取失败');
+  expect(notice.querySelectorAll('button')).toHaveLength(1);
+  expect(notice.querySelector('button').textContent).toBe('重试');
   expect(host().querySelectorAll('[data-hp-agents-pick]')).toHaveLength(0);
   failRead = false;
-  click(host().querySelector('[role="alert"] button'));
+  click(notice.querySelector('button'));
   await settle();
   expect(host().querySelector('[role="alert"]')).toBeNull();
   expect(host().querySelector('.hp-agents-title').textContent).toBe('空闲');
   expect(refreshed).toEqual(['idle', 'idle']);
-}));
+}, { seed: () => { window.previewCopy = true; } }));
 
 test('one read covers every cold Session, quiet once completed rows are shown', () => inPage(async () => {
   column();
