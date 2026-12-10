@@ -221,6 +221,11 @@ export function nativeSubagent(child: { id: string; parentId: string | null; lab
     entries: entries.slice(-SUBAGENT_ENTRY_LIMIT) };
 }
 
+/** The application's root context: `ctx[Context.root]` since cordis 4.2, `ctx.root` before (desktop 0.2.2); each key throws on the other version. */
+export function rootContext(ctx: Context, key: PropertyKey = (Context as { root?: symbol }).root ?? 'root'): Context {
+  return (ctx as unknown as Record<PropertyKey, Context | undefined>)[key] ?? ctx;
+}
+
 export class HarnessService extends TypertRemoteService {
   readonly managedSessionOptionsVersion = 1;
 
@@ -1238,7 +1243,7 @@ export class HarnessService extends TypertRemoteService {
     atSeq: number | undefined,
     targetWorkspace: { id: string; path: string; attachSession(id: SessionId): Promise<void> },
   ): Promise<{ sessionId: SessionId }> {
-    const hostCtx = (this.ctx as Context & { [Context.root]?: Context })[Context.root] ?? this.ctx;
+    const hostCtx = rootContext(this.ctx);
     const hostAgents = (hostCtx.get('agents') ?? this.ctx.agents) as typeof this.ctx.agents & {
       create?: (options: Record<string, unknown>) => Promise<{ agent?: Agent; dispose?: () => Promise<void> }>;
     };

@@ -7,7 +7,7 @@ import { join, resolve } from 'node:path';
 import { build } from 'esbuild';
 import { chromium, expect } from '@playwright/test';
 import { Context } from '@deepseek-ai/cordis';
-import { HarnessService } from '../dist/dsh.js';
+import { HarnessService, rootContext } from '../dist/dsh.js';
 import { branchTranscript } from '../dist/branch-context.js';
 
 function makeSessionEvents() {
@@ -42,6 +42,13 @@ function makeFakeAgent(id, cwd, initialEvents) {
     },
   };
 }
+
+test('rootContext 兼容 cordis 4.1（ctx.root）与 4.2（ctx[Context.root]）', () => {
+  const root = {};
+  assert.equal(rootContext({ root }, 'root'), root); // 桌面版 0.2.2：没有 Context.root 符号
+  const ctx = new Context();
+  assert.equal(rootContext(ctx.extend()), ctx[Context.root]);
+});
 
 test('后端 harness.fork 支持跨工作区、仅带本轮上下文、切换 Harness 与清理前旧轮次降级承接', async () => {
   const root = await mkdtemp(join(tmpdir(), 'dsh-cross-fork-'));

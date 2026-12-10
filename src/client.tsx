@@ -1288,12 +1288,11 @@ export function ForkDialogOverlay({ subscribe, close, loadState, loadWorkspaces,
   const currentWorkspaceId = workspaces.find(w => w.current)?.id ?? '';
   const currentHarness = state?.harness ?? 'dsh';
   const selectedWorkspace = workspaces.find(w => w.id === workspaceId);
-  const harnessOptions: Array<{ id: State['harness']; label: string; kind: 'dsh' | 'codex' | 'claude-code' | 'antigravity' | 'pi' | 'opencode' }> = [
-    { id: 'dsh', label: t('native'), kind: 'dsh' },
-    ...(state?.harnessCatalog?.length
-      ? state.harnessCatalog.map(item => ({ id: item.id as State['harness'], label: item.label, kind: item.kind }))
-      : (state?.availableHarnesses ?? []).map(id => ({ id, label: harnessLabel(id), kind: harnessKind(id) ?? 'codex' }))),
-  ];
+  const harnessOptions: Array<{ id: State['harness']; label: string; kind: 'dsh' | 'codex' | 'claude-code' | 'antigravity' | 'pi' | 'opencode' }> = state?.harnessCatalog?.length
+    ? state.harnessCatalog.map(item => ({ id: item.id as State['harness'], label: item.label, kind: item.kind }))
+    : (state?.availableHarnesses ?? []).map(id => ({ id, label: harnessLabel(id), kind: harnessKind(id) ?? 'codex' }));
+  // The catalog usually lists DSH native itself; add it only when missing (e.g. hidden in settings).
+  if (!harnessOptions.some(item => item.id === 'dsh')) harnessOptions.unshift({ id: 'dsh', label: t('native'), kind: 'dsh' });
   if (currentHarness !== 'dsh' && !harnessOptions.some(item => item.id === currentHarness)) {
     harnessOptions.push({ id: currentHarness, label: harnessLabel(currentHarness), kind: harnessKind(currentHarness) ?? 'codex' });
   }
