@@ -125,6 +125,14 @@ export const rewindPreviewSchema = z.object({
   truncated: z.boolean(),
   turns: z.number().int(),
 });
+export const forkScopeSchema = z.enum(['all', 'turn']);
+export const forkRequest = address.extend({
+  atSeq: z.number().int().nonnegative().optional(),
+  workspaceId: z.string().min(1).optional(),
+  scope: forkScopeSchema.optional(),
+  harness: selection.optional(),
+});
+export const forkResultSchema = z.object({ sessionId: z.string() });
 export const recoveryRequest = address.extend({ action: z.enum(['check', 'unlock']) });
 export const recoverySchema = stateSchema.extend({ detail: z.string() });
 export const secretAnswerRequest = address.extend({ id: z.string().min(1), answers: z.record(z.string(), z.array(z.string().min(1).max(64_000))), cancelled: z.boolean().optional() });
@@ -184,7 +192,7 @@ export const descriptors: InvocationDescriptor[] = [
   ['models', modelsRequest, modelsSchema], ['dispatchModels', dispatchModelsRequest, modelsSchema], ['selectModel', modelRequest, stateSchema],
   ['selectThinking', thinkingRequest, stateSchema], ['selectPermission', permissionRequest, stateSchema], ['selectConfig', configRequest, stateSchema], ['linkProjects', linkRequest, stateSchema], ['directories', directoriesRequest, directoriesSchema],
   ['usage', address, usageSchema], ['harnesses', harnessesRequest, harnessesSchema], ['completions', harnessesRequest, completionsSchema], ['quota', quotaRequest, quotaSchema],
-  ['workspaces', address, workspacesSchema],
+  ['workspaces', address, workspacesSchema], ['fork', forkRequest, forkResultSchema],
   ['subagents', address, subagentsSchema], ['plugins', address, pluginsSchema], ['viewing', address, z.null()],
   ['subagentCleanup', address, subagentCleanupSchema], ['removeSubagents', removeSubagentsRequest, subagentCleanupSchema],
   ['readSettings', z.object({}).strict(), settingsViewSchema], ['updateSettings', updateSettingsRequest, settingsViewSchema],

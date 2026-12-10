@@ -57,6 +57,7 @@ type Api = {
   select(request: {sessionId: string; harness: State['harness']}): Promise<RemoteResult<State>>;
   models(request: {sessionId: string; harness?: Exclude<State['harness'], 'dsh'>; workspaceId?: string}): Promise<RemoteResult<Models>>;
   workspaces(request: {sessionId: string}): Promise<RemoteResult<Workspaces>>;
+  fork?(request: {sessionId: string; atSeq?: number; workspaceId?: string; scope?: 'all' | 'turn'; harness?: State['harness']}): Promise<RemoteResult<{sessionId: string}>>;
   selectModel(request: {sessionId: string; model: string}): Promise<RemoteResult<State>>;
   selectThinking(request: {sessionId: string; thinking: string}): Promise<RemoteResult<State>>;
   selectPermission(request: {sessionId: string; permission: string}): Promise<RemoteResult<State>>;
@@ -143,6 +144,12 @@ const zh = {
   dispatchConfirmDefault: '使用后台默认', dispatchConfirmDefaultWith: '使用默认 · {value}', dispatchConfirmDirectory: '工作目录',
   dispatchConfirmShared: '共用当前目录', dispatchConfirmWorktree: '使用独立 worktree', dispatchConfirmWorktreeHint: '独立 worktree 隔离修改，每轮结束后询问是否合并',
   dispatchConfirmHint: '已按后台默认配置预选，可直接确认或修改后派出', dispatchConfirmSubmit: '确认派出', dispatchConfirmSubmitting: '正在派出…', dispatchConfirmLoadingModels: '正在加载该 Harness 选项…',
+  forkDialogTitle: '在新对话中分支', forkDialogWorkspace: '目标工作区', forkDialogCurrent: '当前',
+  forkDialogScope: '上下文范围', forkDialogScopeAll: '全部上下文', forkDialogScopeTurn: '仅当前轮次',
+  forkDialogScopeAllHint: '带入至此轮的全部上下文（与默认分支行为一致）',
+  forkDialogScopeTurnHint: '仅带入本轮的提问与助手回复，不带更早的历史',
+  forkDialogHarness: '选择 Harness', forkDialogLoading: '正在读取工作区与 Harness 信息…',
+  forkDialogHint: '默认保持当前工作区、全部上下文与当前 Harness', forkDialogSubmit: '创建分支', forkDialogSubmitting: '正在创建…',
   'setting.progressFeedback': '注入进展反馈说明', 'setting.progressFeedback.hint': '要求外部 Harness（Codex、Claude Code、Antigravity、Pi、OpenCode）在执行过程中用中文汇报进展。',
   'setting.progressFeedbackText': '进展反馈说明', 'setting.progressFeedbackText.hint': '作为系统说明交给新启动的原生会话，不进入用户消息。',
   'setting.requestTimeoutSeconds': 'ACP 请求超时', 'setting.requestTimeoutSeconds.hint': '新建会话、切换模型等单次请求的等待上限，不限制对话轮次本身。',
@@ -219,6 +226,12 @@ const en: Record<keyof typeof zh,string> = {
   dispatchConfirmDefault:'Use configured default', dispatchConfirmDefaultWith:'Default · {value}', dispatchConfirmDirectory:'Working directory',
   dispatchConfirmShared:'Shared directory', dispatchConfirmWorktree:'Isolated worktree', dispatchConfirmWorktreeHint:'Changes stay isolated and prompt to merge after each turn',
   dispatchConfirmHint:'Prefilled with backend defaults; confirm as is or customize before dispatching', dispatchConfirmSubmit:'Dispatch', dispatchConfirmSubmitting:'Dispatching…', dispatchConfirmLoadingModels:'Loading Harness options…',
+  forkDialogTitle:'Branch into new conversation', forkDialogWorkspace:'Target workspace', forkDialogCurrent:'Current',
+  forkDialogScope:'Context scope', forkDialogScopeAll:'All context', forkDialogScopeTurn:'This turn only',
+  forkDialogScopeAllHint:'Carries all conversation context up through this turn (default behavior)',
+  forkDialogScopeTurnHint:'Carries only this turn\'s prompt and reply without earlier history',
+  forkDialogHarness:'Harness', forkDialogLoading:'Loading workspaces and Harnesses…',
+  forkDialogHint:'Defaults keep the current workspace, full context, and current Harness', forkDialogSubmit:'Create branch', forkDialogSubmitting:'Creating…',
   'setting.progressFeedback':'Progress feedback contract', 'setting.progressFeedback.hint':'Asks external Harnesses (Codex, Claude Code, Antigravity, Pi, OpenCode) to report progress in Chinese while they work.',
   'setting.progressFeedbackText':'Contract text', 'setting.progressFeedbackText.hint':'Given to newly started native sessions as system instructions, never as a user message.',
   'setting.requestTimeoutSeconds':'ACP request timeout', 'setting.requestTimeoutSeconds.hint':'Limit for one request such as a new session or a model switch; turns themselves are not limited.',
@@ -1077,6 +1090,170 @@ export type DispatchConfirmInjected = {
   loadModels(harness: State['harness']): Promise<Models>;
   answer(payload: DispatchAnswer): Promise<{ accepted: boolean }>;
 };
+
+export type ForkDialogRequest = {
+  sessionId: string;
+  atSeq: number;
+  fallbackForkAt?: (seq: number) => void;
+};
+export type ForkDialogInjected = {
+  subscribe: (listener: (request: ForkDialogRequest | null) => void) => () => void;
+  close: () => void;
+  loadState: (sessionId: string) => Promise<State>;
+  loadWorkspaces: (sessionId: string) => Promise<Workspaces>;
+  fork: (request: { sessionId: string; atSeq: number; workspaceId?: string; scope: 'all' | 'turn'; harness: State['harness'] }) => Promise<{ sessionId: string }>;
+  openSession: (sessionId: string) => void;
+};
+
+export function ForkDialogOverlay({ subscribe, close, loadState, loadWorkspaces, fork, openSession, t }: InjectFace<ForkDialogInjected>) {
+  const [req, setReq] = useState<ForkDialogRequest | null>(null);
+  const [state, setState] = useState<State | null>(null);
+  const [workspaces, setWorkspaces] = useState<Workspaces>([]);
+  const [workspaceId, setWorkspaceId] = useState('');
+  const [scope, setScope] = useState<'all' | 'turn'>('all');
+  const [harness, setHarness] = useState<State['harness']>('dsh');
+  const [loading, setLoading] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  useEffect(() => subscribe(next => {
+    setReq(next);
+    setError('');
+    setBusy(false);
+    setScope('all');
+    if (!next) {
+      setState(null);
+      setWorkspaces([]);
+      setWorkspaceId('');
+      setHarness('dsh');
+      setLoading(false);
+    }
+  }), [subscribe]);
+
+  useEffect(() => {
+    if (!req) return;
+    let live = true;
+    setLoading(true);
+    setError('');
+    void Promise.all([
+      loadState(req.sessionId),
+      loadWorkspaces(req.sessionId).catch(() => [] as Workspaces),
+    ]).then(([nextState, nextWorkspaces]) => {
+      if (!live) return;
+      setState(nextState);
+      setWorkspaces(nextWorkspaces);
+      setWorkspaceId(nextWorkspaces.find(w => w.current)?.id ?? nextWorkspaces[0]?.id ?? '');
+      setHarness(nextState.harness);
+    }, cause => {
+      if (!live) return;
+      setError(cause instanceof Error ? cause.message : String(cause));
+    }).finally(() => { if (live) setLoading(false); });
+    return () => { live = false; };
+  }, [req, loadState, loadWorkspaces]);
+
+  useEffect(() => {
+    if (!req) return;
+    const onKeyDown = (event: KeyboardEvent) => { if (event.key === 'Escape' && !busy) close(); };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [req, busy, close]);
+
+  if (!req) return null;
+  const currentWorkspaceId = workspaces.find(w => w.current)?.id ?? '';
+  const currentHarness = state?.harness ?? 'dsh';
+  const selectedWorkspace = workspaces.find(w => w.id === workspaceId);
+  const harnessOptions: Array<{ id: State['harness']; label: string; kind: 'dsh' | 'codex' | 'claude-code' | 'antigravity' | 'pi' | 'opencode' }> = [
+    { id: 'dsh', label: t('native'), kind: 'dsh' },
+    ...(state?.harnessCatalog?.length
+      ? state.harnessCatalog.map(item => ({ id: item.id as State['harness'], label: item.label, kind: item.kind }))
+      : (state?.availableHarnesses ?? []).map(id => ({ id, label: harnessLabel(id), kind: harnessKind(id) ?? 'codex' }))),
+  ];
+  if (currentHarness !== 'dsh' && !harnessOptions.some(item => item.id === currentHarness)) {
+    harnessOptions.push({ id: currentHarness, label: harnessLabel(currentHarness), kind: harnessKind(currentHarness) ?? 'codex' });
+  }
+
+  async function submit() {
+    if (!req || busy || loading) return;
+    const sameWorkspace = !workspaceId || workspaceId === currentWorkspaceId;
+    const unchanged = sameWorkspace && scope === 'all' && harness === currentHarness;
+    if (unchanged && req.fallbackForkAt && currentHarness === 'dsh') {
+      const { atSeq, fallbackForkAt } = req;
+      close();
+      fallbackForkAt(atSeq);
+      return;
+    }
+    setBusy(true);
+    setError('');
+    try {
+      const result = await fork({
+        sessionId: req.sessionId,
+        atSeq: req.atSeq,
+        ...(workspaceId ? { workspaceId } : {}),
+        scope,
+        harness,
+      });
+      close();
+      openSession(result.sessionId);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return <div className="hp-dispatch-backdrop" role="presentation" onClick={event => { if (event.target === event.currentTarget && !busy) close(); }}>
+    <div className="hp-dispatch-modal" role="dialog" aria-modal="true" aria-label={t('forkDialogTitle')} aria-busy={busy || loading}>
+      <div className="hp-dispatch-head">
+        <div className="hp-dispatch-title">
+          <strong>{t('forkDialogTitle')}</strong>
+        </div>
+        <button type="button" className="hp-rewind-close" disabled={busy} aria-label={t('editCancel')} onClick={close}>×</button>
+      </div>
+      {workspaces.length > 0 && <div className="hp-dispatch-section">
+        <label className="hp-dispatch-field">
+          <span className="hp-dispatch-label">{t('forkDialogWorkspace')}</span>
+          <select className="hp-dispatch-select" aria-label={t('forkDialogWorkspace')} disabled={busy || loading} value={workspaceId} onChange={event => setWorkspaceId(event.target.value)}>
+            {workspaces.map(item => <option key={item.id} value={item.id}>
+              {item.current ? `${item.title} (${t('forkDialogCurrent')})` : item.title}
+            </option>)}
+          </select>
+        </label>
+        {selectedWorkspace && <div className="hp-dispatch-cwd" title={selectedWorkspace.path}>{shortPath(selectedWorkspace.path)}</div>}
+      </div>}
+      <div className="hp-dispatch-section">
+        <span className="hp-dispatch-label">{t('forkDialogScope')}</span>
+        <div className="hp-dispatch-seg" role="group" aria-label={t('forkDialogScope')}>
+          <button type="button" disabled={busy || loading} aria-pressed={scope === 'all'} onClick={() => setScope('all')}>{t('forkDialogScopeAll')}</button>
+          <button type="button" disabled={busy || loading} aria-pressed={scope === 'turn'} onClick={() => setScope('turn')}>{t('forkDialogScopeTurn')}</button>
+        </div>
+        <span className="hp-rewind-hint">{scope === 'all' ? t('forkDialogScopeAllHint') : t('forkDialogScopeTurnHint')}</span>
+      </div>
+      <div className="hp-dispatch-section">
+        <span className="hp-dispatch-label">{t('forkDialogHarness')}</span>
+        <div className="hp-dispatch-harnesses" role="group" aria-label={t('forkDialogHarness')}>
+          {harnessOptions.map(item => <button key={item.id} type="button" className="hp-dispatch-pill" disabled={busy || loading}
+            aria-pressed={harness === item.id} onClick={() => setHarness(item.id)}>
+            <span className="hp-set-dot" style={{ background: logos[item.kind]?.color }} aria-hidden />
+            <span>{item.label}</span>
+            {item.id === currentHarness && <span className="hp-dispatch-rec">{t('forkDialogCurrent')}</span>}
+          </button>)}
+        </div>
+      </div>
+      {loading && <div className="hp-rewind-hint" role="status"><span className="hp-spinner" style={{ marginRight: 6, verticalAlign: '-2px' }} aria-hidden />{t('forkDialogLoading')}</div>}
+      {error && <p className="hp-edit-error" role="alert">{error}</p>}
+      <div className="hp-dispatch-foot">
+        <span className="hp-rewind-hint">{t('forkDialogHint')}</span>
+        <div className="hp-edit-bar">
+          <button type="button" disabled={busy} onClick={close}>{t('editCancel')}</button>
+          <button type="button" className="hp-edit-send" disabled={busy || loading} onClick={() => void submit()}>
+            {busy && <span className="hp-spinner" aria-hidden />}
+            {busy ? t('forkDialogSubmitting') : t('forkDialogSubmit')}
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>;
+}
 
 export function DispatchConfirmOverlay({ subscribe, loadModels, answer, t }: InjectFace<DispatchConfirmInjected>) {
   const [pending, setPending] = useState<PendingDispatch>(null);
@@ -2294,6 +2471,37 @@ export function disableTeammatePermission(slots: Pick<Context['slots'], 'entries
   };
 }
 
+export function wrapTurnTailRenderers(
+  slots: Pick<Context['slots'], 'entries' | 'subscribe' | 'register'>,
+  onFork: (request: ForkDialogRequest) => void,
+) {
+  const wrapped = new Map<{ component: unknown }, { original: unknown; wrapper: unknown }>();
+  const refresh = () => {
+    if (slots.entries('conversation.chat.node').length) slots.register({ name: 'conversation.chat.node', key: 'turn-tail', priority: -100 }, () => null)();
+  };
+  const sync = () => {
+    let changed = false;
+    for (const entry of slots.entries('conversation.chat.node')) {
+      if (entry.options.key !== 'turn-tail' || wrapped.has(entry)) continue;
+      const Original = entry.component as ComponentType<ChatNodeViewProps<'turn-tail'>>;
+      const Wrapper = (props: ChatNodeViewProps<'turn-tail'>) => (
+        <Original {...props} forkAt={(seq: number) => onFork({ sessionId: props.sessionId, atSeq: seq, fallbackForkAt: props.forkAt })} />
+      );
+      wrapped.set(entry, { original: Original, wrapper: Wrapper });
+      entry.component = Wrapper;
+      changed = true;
+    }
+    if (changed) refresh();
+  };
+  const stop = slots.subscribe('conversation.chat.node', sync);
+  sync();
+  return () => {
+    stop();
+    for (const [entry, { original, wrapper }] of wrapped) if (entry.component === wrapper) entry.component = original;
+    refresh();
+  };
+}
+
 export function wrapUserRenderers(slots: Pick<Context['slots'], 'entries' | 'subscribe' | 'register'>, api: EditInjected) {
   const wrapped = new Map<{ component: unknown }, { original: unknown; wrapper: unknown }>();
   const refresh = () => {
@@ -2939,7 +3147,7 @@ export async function apply(ctx: Context): Promise<void> {
       secretStatus:id=>value(scope.remote.harness.secretStatus({sessionId:id})),
       answerSecret:(sessionId,id,answers,cancelled)=>value(scope.remote.harness.answerSecret({sessionId,id,answers,cancelled})),
       read:async id=>{ const next = await retryTransient(() => scope.remote.harness.state({sessionId:id})); paintEditedTurns(id, next); return next; },
-      select:async (id,harness)=>{ const next = await value(scope.remote.harness.select({sessionId:id,harness})); paintEditedTurns(id, next); return next; },
+      select:async (id,harness)=>{ const next = await value(scope.remote.harness.select({sessionId:id,harness})); (ctx.get('commandUi') as { directory?: { resetSession?: (sessionId: string) => void } } | undefined)?.directory?.resetSession?.(id); paintEditedTurns(id, next); return next; },
       models:id=>retryTransient(() => scope.remote.harness.models({sessionId:id})),
       selectModel:async(id,model)=>{ const next = await value(scope.remote.harness.selectModel({sessionId:id,model})); for (const listener of listeners) listener(); return next; },
       selectThinking:(id,thinking)=>value(scope.remote.harness.selectThinking({sessionId:id,thinking})),
@@ -3110,15 +3318,20 @@ export async function apply(ctx: Context): Promise<void> {
     const replacements: Source = {
       candidates: async (session, request, ...rest) => {
         const original = await candidates(session, request, ...rest);
-        // Linking needs a Harness session. The Host files a contributed row at the end of Commands; it belongs under Add, below the file row.
+        // Linking and `/clear` only apply to external Harness sessions; DSH native hides both.
         const unplaced = await external(session.sessionId) ? original.filter(row => kept.has(row.name)).map(row => row.name === 'clear'
-          ? { ...row, label: t('clear'), description: t('clearDescription'), icon: ClearIcon, section: t('commands') } : row) : original.filter(row => row.name !== 'link');
+          ? { ...row, label: t('clear'), description: t('clearDescription'), icon: ClearIcon, section: t('commands') } : row) : original.filter(row => row.name !== 'link' && row.name !== 'clear');
         const link = unplaced.find(row => row.name === 'link'), others = unplaced.filter(row => row !== link), file = others.findIndex(row => row.name === 'file');
         return link && file >= 0 ? [...others.slice(0, file + 1), { ...link, section: others[file]!.section }, ...others.slice(file + 1)] : unplaced;
       },
       dispatch: pick => dispatch(pick),
       matchSpace: (session, token) => matchSpace(session, token),
-      matchEnter: async (session, line, ...rest) => /^\/model(\s|$)/.test(line.trim()) && await external(session.sessionId) ? undefined : matchEnter(session, line, ...rest),
+      matchEnter: async (session, line, ...rest) => {
+        const trimmed = line.trim();
+        if (/^\/model(\s|$)/.test(trimmed) && await external(session.sessionId)) return undefined;
+        if (/^\/clear(\s|$)/.test(trimmed) && !await external(session.sessionId)) return undefined;
+        return matchEnter(session, line, ...rest);
+      },
     };
     const descriptors = Object.getOwnPropertyDescriptors(runtime);
     scope.effect(() => {
@@ -3250,6 +3463,27 @@ export async function apply(ctx: Context): Promise<void> {
     };
     scope.effect(() => scope.slots.inject('shell.overlay', () => scope.slots.register({ name: 'shell.overlay', id: 'harness-dispatch-confirm', locale: 'harness',
       inject: () => dispatchConfirm }, DispatchConfirmOverlay as never)), 'harness: dispatch confirm');
+    const forkListeners = new Set<(request: ForkDialogRequest | null) => void>();
+    let currentForkRequest: ForkDialogRequest | null = null;
+    const publishForkRequest = (next: ForkDialogRequest | null) => {
+      currentForkRequest = next;
+      for (const listener of forkListeners) listener(next);
+    };
+    const forkDialog: ForkDialogInjected = {
+      subscribe: listener => {
+        forkListeners.add(listener);
+        if (currentForkRequest) listener(currentForkRequest);
+        return () => { forkListeners.delete(listener); };
+      },
+      close: () => publishForkRequest(null),
+      loadState: sessionId => value(scope.remote.harness.state({ sessionId })),
+      loadWorkspaces: sessionId => value(scope.remote.harness.workspaces({ sessionId })),
+      fork: request => value(scope.remote.harness.fork!(request)),
+      openSession: sessionId => { (ctx.get('uiWorkspace') as UiWorkspace | undefined)?.openSession(sessionId); },
+    };
+    scope.effect(() => scope.slots.inject('shell.overlay', () => scope.slots.register({ name: 'shell.overlay', id: 'harness-fork-dialog', locale: 'harness',
+      inject: () => forkDialog }, ForkDialogOverlay as never)), 'harness: fork dialog');
+    scope.effect(() => scope.slots.inject('conversation.chat.node', () => wrapTurnTailRenderers(scope.slots, publishForkRequest)), 'harness: turn-tail fork');
     const footer = 'conversation.session.header.actions.subagent.footer' as 'shell.overlay';
     scope.effect(() => scope.slots.inject(footer, () => scope.slots.register({ name: footer, id: 'harness-subagent-cleanup', locale: 'harness',
       inject: () => cleanup }, SubagentCleanupFooter as never)), 'harness: subagent cleanup footer');

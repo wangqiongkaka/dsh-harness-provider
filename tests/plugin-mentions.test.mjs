@@ -77,9 +77,10 @@ test('the DSH / command source keeps file, goal, plan, compact and localized cle
  assert.equal(await commandUi.matchEnter({sessionId:'codex'},'/compact'),'handled:/compact','the server runs /compact on Codex');
  assert.equal(await commandUi.matchEnter({sessionId:'codex'},'/model gpt-5'),undefined,'a typed /model is sent to Codex as a prompt');
  assert.equal(await commandUi.matchEnter({sessionId:'native'},'/model'),'handled:/model');
- assert.deepEqual(await names('native'),['file','model','goal','plan','compact','clear','export']);
+ assert.deepEqual(await names('native'),['file','model','goal','plan','compact','export']);
+ assert.equal(await commandUi.matchEnter({sessionId:'native'},'/clear'),undefined,'DSH native does not claim /clear');
  assert.equal(await commandUi.matchEnter({sessionId:'native'},'/compact'),'handled:/compact');
- assert.deepEqual(await names('flaky'),['file','model','goal','plan','compact','clear','export'],'an unreadable session keeps the DSH menu');
+ assert.deepEqual(await names('flaky'),['file','model','goal','plan','compact','export'],'an unreadable session keeps the DSH menu without clear');
  await commandUi.candidates({sessionId:'flaky'},{query:''});
  assert.deepEqual(reads,['codex','native','flaky','flaky'],'one read per session; a failed read is retried');
  // The row is an action: it opens the plugin's own panel for that session. The Host's select popup is not used, since it

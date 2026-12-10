@@ -53,7 +53,7 @@ import { workingDirectory } from './working-directory.js';
 import { createWorktree, ignoredFiles, isGitRepo, mergeWorktree, removeWorktree, worktreeChanged, worktreeContent } from './worktree.js';
 import { Config, defaultSettings, normalizeCustomHarnesses, settingsOf, type SettingsSource } from './settings.js';
 import { applyRestore, previewRestore, repository, restoreDiff, restorePosition, type RestorePlan } from './checkpoints.js';
-import { confirmRewindRequest, removeSubagentsRequest, rewindDiffRequest, rewindRequest } from './remote.js';
+import { confirmRewindRequest, forkRequest, removeSubagentsRequest, rewindDiffRequest, rewindRequest } from './remote.js';
 
 /** DSH commands a Harness session keeps: the row stays DSH's, the work runs on the Harness's own command or mode. */
 const HARNESS_COMMANDS = new Set(['goal', 'plan', 'compact', 'clear']);
@@ -1210,6 +1210,171 @@ export class HarnessService extends TypertRemoteService {
   }
 
   /**
+   * Fork a session at `atSeq`, optionally into another workspace, limited to the selected turn, and/or on another Harness.
+   * Defaults keep the host's behavior (same workspace, full context up to `atSeq`, same Harness).
+   */
+  async fork(raw: unknown): Promise<{ sessionId: string }> {
+    const { sessionId, atSeq, workspaceId, scope = 'all', harness } = forkRequest.parse(raw);
+    const allWorkspaces = this.ctx.get('workspaceRegistry')?.list() ?? [];
+    const sourceWorkspace = allWorkspaces.find(w => w.sessionIds.some(id => id === sessionId));
+    const targetWorkspace = workspaceId ? this.workspace(workspaceId) : sourceWorkspace;
+    const crossWorkspace = !!(targetWorkspace && targetWorkspace.id !== sourceWorkspace?.id);
+    const nativeFork = this.nativeFork ?? this.ctx.sessionController.fork.bind(this.ctx.sessionController);
+    return this.bindings.serial(sessionId, async () => {
+      const binding = await this.bindings.read(sessionId);
+      const currentHarness = binding?.harness ?? 'dsh';
+      const targetHarness = harness ?? currentHarness;
+      if (targetHarness !== 'dsh' && !this.adapters[targetHarness]) {
+        throw new RemoteError('gateway/bad-request', this.missingAdapterMessage(targetHarness), {});
+      }
+      const sameHarness = targetHarness === currentHarness;
+      if (binding?.delegation?.discussion) throw new Error('只读会话不能创建分支');
+      const agent = await this.agent(sessionId);
+      if (binding && (binding.pending || binding.fileRewind || agent.status === 'running' || agent.inbox.nextTurn.length || agent.inbox.nextStep.length)) {
+        throw new Error('请先等待当前请求结束或完成恢复');
+      }
+      if (!binding && (agent.status === 'running' || agent.inbox.nextTurn.length || agent.inbox.nextStep.length)) {
+        throw new Error('请先等待当前请求结束');
+      }
+      const events = agent.session.snapshotEvents();
+      const effectiveAtSeq = atSeq ?? (events.length ? events[events.length - 1]!.seq : undefined);
+      const cut = effectiveAtSeq !== undefined ? effectiveAtSeq + 1 : events.length;
+      const nativeSel = binding ? undefined : await this.bindings.readNativeSelection(sessionId);
+
+      // Compute the starting event boundary for model context.
+      let fromSeq: number | undefined;
+      if (scope === 'turn') {
+        const boundary = effectiveAtSeq !== undefined
+          ? (events.find(event => event.type === 'turn/end' && event.seq >= effectiveAtSeq)
+            ?? [...events].reverse().find(event => event.type === 'turn/end' && event.seq <= effectiveAtSeq))
+          : [...events].reverse().find(event => event.type === 'turn/end');
+        let turnStartSeq: number | undefined;
+        if (boundary?.type === 'turn/end') {
+          turnStartSeq = events.find(event => event.type === 'turn/start' && event.data.turn === boundary.data.turn)?.seq;
+        }
+        if (turnStartSeq === undefined) {
+          const target = effectiveAtSeq ?? Number.MAX_SAFE_INTEGER;
+          turnStartSeq = [...events].reverse().find(event => event.type === 'user/message' && event.data.source.kind === 'user' && event.seq <= target)?.seq;
+        }
+        fromSeq = turnStartSeq !== undefined && turnStartSeq > 0 ? turnStartSeq : undefined;
+      } else {
+        const minSeq = binding ? (binding.carry?.fromSeq ?? binding.clearedThroughSeq) : nativeSel?.clearedThroughSeq;
+        fromSeq = minSeq !== undefined && minSeq > 0 && (effectiveAtSeq === undefined || effectiveAtSeq >= minSeq) ? minSeq : undefined;
+      }
+
+      // Try native session/fork only when staying in the same workspace, same external Harness, and carrying full history.
+      let nativeRef: Binding['nativeRef'] | undefined;
+      let nativeCut: number | undefined;
+      if (!crossWorkspace && scope === 'all' && sameHarness && binding?.nativeRef
+        && !(effectiveAtSeq !== undefined && binding.carry && effectiveAtSeq < binding.carry.throughSeq)) {
+        let throughTurn: string | undefined;
+        let boundaryFound = true;
+        if (atSeq !== undefined) {
+          const boundary = events.find(event => event.type === 'turn/end' && event.seq >= atSeq);
+          throughTurn = boundary?.type === 'turn/end' ? binding.turns?.find(entry => entry.turn === boundary.data.turn)?.key : undefined;
+          if (!throughTurn) boundaryFound = false;
+        }
+        if (boundaryFound) {
+          try {
+            nativeRef = await this.withSession(binding, async session => {
+              if (!session.fork) return undefined;
+              let nativeBoundary = throughTurn;
+              if (throughTurn && session.readSnapshot) {
+                const history = unwrap(await session.readSnapshot()).turns;
+                const nextKey = binding.turns?.[(binding.turns.findIndex(entry => entry.key === throughTurn)) + 1]?.key;
+                const next = nextKey ? history.findIndex(turn => turn.nativeTurnRef.nativeTurnKey === nextKey) : history.length;
+                if (next < 1) return undefined;
+                nativeBoundary = history[next - 1]?.nativeTurnRef.nativeTurnKey;
+              }
+              const forked = await session.fork(nativeBoundary);
+              if (!forked.ok && (forked.error.code === 'unsupported' || forked.error.code === 'invalidRequest')) return undefined;
+              return unwrap(forked);
+            });
+            if (nativeRef) {
+              nativeCut = throughTurn ? (binding.turns ?? []).findIndex(entry => entry.key === throughTurn) + 1 : binding.turns?.length;
+            }
+          } catch {
+            // Fall back to carry transcript reconstruction when native fork fails or lacks turn boundary.
+            nativeRef = undefined;
+          }
+        }
+      }
+
+      const child = await nativeFork({ sessionId: SessionId(sessionId), ...(atSeq !== undefined ? { atSeq } : {}) });
+      if (crossWorkspace && targetWorkspace) {
+        if (sourceWorkspace) await sourceWorkspace.detachSession(child.sessionId).catch(() => undefined);
+        try {
+          await targetWorkspace.attachSession(child.sessionId);
+        } catch (error) {
+          if (sourceWorkspace) await sourceWorkspace.attachSession(child.sessionId).catch(() => undefined);
+          throw error;
+        }
+        const childAgent = await this.agent(child.sessionId);
+        const wd = this.ctx.get('workingDirectory') as { set?: (agent: Agent, path: string) => Promise<string> } | undefined;
+        if (wd?.set) await wd.set(childAgent, targetWorkspace.path);
+        else {
+          childAgent.session.append('workspace-root/change', { cwd: targetWorkspace.path });
+          await this.ctx.sessions.flush(childAgent.session);
+        }
+      }
+
+      if (targetHarness === 'dsh') {
+        if (fromSeq !== undefined) {
+          const childAgent = await this.agent(child.sessionId);
+          await this.clearNativeHistory(childAgent, fromSeq);
+        }
+        await this.bindings.serial(child.sessionId, () => this.bindings.writeNativeSelection(child.sessionId, undefined, {
+          clearedThroughSeq: fromSeq,
+          ...(!crossWorkspace && nativeSel ? { linked: nativeSel.linked, linkedPaths: nativeSel.linkedPaths } : {}),
+        }));
+        return { sessionId: child.sessionId };
+      }
+
+      const childCwd = targetWorkspace?.path ?? binding?.cwd ?? this.sessionCwd(agent, undefined);
+      if (!childCwd) throw new Error('目标工作区目录不可用');
+      if (nativeRef && binding) {
+        await this.bindings.serial(child.sessionId, async () => {
+          await this.bindings.write({
+            ...binding, sessionId: child.sessionId, cwd: childCwd, locked: false, nativeRef,
+            delegation: undefined, stashed: undefined, turns: binding.turns?.slice(0, nativeCut),
+          });
+        });
+        return { sessionId: child.sessionId };
+      }
+
+      const clearedOnly = scope === 'all' && !!binding && !binding.carry && binding.clearedThroughSeq !== undefined
+        && (effectiveAtSeq === undefined || effectiveAtSeq >= binding.clearedThroughSeq) && cut <= binding.clearedThroughSeq;
+      const limit = binding?.carry && scope === 'all'
+        ? (effectiveAtSeq === undefined ? binding.carry.throughSeq : Math.min(binding.carry.throughSeq, cut))
+        : cut;
+      const carry = !clearedOnly && limit > (fromSeq ?? 0)
+        ? { throughSeq: limit, ...(fromSeq !== undefined ? { fromSeq } : {}) }
+        : undefined;
+      const childAgent = await this.agent(child.sessionId);
+      await this.bindings.serial(child.sessionId, async () => {
+        if (sameHarness && binding) {
+          await this.bindings.write({
+            ...binding, sessionId: child.sessionId, cwd: childCwd, locked: false,
+            nativeRef: undefined, turns: undefined, usage: undefined, delegation: undefined, stashed: undefined,
+            ...(!crossWorkspace ? {} : { linked: undefined, linkedPaths: undefined }),
+            clearedThroughSeq: fromSeq,
+            ...(carry ? { carry } : { carry: undefined }),
+          });
+        } else {
+          await this.bind(childAgent, child.sessionId, targetHarness, {
+            cwd: childCwd,
+            locked: false,
+            ...(!crossWorkspace && binding ? { linked: binding.linked, linkedPaths: binding.linkedPaths } : {}),
+            ...(fromSeq !== undefined ? { clearedThroughSeq: fromSeq } : {}),
+            ...(carry ? { carry } : {}),
+          });
+        }
+      });
+      return { sessionId: child.sessionId };
+    });
+  }
+
+  /**
    * After a worktree session's turn, asks whether to merge its changes back and remove the worktree: a delegation in its
    * own session, a teammate in the Team's Lead (the host takes no question from a subagent session), one at a time.
    */
@@ -2344,6 +2509,8 @@ export class HarnessService extends TypertRemoteService {
     return result.agent;
   }
 
+  private nativeFork?: Context['sessionController']['fork'];
+
   private wrapCommands(ctx: Context): void {
     const controller = ctx.sessionController;
     const originalDescriptors = Object.fromEntries(['prompt', 'fork', 'selectModel', 'updateQueue'].map(key => [key, Object.getOwnPropertyDescriptor(controller, key)]));
@@ -2351,6 +2518,7 @@ export class HarnessService extends TypertRemoteService {
       prompt: controller.prompt.bind(controller), fork: controller.fork.bind(controller),
       selectModel: controller.selectModel.bind(controller), updateQueue: controller.updateQueue.bind(controller),
     };
+    this.nativeFork = native.fork;
     const prompt: typeof controller.prompt = (request, signal) => this.bindings.serial(request.sessionId, async () => {
       signal.throwIfAborted();
       const binding = await this.bindings.read(request.sessionId);

@@ -1,0 +1,332 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { build } from 'esbuild';
+import { chromium, expect } from '@playwright/test';
+import { Context } from '@deepseek-ai/cordis';
+import { HarnessService } from '../dist/dsh.js';
+import { branchTranscript } from '../dist/branch-context.js';
+
+function makeSessionEvents() {
+  return [
+    { seq: 0, type: 'turn/start', time: 1, data: { turn: 1 } },
+    { seq: 1, type: 'user/message', time: 2, data: { content: [{ type: 'text', text: '第一轮问题' }], source: { kind: 'user', rpcId: 'r1' } } },
+    { seq: 2, type: 'assistant/message', time: 3, data: { turn: 1, step: 1, message: { role: 'assistant', content: [{ type: 'text', text: '第一轮回答' }] } } },
+    { seq: 3, type: 'turn/end', time: 4, data: { turn: 1, reason: { kind: 'stop' } } },
+    { seq: 4, type: 'turn/start', time: 5, data: { turn: 2 } },
+    { seq: 5, type: 'user/message', time: 6, data: { content: [{ type: 'text', text: '第二轮问题' }], source: { kind: 'user', rpcId: 'r2' } } },
+    { seq: 6, type: 'assistant/message', time: 7, data: { turn: 2, step: 1, message: { role: 'assistant', content: [{ type: 'text', text: '第二轮回答' }] } } },
+    { seq: 7, type: 'turn/end', time: 8, data: { turn: 2, reason: { kind: 'stop' } } },
+  ];
+}
+
+function makeFakeAgent(id, cwd, initialEvents) {
+  const events = initialEvents.map(e => ({ ...e }));
+  const surfaceNodes = events.filter(e => e.type === 'user/message' || e.type === 'assistant/message').map(e => e.seq);
+  return {
+    id,
+    status: 'idle',
+    inbox: { nextTurn: [], nextStep: [] },
+    session: {
+      header: { id, cwd, origin: 'ordinary' },
+      surface: { nodes: surfaceNodes },
+      snapshotEvents: () => events,
+      append: (type, data, meta) => {
+        const seq = events.length;
+        events.push({ seq, type, time: Date.now(), data, ...(meta ?? {}) });
+        return events[events.length - 1];
+      },
+    },
+  };
+}
+
+test('后端 harness.fork 支持跨工作区、仅带本轮上下文、切换 Harness 与清理前旧轮次降级承接', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-cross-fork-'));
+  const wsAPath = join(root, 'ws-a');
+  const wsBPath = join(root, 'ws-b');
+  await mkdir(wsAPath, { recursive: true });
+  await mkdir(wsBPath, { recursive: true });
+
+  const wsA = {
+    id: 'ws-a', title: 'Project A', path: wsAPath,
+    sessionIds: ['src-1'],
+    async attachSession(id) { if (!this.sessionIds.includes(id)) this.sessionIds.push(id); },
+    async detachSession(id) { this.sessionIds = this.sessionIds.filter(x => x !== id); },
+  };
+  const wsB = {
+    id: 'ws-b', title: 'Project B', path: wsBPath,
+    sessionIds: [],
+    async attachSession(id) { if (!this.sessionIds.includes(id)) this.sessionIds.push(id); },
+    async detachSession(id) { this.sessionIds = this.sessionIds.filter(x => x !== id); },
+  };
+
+  const agents = new Map();
+  const sourceEvents = makeSessionEvents();
+  agents.set('src-1', makeFakeAgent('src-1', wsAPath, sourceEvents));
+  let seqId = 0;
+  const wdMoves = [];
+
+  const ctx = new Context();
+  ctx.provide('typert', { register: () => () => {} });
+  ctx.provide('workspaceRegistry', { list: () => [wsA, wsB] });
+  ctx.provide('sessions', { flush: async () => {} });
+  ctx.provide('workingDirectory', {
+    async set(agent, dir) { wdMoves.push({ id: agent.id, dir }); return dir; },
+  });
+  ctx.provide('agents', {
+    get: id => agents.get(id),
+    list: () => [...agents.values()],
+  });
+  ctx.provide('sessionController', {
+    prompt() {},
+    selectModel() {},
+    updateQueue() {},
+    async resolveAgent(id) {
+      const agent = agents.get(id);
+      return agent ? { agent } : { error: new Error(`not found: ${id}`) };
+    },
+    async fork({ sessionId, atSeq }) {
+      const src = agents.get(sessionId);
+      const childId = `child-${++seqId}`;
+      const prefix = atSeq !== undefined ? src.session.snapshotEvents().slice(0, atSeq + 1) : src.session.snapshotEvents();
+      agents.set(childId, makeFakeAgent(childId, src.session.header.cwd, prefix));
+      await wsA.attachSession(childId);
+      return { sessionId: childId };
+    },
+  });
+
+  const stubAdapter = {
+    async open() { throw new Error('not used'); },
+    async inspect() { return { catalog: { models: [], thinkingOptions: [] }, skills: [] }; },
+    async close() {},
+  };
+  const settings = () => ({
+    defaultHarness: 'dsh', idleCloseSeconds: 600, branchContextChars: 40000,
+    requestTimeoutSeconds: 30, sessionLoadTimeoutSeconds: 30, toolOutputChars: 12000,
+    catalogCacheSeconds: 60, quotaCacheSeconds: 60, antigravityQuotaSeconds: 60,
+    pluginCacheSeconds: 60, recoveryCheckSeconds: 30, progressFeedback: false,
+    progressFeedbackText: '', acpStderr: false, builtinHarnesses: {}, customHarnessOverrides: {},
+  });
+
+  const service = new HarnessService(ctx, root, { codex: stubAdapter, 'claude-code': stubAdapter }, settings);
+  try {
+    // Seed source binding as Codex in ws-a
+    await service.bindings.write({
+      version: 1, sessionId: 'src-1', harness: 'codex', cwd: wsAPath, locked: true,
+      nativeRef: { harnessId: 'codex', nativeSessionId: 'native-1', formatVersion: 1 },
+      turns: [{ turn: 1, key: 'k1' }, { turn: 2, key: 'k2' }],
+    });
+
+    // 1. 跨工作区 + 全部上下文 + 切换 Harness (codex -> claude-code)
+    const cross = await service.fork({
+      sessionId: 'src-1', atSeq: 7, workspaceId: 'ws-b', scope: 'all', harness: 'claude-code',
+    });
+    assert.equal(cross.sessionId, 'child-1');
+    assert.ok(!wsA.sessionIds.includes('child-1'));
+    assert.ok(wsB.sessionIds.includes('child-1'));
+    assert.deepEqual(wdMoves[0], { id: 'child-1', dir: wsBPath });
+    const crossBinding = await service.bindings.read('child-1');
+    assert.equal(crossBinding.harness, 'claude-code');
+    assert.equal(crossBinding.cwd, wsBPath);
+    assert.equal(crossBinding.nativeRef, undefined);
+    assert.deepEqual(crossBinding.carry, { throughSeq: 8 });
+    const allTranscript = branchTranscript(sourceEvents, crossBinding.carry.throughSeq, 40000, { fromSeq: crossBinding.carry.fromSeq });
+    assert.match(allTranscript, /第一轮问题/);
+    assert.match(allTranscript, /第二轮回答/);
+
+    // 2. 跨工作区 + 仅当前轮次 (scope: 'turn') + 保持 codex
+    const singleTurn = await service.fork({
+      sessionId: 'src-1', atSeq: 7, workspaceId: 'ws-b', scope: 'turn', harness: 'codex',
+    });
+    assert.equal(singleTurn.sessionId, 'child-2');
+    assert.ok(wsB.sessionIds.includes('child-2'));
+    const turnBinding = await service.bindings.read('child-2');
+    assert.equal(turnBinding.harness, 'codex');
+    assert.equal(turnBinding.cwd, wsBPath);
+    assert.deepEqual(turnBinding.carry, { throughSeq: 8, fromSeq: 4 });
+    assert.equal(turnBinding.clearedThroughSeq, 4);
+    const turnTranscript = branchTranscript(sourceEvents, turnBinding.carry.throughSeq, 40000, { fromSeq: turnBinding.carry.fromSeq });
+    assert.doesNotMatch(turnTranscript, /第一轮问题/);
+    assert.match(turnTranscript, /第二轮问题/);
+    assert.match(turnTranscript, /第二轮回答/);
+
+    // 3. 跨工作区 + 仅当前轮次 + 切到 DSH 原生
+    const toDsh = await service.fork({
+      sessionId: 'src-1', atSeq: 7, workspaceId: 'ws-b', scope: 'turn', harness: 'dsh',
+    });
+    assert.equal(toDsh.sessionId, 'child-3');
+    assert.equal(await service.bindings.read('child-3'), undefined);
+    const nativeSel = await service.bindings.readNativeSelection('child-3');
+    assert.equal(nativeSel?.clearedThroughSeq, 4);
+    const child3Events = agents.get('child-3').session.snapshotEvents();
+    const clearEvent = child3Events.find(e => e.type === 'system/message' && e.surfaceOp?.op === 'replace');
+    assert.ok(clearEvent, '切到 DSH 原生且仅带本轮时应替换清理本轮之前的模型历史');
+    assert.deepEqual(clearEvent.sourceEventSeqs, [1, 2]);
+
+    // 4. 中间执行过 /clear（clearedThroughSeq: 4，仅有第 2 轮 turns）时，回头分支第 1 轮自动降级为 carry 承接
+    await service.bindings.write({
+      version: 1, sessionId: 'src-1', harness: 'codex', cwd: wsAPath, locked: true,
+      nativeRef: { harnessId: 'codex', nativeSessionId: 'native-after-clear', formatVersion: 1 },
+      clearedThroughSeq: 4,
+      turns: [{ turn: 2, key: 'k2' }],
+    });
+    const preClear = await service.fork({ sessionId: 'src-1', atSeq: 3, scope: 'all', harness: 'codex' });
+    assert.equal(preClear.sessionId, 'child-4');
+    const preClearBinding = await service.bindings.read('child-4');
+    assert.equal(preClearBinding.nativeRef, undefined);
+    assert.equal(preClearBinding.clearedThroughSeq, undefined);
+    assert.deepEqual(preClearBinding.carry, { throughSeq: 4 });
+  } finally {
+    await ctx.fiber.dispose();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('前端 ForkDialogOverlay 与 wrapTurnTailRenderers 交互正常并产出桌面与手机截图', async () => {
+  const require = createRequire(resolve('node_modules/@deepseek-ai/dsh-client-ui-skill/package.json'));
+  const bundle = await build({
+    stdin: {
+      contents: await readFile('src/client.tsx', 'utf8') + `
+import { createRoot } from 'react-dom/client';
+window.forkCalls = [];
+window.openedSessions = [];
+let emit, latest = null;
+const subscribe = fn => { emit = fn; if (latest !== null) fn(latest); return () => { emit = null; }; };
+const close = () => { latest = null; emit?.(null); };
+const zhMap = zh;
+const t = (key, params) => {
+  let s = zhMap[key] ?? key;
+  if (params) for (const [k, v] of Object.entries(params)) s = s.replaceAll('{' + k + '}', String(v));
+  return s;
+};
+const state = {
+  harness: 'codex',
+  availableHarnesses: ['codex', 'claude-code', 'antigravity'],
+  harnessCatalog: [
+    { id: 'codex', label: 'Codex', kind: 'codex', builtin: true },
+    { id: 'claude-code', label: 'Claude Code', kind: 'claude-code', builtin: true },
+    { id: 'antigravity', label: 'Antigravity', kind: 'antigravity', builtin: true },
+  ],
+  locked: true,
+  model: 'gpt-5.4',
+  thinking: 'high',
+  permission: 'agent-full-access',
+  configs: {},
+  linked: [],
+  linkedPaths: [],
+  recoveryRequired: false,
+  editableTurns: [1, 2],
+  rewindRecoveryToken: null,
+  rewindableTurns: [1, 2],
+  supersededTurns: [],
+};
+const workspaces = [
+  { id: 'ws-provider', title: 'dsh-harness-provider', path: '/Users/dev/AIProjects/dsh-harness-provider', current: true },
+  { id: 'ws-superagent', title: 'dsh-superagent', path: '/Users/dev/AIProjects/dsh-superagent', current: false },
+  { id: 'ws-web', title: 'dsh-web-console', path: '/Users/dev/AIProjects/dsh-web-console', current: false },
+];
+const style = document.createElement('style');
+style.textContent = styles + ' body{margin:0;background:#141518;color:#f3f4f6;font-family:-apple-system,BlinkMacSystemFont,sans-serif;--dsw-alias-bg-layer-1:#141518;--dsw-specific-bubble:#1f2023;--dsw-alias-border-l2:rgba(255,255,255,.12);--dsw-alias-label-primary:#f3f4f6;--dsw-alias-label-secondary:#a1a1aa;--dsw-alias-label-tertiary:#71717a;--dsw-alias-interactive-bg-hover:rgba(255,255,255,.08);--dsw-alias-brand-primary:#4D6BFE;--dsw-alias-state-error-primary:#f87171;--dsw-specific-menu:#1f2023;--dsw-specific-input-major:#2a2b30}';
+document.head.appendChild(style);
+const root = document.createElement('div');
+document.body.appendChild(root);
+
+// Also verify wrapTurnTailRenderers intercepts forkAt cleanly
+const entries = [{ options: { key: 'turn-tail' }, component: ({ forkAt }: { forkAt: (seq: number) => void }) => <button id="host-branch-btn" onClick={() => forkAt(7)}>分支</button> }];
+const slots = {
+  entries: () => entries as never,
+  subscribe: () => () => {},
+  register: () => () => {},
+};
+wrapTurnTailRenderers(slots, req => { latest = req; emit?.(req); });
+const WrappedTurnTail = entries[0].component as any;
+
+function App() {
+  return <>
+    <WrappedTurnTail sessionId="src-1" forkAt={() => {}} />
+    <ForkDialogOverlay
+      subscribe={subscribe}
+      close={close}
+      loadState={async () => state as any}
+      loadWorkspaces={async () => workspaces}
+      fork={async payload => { (window as any).forkCalls.push(payload); return { sessionId: 'child-99' }; }}
+      openSession={id => (window as any).openedSessions.push(id)}
+      t={t as any}
+    />
+  </>;
+}
+createRoot(root).render(<App />);
+`,
+      resolveDir: resolve('src'), loader: 'tsx',
+    },
+    bundle: true, write: false, format: 'iife', jsx: 'automatic',
+    alias: {
+      react: require.resolve('react'),
+      'react-dom': require.resolve('react-dom'),
+      'react-dom/client': require.resolve('react-dom/client'),
+      'react/jsx-runtime': require.resolve('react/jsx-runtime'),
+    },
+    plugins: [{
+      name: 'stub-dsh-ui',
+      setup(b) {
+        b.onResolve({ filter: /^@deepseek-ai\/dsh-client-ui-primitives$/ }, () => ({ path: 'stub-primitives', namespace: 'stub' }));
+        b.onLoad({ filter: /.*/, namespace: 'stub' }, () => ({ contents: 'export const Tooltip = ({ children }) => children; export const Button = (p) => null; export const IconInfoOutlineRegular = () => null; export const Switch = () => null; export const Tag = () => null;', loader: 'js' }));
+      },
+    }],
+  });
+
+  const browser = await chromium.launch({ headless: true });
+  const screenshotDir = '/Users/wangqiongkaka/.gemini/antigravity-cli/brain/1901bca4-088a-4832-b72d-92ca3d8e1ee1/screenshots';
+  await mkdir(screenshotDir, { recursive: true });
+  try {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+    page.on('pageerror', err => { throw err; });
+    await page.setContent('<!doctype html><html><body></body></html>');
+    await page.addScriptTag({ content: bundle.outputFiles[0].text });
+
+    // Click wrapped host branch button -> opens ForkDialogOverlay
+    await page.locator('#host-branch-btn').click();
+    const dialog = page.getByRole('dialog', { name: '在新对话中分支' });
+    await expect(dialog).toBeVisible();
+
+    // Verify defaults: current workspace, all context, current harness (Codex)
+    const wsSelect = dialog.getByLabel('目标工作区');
+    await expect(wsSelect).toHaveValue('ws-provider');
+    await expect(dialog.getByRole('button', { name: '全部上下文' })).toHaveAttribute('aria-pressed', 'true');
+    await expect(dialog.getByRole('button', { name: /Codex/ })).toHaveAttribute('aria-pressed', 'true');
+
+    // Switch to another workspace, single-turn context, and Claude Code
+    await wsSelect.selectOption('ws-superagent');
+    await dialog.getByRole('button', { name: '仅当前轮次' }).click();
+    await expect(dialog.getByText('仅带入本轮的提问与助手回复，不带更早的历史')).toBeVisible();
+    await dialog.getByRole('button', { name: /Claude Code/ }).click();
+    await expect(dialog.getByRole('button', { name: /Claude Code/ })).toHaveAttribute('aria-pressed', 'true');
+
+    await page.waitForTimeout(150);
+    await page.screenshot({ path: join(screenshotDir, 'fork-dialog-desktop.png') });
+
+    // Mobile viewport screenshot
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.waitForTimeout(100);
+    await page.screenshot({ path: join(screenshotDir, 'fork-dialog-mobile.png') });
+
+    // Submit and verify RPC payload + session open
+    await dialog.getByRole('button', { name: '创建分支' }).click();
+    await expect(dialog).toBeHidden();
+    const forkCalls = await page.evaluate(() => window.forkCalls);
+    const opened = await page.evaluate(() => window.openedSessions);
+    assert.deepEqual(forkCalls, [{
+      sessionId: 'src-1',
+      atSeq: 7,
+      workspaceId: 'ws-superagent',
+      scope: 'turn',
+      harness: 'claude-code',
+    }]);
+    assert.deepEqual(opened, ['child-99']);
+  } finally {
+    await browser.close();
+  }
+});
