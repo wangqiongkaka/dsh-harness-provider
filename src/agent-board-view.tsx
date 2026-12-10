@@ -47,7 +47,7 @@ export const agentsZh = {
   'agents.unread': '未读',
   'agents.resident': '未释放',
   'agents.completionsLoading': '正在读取任务完成记录…',
-  'agents.completionsError': '任务完成记录读取失败，请重试',
+  'agents.completionsError': '任务完成记录读取失败',
   'agents.completionsRetry': '重试',
   'agents.pending.approval': '等待审批',
   'agents.pending.plan-review': '计划待审',
@@ -91,7 +91,7 @@ export const agentsEn: Record<keyof typeof agentsZh, string> = {
   'agents.unread': 'Unread',
   'agents.resident': 'Resident',
   'agents.completionsLoading': 'Loading task completion records…',
-  'agents.completionsError': 'Could not load completion records. Please retry.',
+  'agents.completionsError': 'Could not load completion records',
   'agents.completionsRetry': 'Retry',
   'agents.pending.approval': 'Waiting for approval',
   'agents.pending.plan-review': 'Plan awaiting review',
@@ -307,6 +307,10 @@ const STYLE = ''
   + 'color:var(--dsw-alias-label-primary);background:var(--dsw-specific-input-major,transparent);'
   + 'border:0.5px solid var(--dsw-alias-border-l3);outline:none}'
   + '.hp-agents-error{margin-top:8px;font-size:13px;color:var(--dsw-alias-state-error-primary)}'
+  + '.hp-agents-completion-error{display:flex;flex-wrap:wrap;align-items:center;column-gap:8px;padding:0 6px;'
+  + 'font-size:13px;color:var(--dsw-alias-label-secondary)}'
+  + `[${AGENTS_ATTRIBUTE}] .hp-agents-completion-error button{min-height:28px;color:var(--dsw-alias-label-primary);text-decoration:underline}`
+  + `@media (pointer:coarse){[${AGENTS_ATTRIBUTE}] .hp-agents-completion-error button{min-height:44px;min-width:44px;text-align:center}}`
   + '.hp-agents-lead{width:16px;flex:none;display:flex;justify-content:center}'
   + '.hp-agents-text{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}'
   + '.hp-agents-heading{display:flex;align-items:center;gap:6px;min-width:0}'
@@ -667,7 +671,8 @@ export function AgentBoard(props: AgentBoardProps): React.JSX.Element | null {
         </div>
         <div className="hp-agents-list" role="region" aria-label={t(`agents.${filter}`)}>
           {filter === 'done' && completionLoading && shown.length === 0 && <p role="status">{t('agents.completionsLoading')}</p>}
-          {filter === 'done' && completionError && <div role="alert">{t('agents.completionsError')}
+          {filter === 'done' && completionError && <div className="hp-agents-completion-error">
+            <span role="alert">{t('agents.completionsError')}</span>
             <button type="button" onClick={() => { retryCompletions(value => value + 1) }}>{t('agents.completionsRetry')}</button>
           </div>}
           {shown.length === 0 && !(filter === 'done' && (completionLoading || completionError)) && <p className="hp-agents-empty">{t(`agents.empty.${filter}`)}</p>}

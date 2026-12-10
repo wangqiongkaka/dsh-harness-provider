@@ -3567,7 +3567,7 @@ export async function apply(ctx: Context): Promise<void> {
     };
     scope.effect(() => scope.slots.inject('shell.overlay', () => scope.slots.register({ name: 'shell.overlay', id: 'harness-agents', locale: 'harness',
       inject: (): AgentBoardInjected => ({
-        loadCompletions: sessionIds => value(scope.remote.harness.completions({ sessionIds })),
+        loadCompletions: sessionIds => retryTransient(() => scope.remote.harness.completions({ sessionIds })),
         openSession: sessionId => { (ctx.get('uiWorkspace') as UiWorkspace | undefined)?.openSession(sessionId); },
         pinSession: sessionId => workspace().pinSession(sessionId),
         unpinSession: sessionId => workspace().unpinSession(sessionId),

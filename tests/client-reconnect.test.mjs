@@ -59,6 +59,40 @@ test('the Add menu survives Remote replacement without calling the disposed clie
   } finally { await ctx.fiber.dispose(); }
 });
 
+test('the Agent board retries only transient completion reads', async () => {
+  const require = createRequire(resolve('node_modules/@deepseek-ai/dsh-client-ui-skill/package.json'));
+  let client, loadCompletions;
+  const delays = [];
+  runInNewContext(await readFile('dist/client.js', 'utf8'), {
+    window: { __ModuleLoader__: { load: ({ factory }) => { client = factory(require); } } },
+    setTimeout: (resume, delay) => { delays.push(delay); resume(); },
+  });
+  const transient = { ok: false, error: { message: 'Typert gateway: strict definition was withdrawn' } };
+  const denied = { ok: false, error: { message: 'Access denied' } };
+  const completed = { ok: true, value: { finished: 42 } };
+  const responses = [transient, completed, denied, ...Array(6).fill(transient)];
+  const requests = [];
+  await client.apply({
+    remote: { $mount: async () => () => {} }, locale: { register: () => () => {} }, effect() {},
+    inject(keys, apply) {
+      if (keys.join() !== 'slots,remote.harness') return;
+      apply({
+        effect: (run, name) => { if (name === 'harness: agent board') run(); },
+        slots: { inject: (_name, register) => register(), register: definition => { ({ loadCompletions } = definition.inject()); } },
+        remote: { harness: { completions: async request => { requests.push(request.sessionIds); return responses.shift(); } } },
+      });
+    },
+  });
+  assert.deepEqual(await loadCompletions(['finished']), completed.value);
+  assert.deepEqual(requests, [['finished'], ['finished']]);
+  await assert.rejects(loadCompletions(['denied']), /Access denied/);
+  assert.deepEqual(requests.at(-1), ['denied']);
+  assert.deepEqual(delays, [250]);
+  await assert.rejects(loadCompletions(['still-reloading']), /withdrawn/);
+  assert.equal(responses.length, 0);
+  assert.equal(delays.length, 6);
+});
+
 test('the client styles survive another module claiming and removing unowned styles', async () => {
   const require = createRequire(resolve('node_modules/@deepseek-ai/dsh-client-ui-skill/package.json'));
   let client;
