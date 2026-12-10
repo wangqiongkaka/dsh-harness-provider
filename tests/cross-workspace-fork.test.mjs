@@ -45,29 +45,37 @@ function makeFakeAgent(id, cwd, initialEvents) {
 
 test('后端 harness.fork 支持跨工作区、仅带本轮上下文、切换 Harness 与清理前旧轮次降级承接', async () => {
   const root = await mkdtemp(join(tmpdir(), 'dsh-cross-fork-'));
-  const wsAPath = join(root, 'ws-a');
-  const wsBPath = join(root, 'ws-b');
-  await mkdir(wsAPath, { recursive: true });
-  await mkdir(wsBPath, { recursive: true });
+  const { realpath } = await import('node:fs/promises');
+  const wsAPath = await realpath(await mkdir(join(root, 'ws-a'), { recursive: true }).then(() => join(root, 'ws-a')));
+  const wsBPath = await realpath(await mkdir(join(root, 'ws-b'), { recursive: true }).then(() => join(root, 'ws-b')));
 
+  const agents = new Map();
   const wsA = {
     id: 'ws-a', title: 'Project A', path: wsAPath,
     sessionIds: ['src-1'],
-    async attachSession(id) { if (!this.sessionIds.includes(id)) this.sessionIds.push(id); },
+    async attachSession(id) {
+      const cwd = agents.get(id)?.session.header.cwd;
+      if (cwd !== this.path) throw new Error(`cannot attach session '${id}' to workspace '${this.path}': its cwd resolves to '${cwd}'`);
+      if (!this.sessionIds.includes(id)) this.sessionIds.push(id);
+    },
     async detachSession(id) { this.sessionIds = this.sessionIds.filter(x => x !== id); },
   };
   const wsB = {
     id: 'ws-b', title: 'Project B', path: wsBPath,
     sessionIds: [],
-    async attachSession(id) { if (!this.sessionIds.includes(id)) this.sessionIds.push(id); },
+    async attachSession(id) {
+      const cwd = agents.get(id)?.session.header.cwd;
+      if (cwd !== this.path) throw new Error(`cannot attach session '${id}' to workspace '${this.path}': its cwd resolves to '${cwd}'`);
+      if (!this.sessionIds.includes(id)) this.sessionIds.push(id);
+    },
     async detachSession(id) { this.sessionIds = this.sessionIds.filter(x => x !== id); },
   };
 
-  const agents = new Map();
   const sourceEvents = makeSessionEvents();
   agents.set('src-1', makeFakeAgent('src-1', wsAPath, sourceEvents));
   let seqId = 0;
   const wdMoves = [];
+  const createdAgents = [];
 
   const ctx = new Context();
   ctx.provide('typert', { register: () => () => {} });
@@ -79,6 +87,12 @@ test('后端 harness.fork 支持跨工作区、仅带本轮上下文、切换 Ha
   ctx.provide('agents', {
     get: id => agents.get(id),
     list: () => [...agents.values()],
+    async create(options) {
+      createdAgents.push(options);
+      const fake = makeFakeAgent(options.sessionId, options.meta?.cwd, options.seed ?? []);
+      agents.set(options.sessionId, fake);
+      return { agent: fake, async dispose() { agents.delete(options.sessionId); } };
+    },
   });
   ctx.provide('sessionController', {
     prompt() {},
@@ -124,11 +138,16 @@ test('后端 harness.fork 支持跨工作区、仅带本轮上下文、切换 Ha
     const cross = await service.fork({
       sessionId: 'src-1', atSeq: 7, workspaceId: 'ws-b', scope: 'all', harness: 'claude-code',
     });
-    assert.equal(cross.sessionId, 'child-1');
-    assert.ok(!wsA.sessionIds.includes('child-1'));
-    assert.ok(wsB.sessionIds.includes('child-1'));
-    assert.deepEqual(wdMoves[0], { id: 'child-1', dir: wsBPath });
-    const crossBinding = await service.bindings.read('child-1');
+    assert.match(cross.sessionId, /^session-/);
+    assert.ok(!wsA.sessionIds.includes(cross.sessionId));
+    assert.ok(wsB.sessionIds.includes(cross.sessionId));
+    assert.equal(agents.get(cross.sessionId)?.session.header.cwd, wsBPath);
+    assert.equal(createdAgents[0]?.meta?.cwd, wsBPath);
+    assert.equal(createdAgents[0]?.parentSource?.sessionId, 'src-1');
+    assert.equal(createdAgents[0]?.parentSource?.endSeq, 8);
+    assert.equal(createdAgents[0]?.inheritedEventCount, 8);
+    assert.ok(createdAgents[0]?.seed?.some(e => e.type === 'session/end-seed'));
+    const crossBinding = await service.bindings.read(cross.sessionId);
     assert.equal(crossBinding.harness, 'claude-code');
     assert.equal(crossBinding.cwd, wsBPath);
     assert.equal(crossBinding.nativeRef, undefined);
@@ -141,9 +160,10 @@ test('后端 harness.fork 支持跨工作区、仅带本轮上下文、切换 Ha
     const singleTurn = await service.fork({
       sessionId: 'src-1', atSeq: 7, workspaceId: 'ws-b', scope: 'turn', harness: 'codex',
     });
-    assert.equal(singleTurn.sessionId, 'child-2');
-    assert.ok(wsB.sessionIds.includes('child-2'));
-    const turnBinding = await service.bindings.read('child-2');
+    assert.match(singleTurn.sessionId, /^session-/);
+    assert.ok(wsB.sessionIds.includes(singleTurn.sessionId));
+    assert.equal(agents.get(singleTurn.sessionId)?.session.header.cwd, wsBPath);
+    const turnBinding = await service.bindings.read(singleTurn.sessionId);
     assert.equal(turnBinding.harness, 'codex');
     assert.equal(turnBinding.cwd, wsBPath);
     assert.deepEqual(turnBinding.carry, { throughSeq: 8, fromSeq: 4 });
@@ -157,16 +177,18 @@ test('后端 harness.fork 支持跨工作区、仅带本轮上下文、切换 Ha
     const toDsh = await service.fork({
       sessionId: 'src-1', atSeq: 7, workspaceId: 'ws-b', scope: 'turn', harness: 'dsh',
     });
-    assert.equal(toDsh.sessionId, 'child-3');
-    assert.equal(await service.bindings.read('child-3'), undefined);
-    const nativeSel = await service.bindings.readNativeSelection('child-3');
+    assert.match(toDsh.sessionId, /^session-/);
+    assert.ok(wsB.sessionIds.includes(toDsh.sessionId));
+    assert.equal(agents.get(toDsh.sessionId)?.session.header.cwd, wsBPath);
+    assert.equal(await service.bindings.read(toDsh.sessionId), undefined);
+    const nativeSel = await service.bindings.readNativeSelection(toDsh.sessionId);
     assert.equal(nativeSel?.clearedThroughSeq, 4);
-    const child3Events = agents.get('child-3').session.snapshotEvents();
+    const child3Events = agents.get(toDsh.sessionId).session.snapshotEvents();
     const clearEvent = child3Events.find(e => e.type === 'system/message' && e.surfaceOp?.op === 'replace');
     assert.ok(clearEvent, '切到 DSH 原生且仅带本轮时应替换清理本轮之前的模型历史');
     assert.deepEqual(clearEvent.sourceEventSeqs, [1, 2]);
 
-    // 4. 中间执行过 /clear（clearedThroughSeq: 4，仅有第 2 轮 turns）时，回头分支第 1 轮自动降级为 carry 承接
+    // 4. 中间执行过 /clear（clearedThroughSeq: 4，仅有第 2 轮 turns）时，同工作区回头分支第 1 轮走原生 fork 并自动降级为 carry 承接
     await service.bindings.write({
       version: 1, sessionId: 'src-1', harness: 'codex', cwd: wsAPath, locked: true,
       nativeRef: { harnessId: 'codex', nativeSessionId: 'native-after-clear', formatVersion: 1 },
@@ -174,11 +196,22 @@ test('后端 harness.fork 支持跨工作区、仅带本轮上下文、切换 Ha
       turns: [{ turn: 2, key: 'k2' }],
     });
     const preClear = await service.fork({ sessionId: 'src-1', atSeq: 3, scope: 'all', harness: 'codex' });
-    assert.equal(preClear.sessionId, 'child-4');
-    const preClearBinding = await service.bindings.read('child-4');
+    assert.equal(preClear.sessionId, 'child-1');
+    const preClearBinding = await service.bindings.read('child-1');
     assert.equal(preClearBinding.nativeRef, undefined);
     assert.equal(preClearBinding.clearedThroughSeq, undefined);
     assert.deepEqual(preClearBinding.carry, { throughSeq: 4 });
+
+    // 5. 源会话包含历史 workspace-root/change 指向旧目录时，跨工作区分支仍把活动工作目录重置为目标工作区
+    const movedEvents = [
+      ...makeSessionEvents(),
+      { seq: 8, type: 'workspace-root/change', time: 9, data: { cwd: wsAPath } },
+    ];
+    agents.set('src-moved', makeFakeAgent('src-moved', wsAPath, movedEvents));
+    wsA.sessionIds.push('src-moved');
+    const moved = await service.fork({ sessionId: 'src-moved', atSeq: 8, workspaceId: 'ws-b', scope: 'all', harness: 'dsh' });
+    assert.ok(wsB.sessionIds.includes(moved.sessionId));
+    assert.ok(wdMoves.some(move => move.id === moved.sessionId && move.dir === wsBPath), '带历史 workspace-root/change 时应同步重置活动目录为目标工作区');
   } finally {
     await ctx.fiber.dispose();
     await rm(root, { recursive: true, force: true });

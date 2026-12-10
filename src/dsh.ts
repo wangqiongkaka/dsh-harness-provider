@@ -4,7 +4,9 @@ import { dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { readdir, realpath, stat } from 'node:fs/promises';
 import { Context } from '@deepseek-ai/cordis';
 import { TypertRemoteService, RemoteError } from '@deepseek-ai/dsh-typert-protocol';
-import { SessionId } from '@deepseek-ai/dsh-session';
+import * as dshSession from '@deepseek-ai/dsh-session';
+import { SessionId, type SessionEvent } from '@deepseek-ai/dsh-session';
+import * as dshAgent from '@deepseek-ai/dsh-agent';
 import { createSystemMessage, createUserMessage, type LlmRuntime } from '@deepseek-ai/dsh-llm';
 import type { SessionRequestId } from '@deepseek-ai/dsh-api-session-controller';
 import { defineTool } from '@deepseek-ai/dsh-tools';
@@ -31,7 +33,6 @@ import type {} from '@deepseek-ai/dsh-session-query';
 import type {} from '@deepseek-ai/dsh-commands';
 import type { CommandDescriptor, CommandExecution, CommandSubmitAttachment } from '@deepseek-ai/dsh-commands/types';
 import type {} from '@deepseek-ai/dsh-session-reference';
-import type { SessionEvent } from '@deepseek-ai/dsh-session';
 import type { HarnessPlugin, HarnessSession, HarnessSubagent, HostCommand } from './contracts.js';
 import { BUILTIN_EXTERNAL_HARNESSES, isFullAccessOnly, harnessModelRefSchema, harnessThinkingOptionIdSchema, harnessPermissionModeIdSchema, supportsModelConfig, type HarnessAccountSnapshot } from './contracts.js';
 import { z } from 'zod';
@@ -1210,6 +1211,104 @@ export class HarnessService extends TypertRemoteService {
   }
 
   /**
+   * Resolves the omitted-`atSeq` fork cut to the latest completed turn boundary,
+   * matching the host SessionCommandController's default fork behavior.
+   */
+  private latestCompletedPrefixBoundary(events: readonly SessionEvent[]): number | undefined {
+    const lastTurnEnd = [...events].reverse().find(event => event.type === 'turn/end');
+    if (!lastTurnEnd) return undefined;
+    let boundary = lastTurnEnd.seq;
+    for (const next of events.slice(boundary + 1)) {
+      const surfaceOp = (next as { surfaceOp?: string | { op?: string } }).surfaceOp;
+      const isAppendUser = next.type === 'user/message' && (surfaceOp === 'append' || (typeof surfaceOp === 'object' && surfaceOp?.op === 'append'));
+      if (next.type === 'turn/start' || isAppendUser || next.type === 'agent/inbox/spliced') break;
+      boundary = next.seq;
+    }
+    return boundary;
+  }
+
+  /**
+   * Creates a forked Session directly under `targetWorkspace.path` so its persisted `header.cwd`
+   * matches the target workspace and passes `Workspace.attachSession` validation (the host's
+   * `sessionController.fork` always inherits the source Session's immutable `header.cwd`).
+   */
+  private async createCrossWorkspaceFork(
+    sourceAgent: Agent,
+    events: readonly SessionEvent[],
+    atSeq: number | undefined,
+    targetWorkspace: { id: string; path: string; attachSession(id: SessionId): Promise<void> },
+  ): Promise<{ sessionId: SessionId }> {
+    let rootFiber = this.ctx.fiber as { parent?: unknown; ctx?: Context } | undefined;
+    while (rootFiber?.parent) rootFiber = rootFiber.parent as { parent?: unknown; ctx?: Context };
+    const hostCtx = rootFiber?.ctx ?? this.ctx;
+    const hostAgents = (hostCtx.get('agents') ?? this.ctx.agents) as typeof this.ctx.agents & {
+      create?: (options: Record<string, unknown>) => Promise<{ agent?: Agent; dispose?: () => Promise<void> }>;
+    };
+    const buildForkSeed = (dshSession as { buildForkSeed?: (events: readonly SessionEvent[], boundary: number) => SessionEvent[] }).buildForkSeed;
+    const toSeq = (dshSession as { SessionSeq?: (n: number) => number }).SessionSeq ?? ((n: number) => n);
+    const toOffset = (dshSession as { SessionLogOffset?: (n: number) => number }).SessionLogOffset ?? ((n: number) => n);
+    if (typeof hostAgents?.create !== 'function' || typeof buildForkSeed !== 'function') {
+      throw new RemoteError('gateway/internal', '当前宿主版本不支持跨工作区创建分支', {});
+    }
+    const boundary = atSeq !== undefined ? toSeq(atSeq) : this.latestCompletedPrefixBoundary(events);
+    if (boundary === undefined || events[boundary]?.seq !== boundary) {
+      throw new RemoteError(
+        'session/fork-unavailable',
+        atSeq === undefined
+          ? `session "${sourceAgent.id}" has no completed turn to fork from`
+          : `event ${String(atSeq)} does not exist in session "${sourceAgent.id}" (last seq: ${String(events.at(-1)?.seq ?? 'none')})`,
+        { sessionId: sourceAgent.id },
+      );
+    }
+    await this.ctx.sessions.flush(sourceAgent.session);
+    const seed = buildForkSeed(events, boundary);
+    const childId = brandString<SessionId>(`session-${randomUUID()}`);
+    const defaults = this.ctx.get('agentDefaultModel')?.currentSelection?.();
+    const presets = this.ctx.get('agentPresets') as {
+      presetForSession?(session: Agent['session']): string | undefined;
+      resolve?(id?: string): Promise<{ id: string }>;
+      mount?(agentCtx: Context, id: string): Promise<void>;
+    } | undefined;
+    const sourcePreset = presets?.presetForSession?.(sourceAgent.session) ?? sourceAgent.session.header.agentPreset;
+    const resolvedPreset = presets?.resolve ? (await presets.resolve(sourcePreset)).id : sourcePreset;
+    const targetCwd = await realpath(targetWorkspace.path).catch(() => targetWorkspace.path);
+    const handle = await hostAgents.create({
+      sessionId: childId,
+      seed,
+      parentSource: { sessionId: sourceAgent.id, endSeq: toOffset(boundary + 1) },
+      inheritedEventCount: toOffset(boundary + 1),
+      meta: {
+        cwd: targetCwd,
+        isSeeded: true,
+        ...(resolvedPreset === undefined ? {} : { agentPreset: resolvedPreset }),
+      },
+      agentOptions: defaults ? { provider: defaults.provider, model: defaults.model } : {},
+      setup: async (agentCtx: Context) => {
+        (dshAgent as { installModelSelection?: (ctx: Context) => void }).installModelSelection?.(agentCtx);
+        if (resolvedPreset !== undefined && presets?.mount) await presets.mount(agentCtx, resolvedPreset);
+      },
+    });
+    try {
+      await targetWorkspace.attachSession(childId);
+    } catch (error) {
+      await handle.dispose?.().catch(() => undefined);
+      throw error;
+    }
+    const childAgent = handle.agent ?? await this.agent(childId);
+    const lastRootChange = [...seed].reverse().find(event => event.type === 'workspace-root/change') as { data?: { cwd?: string } } | undefined;
+    const activeCwd = lastRootChange?.data?.cwd ?? this.sessionCwd(childAgent, undefined);
+    if (activeCwd !== targetCwd && activeCwd !== targetWorkspace.path) {
+      const wd = this.ctx.get('workingDirectory') as { set?: (agent: Agent, path: string) => Promise<string> } | undefined;
+      if (wd?.set) await wd.set(childAgent, targetWorkspace.path);
+      else {
+        childAgent.session.append('workspace-root/change', { cwd: targetWorkspace.path });
+        await this.ctx.sessions.flush(childAgent.session);
+      }
+    }
+    return { sessionId: childId };
+  }
+
+  /**
    * Fork a session at `atSeq`, optionally into another workspace, limited to the selected turn, and/or on another Harness.
    * Defaults keep the host's behavior (same workspace, full context up to `atSeq`, same Harness).
    */
@@ -1300,22 +1399,11 @@ export class HarnessService extends TypertRemoteService {
         }
       }
 
-      const child = await nativeFork({ sessionId: SessionId(sessionId), ...(atSeq !== undefined ? { atSeq } : {}) });
+      let child: { sessionId: SessionId };
       if (crossWorkspace && targetWorkspace) {
-        if (sourceWorkspace) await sourceWorkspace.detachSession(child.sessionId).catch(() => undefined);
-        try {
-          await targetWorkspace.attachSession(child.sessionId);
-        } catch (error) {
-          if (sourceWorkspace) await sourceWorkspace.attachSession(child.sessionId).catch(() => undefined);
-          throw error;
-        }
-        const childAgent = await this.agent(child.sessionId);
-        const wd = this.ctx.get('workingDirectory') as { set?: (agent: Agent, path: string) => Promise<string> } | undefined;
-        if (wd?.set) await wd.set(childAgent, targetWorkspace.path);
-        else {
-          childAgent.session.append('workspace-root/change', { cwd: targetWorkspace.path });
-          await this.ctx.sessions.flush(childAgent.session);
-        }
+        child = await this.createCrossWorkspaceFork(agent, events, atSeq, targetWorkspace);
+      } else {
+        child = await nativeFork({ sessionId: SessionId(sessionId), ...(atSeq !== undefined ? { atSeq } : {}) });
       }
 
       if (targetHarness === 'dsh') {
