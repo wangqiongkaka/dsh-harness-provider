@@ -187,7 +187,7 @@ function withCuaProxy(config: Record<string, unknown>, environment: NodeJS.Proce
   } catch { /* Keep Codex's native configuration if the plugin cache is unavailable. */ }
   return config;
 }
-function withLoopbackNoProxy(environment: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+export function withLoopbackNoProxy(environment: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const env = { ...environment };
   const append = (raw: string | undefined) => {
     const items = (raw ?? '').split(',').map(item => item.trim()).filter(Boolean);

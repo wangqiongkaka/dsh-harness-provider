@@ -3,12 +3,14 @@ import { createServer, type Server } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { isAbsolute } from 'node:path';
 import { z } from 'zod';
+import type { ManagedSessionContext } from './contracts.js';
 
 export const renameRequest = z.object({ title: z.string().trim().min(1).max(512) }).strict();
 export const directoryRequest = z.object({ path: z.string().min(1).refine(isAbsolute, '工作目录必须是绝对路径') }).strict();
 
 export type SessionCommand = 'models' | 'rename' | 'directory' | 'team';
 const COMMANDS: readonly string[] = ['models', 'rename', 'directory', 'team'] satisfies SessionCommand[];
+type McpHandler = (input: unknown, signal: AbortSignal) => Promise<unknown>;
 
 /** Loopback-only, per-source credentials; no Host Runtime or global CLI configuration. */
 export class DelegationBridge {
@@ -16,7 +18,7 @@ export class DelegationBridge {
   private starting?: Promise<string>;
   private closed = false;
   private readonly pending = new Set<Promise<unknown>>();
-  private readonly tokens = new Map<string, string>();
+  private readonly tokens = new Map<string, string | McpHandler>();
   constructor(private readonly call: (source: string, method: SessionCommand, input: unknown) => Promise<unknown>) {}
 
   async environment(source: string): Promise<Record<string, string>> {
@@ -31,13 +33,28 @@ export class DelegationBridge {
   /** Ends one issued credential once the process holding it is closed. */
   revoke(token: string): void { this.tokens.delete(token); }
 
+  /** Use the same listener, but never give an MCP client the session CLI's credential. */
+  share(endpoint: string, handler: McpHandler) {
+    if (this.closed) throw new Error('DSH delegation is closed');
+    const token = randomBytes(32).toString('hex');
+    this.tokens.set(token, handler);
+    const server: ManagedSessionContext['mcpServers'][number] = {
+      type: 'http', name: 'dsh-bridge', url: endpoint + '/mcp', headers: [{ name: 'Authorization', value: 'Bearer ' + token }],
+    };
+    return { server, revoke: () => this.revoke(token) };
+  }
+
   private listen(): Promise<string> {
     const server = this.server = createServer(async (req, res) => {
       res.setHeader('Content-Type', 'application/json');
-      const source = typeof req.headers.authorization === 'string' && req.headers.authorization.startsWith('Bearer ')
-        ? this.tokens.get(req.headers.authorization.slice(7)) : undefined;
-      if (!source || req.headers.origin) { res.writeHead(403).end(JSON.stringify({ error: 'Forbidden' })); return; }
-      if (req.method !== 'POST' || !COMMANDS.includes(req.url?.slice(1) ?? '')) {
+      const token = req.headers.authorization?.startsWith('Bearer ') ? req.headers.authorization.slice(7) : '';
+      const source = this.tokens.get(token);
+      const mcp = req.url === '/mcp';
+      if (!source || req.headers.origin !== undefined || mcp !== (typeof source === 'function')) {
+        res.writeHead(403).end(JSON.stringify({ error: 'Forbidden' })); return;
+      }
+      if (mcp && req.method !== 'POST') { res.writeHead(405, { Allow: 'POST' }).end(); return; }
+      if (!mcp && (req.method !== 'POST' || !COMMANDS.includes(req.url?.slice(1) ?? ''))) {
         res.writeHead(404).end(JSON.stringify({ error: 'Unknown session operation' })); return;
       }
       try {
@@ -50,13 +67,24 @@ export class DelegationBridge {
           if (!oversized) chunks.push(chunk);
         }
         if (oversized) { res.setHeader('Connection', 'close'); res.writeHead(413).end(JSON.stringify({ error: 'Request too large' })); return; }
-        if (this.closed) throw new Error('DSH delegation is closed');
+        if (this.closed || this.tokens.get(token) !== source) { res.writeHead(403).end(); return; }
         const input = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-        const work = this.call(source, req.url!.slice(1) as SessionCommand, req.url === '/rename' ? renameRequest.parse(input) : req.url === '/directory' ? directoryRequest.parse(input) : input);
+        let work: Promise<unknown>;
+        if (typeof source === 'function') {
+          const abort = new AbortController();
+          res.once('close', () => abort.abort());
+          work = source(input, abort.signal);
+        } else {
+          work = this.call(source, req.url!.slice(1) as SessionCommand, req.url === '/rename' ? renameRequest.parse(input) : req.url === '/directory' ? directoryRequest.parse(input) : input);
+        }
         this.pending.add(work);
-        try { res.end(JSON.stringify(await work)); } finally { this.pending.delete(work); }
+        try {
+          const result = await work;
+          if (mcp && result === undefined) res.writeHead(202).end();
+          else res.end(JSON.stringify(result));
+        } finally { this.pending.delete(work); }
       } catch (error) {
-        res.writeHead(400).end(JSON.stringify({ error: error instanceof Error ? error.message : 'Delegation failed' }));
+        res.writeHead(400).end(JSON.stringify({ error: mcp ? 'Invalid MCP request' : error instanceof Error ? error.message : 'Delegation failed' }));
       }
     });
     server.requestTimeout = 15_000;

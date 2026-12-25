@@ -47,6 +47,7 @@ import { fetchNativeQuota, fetchReclaudeSeat, nativeQuotaRoute, parseAccountBala
 import { findDuccLoginCredentials, findDuccCredentials, findDucxCredentials, fetchOneApiQuota, fetchOneApiModelMetadata, parseOneApiModelMetadata, type OneApiCredentials, type OneApiModelMetadata } from './oneapi-quota.js';
 import { agentoneTenant, isAgentoneCommand, reclaudeOrgId, resolveClaudeExecutable } from './claude-sdk.js';
 import { address, contribution, quotaRequest, selectRequest, modelPick, modelRequest, modelsRequest, dispatchModelsRequest, thinkingRequest, permissionRequest, configRequest, linkRequest, directoriesRequest, secretAnswerRequest, answerDispatchRequest, pendingDispatchSchema, recoveryRequest, harnessesRequest, editRequest, SETTINGS_ENTRY, updateSettingsRequest } from './remote.js';
+import { sharingFor } from './shared-capabilities.js';
 import { DelegationBridge, renameRequest, directoryRequest } from './delegation.js';
 import { completionProjection } from './completion-projection.js';
 import { TEAMMATE_REQUEST_PREFIX, TEAMMATE_TOOL, runTeamTool, teamEnabled, teamRequest, teammateRequest } from './team.js';
@@ -457,7 +458,7 @@ export class HarnessService extends TypertRemoteService {
     },
     harness => this.kindOf(harness),
     () => (['dsh', ...this.availableExternalHarnesses()] as const).filter(id => !settings().dispatchModels?.[id]?.disabled).map(id => ({ id, label: this.labelOf(id) })),
-    id => this.labelOf(id));
+    id => this.labelOf(id), settings);
     this.flows = new Workflows(() => this.bindings.workflows(), rows => this.bindings.saveWorkflows(rows),
       async (id, requestId, text, harness) => {
         const binding = await this.bindings.read(id);
@@ -543,20 +544,40 @@ export class HarnessService extends TypertRemoteService {
     ctx.inject(['sessionSkillCatalog'], scope => {
       const catalog = scope.sessionSkillCatalog;
       const original = catalog.list.bind(catalog);
+      const external = new WeakSet<Agent>();
+      let shareSkills = this.settings().shareSkills;
+      scope.on('settings/document-updated', ns => {
+        if (ns !== SETTINGS_ENTRY) return;
+        const next = this.settings().shareSkills;
+        if (shareSkills === next) return;
+        shareSkills = next;
+        for (const agent of this.ctx.agents.list?.() ?? []) if (external.has(agent)) this.invalidateSkills(agent);
+      });
       override(scope, catalog, 'list', async (request, signal) => {
         signal.throwIfAborted();
         // Resolve remembered Harness selection before the composer's scope-birth prewarm.
-        await this.state(request);
+        const state = await this.state(request);
         return this.bindings.serial(request.sessionId, async () => {
           signal.throwIfAborted();
           const binding = await this.bindings.read(request.sessionId);
-          if (!binding) return original(request, signal);
+          const agent = this.ctx.agents.get(SessionId(request.sessionId));
+          if (!binding) {
+            if (agent) external.delete(agent);
+            return original(request, signal);
+          }
+          if (agent) external.add(agent);
           // A live native session already holds the agent's current command list; otherwise a short probe reads it.
           const live = this.runner.live.get(request.sessionId)?.session;
           const skills = live?.listSkills ? await live.listSkills() : await this.requireAdapter(binding.harness).listSkills({ cwd: binding.cwd });
           signal.throwIfAborted();
-          // The kept DSH rows already carry these; the native entries would list them twice.
-          return { skills: skills.filter(skill => !HARNESS_COMMANDS.has(skill.name)) };
+          const visible = skills.filter(skill => !HARNESS_COMMANDS.has(skill.name));
+          if (sharingFor(this.settings(), binding, this.kindOf(binding.harness), 'subagent' in state && state.subagent)?.shareSkills) {
+            const names = new Set([...HARNESS_COMMANDS, ...visible.map(skill => skill.name)]);
+            const shared = await original(request, signal);
+            signal.throwIfAborted();
+            visible.push(...shared.skills.filter(skill => skill.modelInvocable && !names.has(skill.name)));
+          }
+          return { skills: visible };
         });
       }, 'harness: session skill catalog');
     });
@@ -2057,12 +2078,15 @@ export class HarnessService extends TypertRemoteService {
         }
       }
 
-      // ponytail: DSH 0.1.6 only exposes preset-event invalidation; use a skill-specific event when available.
-      // Re-announce the unchanged preset; no preset selection or durable event is written.
-      const preset = this.ctx.get('sessionProjections')?.stateOf(agent.session, 'agentPreset') as string | null | undefined ?? agent.session.header.agentPreset;
-      this.ctx.emit('agent-preset/selected', SessionId(request.sessionId), preset ?? '');
+      this.invalidateSkills(agent);
       return this.view(binding, false, agent.session.snapshotEvents());
     });
+  }
+
+  // Re-announce the unchanged preset to invalidate DSH's per-session slash menu without writing a durable event.
+  private invalidateSkills(agent: Agent) {
+    const preset = this.ctx.get('sessionProjections')?.stateOf(agent.session, 'agentPreset') as string | null | undefined ?? agent.session.header.agentPreset;
+    this.ctx.emit('agent-preset/selected', agent.id, preset ?? '');
   }
 
   private hasPendingRequest(agent: Awaited<ReturnType<HarnessService['agent']>> | undefined): boolean {
@@ -2484,6 +2508,7 @@ export class HarnessService extends TypertRemoteService {
       await this.applyLive(request.sessionId, { type: 'permissionMode.select', permissionModeId });
       binding.permission = permissionModeId;
       await this.bindings.write(binding);
+      if (this.settings().shareSkills) this.invalidateSkills(agent);
       return this.view(binding);
     });
   }

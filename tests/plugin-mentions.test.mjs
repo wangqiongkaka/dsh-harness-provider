@@ -446,7 +446,7 @@ test('the Harness settings page follows Agent presets in Settings and renders th
   MutationObserver:class{observe(){}disconnect(){}},requestAnimationFrame:()=>1,cancelAnimationFrame(){},setInterval:()=>1,clearInterval(){}});
  const registered=[],writes=[];
  const slots={inject(_name,register){return register();},register(options,component){registered.push({options,component});return ()=>{};}};
- const value={codexCommand:'/opt/codex',idleCloseSeconds:30,
+ const value={codexCommand:'/opt/codex',idleCloseSeconds:30,shareMcpTools:true,shareSkills:false,
   progressFeedback:false,progressFeedbackText:'[CUSTOM FEEDBACK]',requestTimeoutSeconds:60,sessionLoadTimeoutSeconds:120,toolOutputChars:64000,
   catalogCacheSeconds:60,quotaCacheSeconds:60,pluginCacheSeconds:30,recoveryCheckSeconds:30,acpStderr:false};
  const snapshot={status:'ready',value,user:{idleCloseSeconds:30},writable:true,revision:1,base:undefined,mode:'host'};
@@ -469,11 +469,13 @@ test('the Harness settings page follows Agent presets in Settings and renders th
  assert.match(html,/<textarea[^>]*disabled=""[^>]*>\[CUSTOM FEEDBACK\]<\/textarea>/,'the text is kept but not editable while the contract is off');
  assert.equal((html.match(/class="hp-set-reset"[^>]*>(<svg.*?<\/svg>)?settingsReset</g)??[]).length,1,'only the overridden field offers a reset');
  assert.match(html,/role="switch" aria-checked="false" aria-label="setting.progressFeedback"/);
- // One settings switch (debug output waits in the folded Advanced group), one "shown" switch per built-in Harness and one
+ assert.match(html,/role="switch" aria-checked="true" aria-label="setting.shareMcpTools"/);
+ assert.match(html,/role="switch" aria-checked="false" aria-label="setting.shareSkills"/);
+ // Three session switches (debug output waits in the folded Advanced group), one "shown" switch per built-in Harness and one
  // dispatch switch per Harness, DSH native included.
  assert.doesNotMatch(html,/setting\.acpStderr/);
  const builtinCount = 1 + BUILTIN_EXTERNAL_HARNESSES.length;
- assert.equal((html.match(/role="switch"/g)??[]).length,1 + 2 * builtinCount);
+ assert.equal((html.match(/role="switch"/g)??[]).length,3 + 2 * builtinCount);
  assert.equal((html.match(/aria-label="dispatchEnabled"/g)??[]).length,builtinCount);
  assert.match(html,/placeholder="OpenCode"/);
  assert.match(html,/placeholder="WorkBuddy"/);

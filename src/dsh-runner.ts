@@ -19,6 +19,8 @@ import { modelValue } from './acp-adapter.js';
 import { delegationInstructions, type DelegationBridge } from './delegation.js';
 import { TEAM_HINT, TEAMMATE_REQUEST_PREFIX, teamEnabled } from './team.js';
 import { branchTranscript } from './branch-context.js';
+import { sharedHandler, sharingFor, sharingInstructions } from './shared-capabilities.js';
+import { defaultSettings, type SettingsSource } from './settings.js';
 import { workingDirectory } from './working-directory.js';
 import { BackgroundJobs } from './background-jobs.js';
 import { checkpointChanges, checkpoint, repository, type Checkpoint } from './checkpoints.js';
@@ -44,7 +46,7 @@ export function linkedDirectories(ctx: Context, binding: Pick<Binding, 'cwd' | '
   // A directory deleted since it was picked is left out: the agent would be handed a workspace root that does not exist.
   return [...projects, ...(binding.linkedPaths ?? []).filter(path => !taken.has(path) && existsSync(path)).map(path => ({ title: basename(path), path }))];
 }
-type Live = { session: HarnessSession; cwd: string; revision: number; usage: HostUsage | null; managedKey?: string; modelLabel?: string; queue: HarnessOutput[]; ended: boolean; wake: () => void; activeAt: number; held?: HostItemOf<'notice'>[]; turnId?: import('./contracts.js').HostTurnId; continuation?: boolean; ready?: Promise<unknown>; steering?: Promise<void>; steerError?: unknown; steerMessages?: UserMessage[] };
+type Live = { session: HarnessSession; cwd: string; revision: number; usage: HostUsage | null; contextKey?: string; sharedTurn?: AbortSignal; modelLabel?: string; queue: HarnessOutput[]; ended: boolean; wake: () => void; activeAt: number; held?: HostItemOf<'notice'>[]; turnId?: import('./contracts.js').HostTurnId; continuation?: boolean; ready?: Promise<unknown>; steering?: Promise<void>; steerError?: unknown; steerMessages?: UserMessage[] };
 /**
  * How long an external Harness session may sit idle — no turn, and off screen — before its process is closed; the next
  * turn resumes it from its binding. Clients report a shown session every 15 seconds, well inside this window.
@@ -53,7 +55,7 @@ const IDLE_CLOSE_MS = 60_000;
 /** How often the idle reclaimer looks for sessions to close; short idle windows (tests) sweep proportionally faster. */
 const idleSweepMs = (idleCloseMs: number) => Math.min(60_000, Math.max(5, Math.floor(idleCloseMs / 4)));
 /** Drains the native session continuously: usage readings land as they arrive (also between turns), everything else queues for the turn loop. */
-function pump(live: Live, jobs: BackgroundJobs, sessionEvent: (event: Extract<import('./contracts.js').HostEvent, { type: 'session.auth.changed' | 'session.account.changed' | 'session.notice' | 'session.continued' }>) => void): void {
+function pump(live: Live, jobs: BackgroundJobs, onEnd: () => void, sessionEvent: (event: Extract<import('./contracts.js').HostEvent, { type: 'session.auth.changed' | 'session.account.changed' | 'session.notice' | 'session.continued' }>) => void): void {
   void (async () => {
     try {
       for await (const value of live.session.outputs) {
@@ -63,7 +65,7 @@ function pump(live: Live, jobs: BackgroundJobs, sessionEvent: (event: Extract<im
         live.queue.push(value);
         live.wake();
       }
-    } finally { jobs.close(); live.ended = true; live.wake(); }
+    } finally { onEnd(); jobs.close(); live.ended = true; live.wake(); }
   })();
 }
 /** Persisted across restarts: the context reading for display, and the cumulative counters usageDelta subtracts from. */
@@ -142,7 +144,8 @@ export class DshRunner {
     private readonly accountChanged: (harness: Binding['harness'], account: HarnessAccountSnapshot) => void = () => {},
     private readonly harnessKind: (harness: string) => BuiltinExternalHarness | undefined = id => (BUILTIN_EXTERNAL_HARNESSES as readonly string[]).includes(id) ? id as BuiltinExternalHarness : undefined,
     private readonly discussionHarnesses?: () => Array<{ id: string; label: string }>,
-    private readonly harnessLabel: (harness: string) => string = id => id) {
+    private readonly harnessLabel: (harness: string) => string = id => id,
+    private readonly settings: SettingsSource = defaultSettings) {
     this.idleCloseMs = typeof idleClose === 'function' ? idleClose : () => idleClose;
     ctx.inject(['jobs'], scope => { scope.jobs.attachController('harness'); });
     // A Harness process holds the native conversation, so it lives as long as the session does; idling that long
@@ -272,7 +275,6 @@ export class DshRunner {
     const { agent, messages, turn, step, signal } = payload;
     signal.throwIfAborted();
     const managed = binding.managedBy ? await this.managed.get(agent.id)!.context() : undefined;
-    const managedKey = managed ? JSON.stringify(managed) : undefined;
     const worktree = binding.delegation?.worktree;
     if (worktree?.removed) throw new Error('该会话的独立 worktree 已合并或删除，无法继续对话；如需继续，请派出新的队友。');
     if (this.closingWorktree(binding.cwd)) throw new Error('该会话所在的独立 worktree 正在合并或删除，本轮未执行；请稍后再试。');
@@ -293,6 +295,9 @@ export class DshRunner {
     const discussionPermission = kind ? DISCUSSION_PERMISSION[kind] : undefined;
     if (discussion && !discussionPermission) throw new Error(`Harness "${binding.harness}" 不支持只读会话`);
     if (discussion) binding.permission = discussionPermission as Binding['permission'];
+    const allowedSharing = () => sharingFor(this.settings(), binding, kind, agent.session.header.origin === 'subagent');
+    const sharing = delegation && allowedSharing();
+    const contextKey = JSON.stringify(managed ?? sharing);
     // Only sessions launched with the session CLI instructions can act on the hint.
     if (input.length && delegation && !discussion && !binding.managedBy && teamEnabled(agent)) input.push({ type: 'text', text: TEAM_HINT });
     let live = this.live.get(agent.id);
@@ -304,7 +309,8 @@ export class DshRunner {
       this.live.delete(agent.id);
       live = undefined;
     }
-    if (live && managedKey !== live.managedKey) {
+    // A sharing change can wait for the native background task. Calls check the current settings independently.
+    if (live && contextKey !== live.contextKey && (managed || (!continuation && !live.session.hasBackgroundTasks?.()))) {
       if (live.session.hasBackgroundTasks?.()) throw new Error('工单上下文已更新，请等待后台任务结束后继续');
       await live.session.close(); this.live.delete(agent.id); live = undefined;
     }
@@ -330,29 +336,34 @@ export class DshRunner {
       const linked = discussion ? [] : linkedDirectories(this.ctx, binding);
       const linkedNote = linked.length ? `\n\n[DSH 关联项目]\n本会话除工作目录外还关联了以下项目，可按当前权限直接访问其目录：\n${linked.map(workspace => `- ${workspace.title}：${workspace.path}`).join('\n')}\n[/DSH 关联项目]` : '';
       const access = !managed && !discussion && delegation ? await delegation.environment(agent.id) : undefined;
+      let session: HarnessSession;
+      const shared = sharing && access ? delegation!.share(access.DSH_DELEGATE_ENDPOINT!, sharedHandler(this.ctx, agent, sharing, this.settings, () => {
+        const current = this.live.get(agent.id);
+        return current && current.session === session && current.turnId && !current.ended ? current.sharedTurn : undefined;
+      })) : undefined;
       const hints = { ...(managed ? { ...managed, instructions: managed.instructions + carried + linkedNote }
         : discussion ? { discussion, instructions: binding.delegation!.requestHash.startsWith(TEAMMATE_REQUEST_PREFIX)
           ? '当前是只读会话。只分析和提出建议；不能修改文件、执行有副作用的操作或创建子会话。需要授权的操作会请用户逐条批准，被拒绝时换用其他方式继续。'
           : '当前是只读会话。只分析和提出建议；不能修改文件、执行有副作用的操作、创建子会话或请求用户授权。' + carried }
-        : delegation ? { environment: { ...process.env, ...access }, instructions: delegationInstructions(this.discussionHarnesses?.()) + carried + linkedNote }
+        : delegation ? { environment: { ...process.env, ...access }, instructions: delegationInstructions(this.discussionHarnesses?.()) + carried + linkedNote
+            + (sharing ? sharingInstructions(sharing) : ''), ...(shared ? { sharedMcpServer: shared.server } : {}) }
         : carried || linkedNote ? { instructions: carried + linkedNote } : {}),
         ...(linked.length ? { additionalDirectories: linked.map(workspace => workspace.path) } : {}),
         ...(binding.model ? { model: binding.model } : {}), ...(binding.thinking ? { thinkingOptionId: binding.thinking } : {}),
         ...(binding.permission ? { permissionModeId: binding.permission } : {}), ...(!discussion && binding.configs ? { configValues: binding.configs } : {}),
         ...(binding.usage ? { usage: binding.usage } : {}) };
-      const revoke = () => { if (access) delegation!.revoke(access.DSH_DELEGATE_TOKEN!); };
-      let session: HarnessSession;
+      const revoke = () => { shared?.revoke(); if (access) delegation!.revoke(access.DSH_DELEGATE_TOKEN!); };
       try {
         session = unwrap(await adapter.open(binding.nativeRef
           ? { kind: 'resume', cwd: binding.cwd, nativeRef: binding.nativeRef, ...hints }
           : { kind: 'create', cwd: binding.cwd, ...hints }));
       } catch (error) { revoke(); throw error; }
       // Every path that ends this process closes the session; its credential ends with it.
-      if (access) { const close = session.close.bind(session); session.close = async () => { try { await close(); } finally { revoke(); } }; }
-      live = { session, cwd: binding.cwd, revision: 0, usage: session.initialUsage, managedKey, queue: [], ended: false, wake: () => {}, activeAt: Date.now(),
+      if (access) { const close = session.close.bind(session); session.close = async () => { revoke(); await close(); }; }
+      live = { session, cwd: binding.cwd, revision: 0, usage: session.initialUsage, contextKey, queue: [], ended: false, wake: () => {}, activeAt: Date.now(),
         ...(session.initialState.resolvedModelLabel ? { modelLabel: session.initialState.resolvedModelLabel } : {}) };
       const opened = live;
-      pump(opened, new BackgroundJobs(this.ctx, agent, session), event => {
+      pump(opened, new BackgroundJobs(this.ctx, agent, session), revoke, event => {
         if (event.type === 'session.auth.changed') {
           if (!binding.model?.id.startsWith('dsh~') && !session.initialState.effectiveModel?.id.startsWith('dsh~')) {
             this.authChanged(binding.harness, event.authStatus);
@@ -429,6 +440,7 @@ export class DshRunner {
       signal.throwIfAborted();
       submitted = true;
       current.turnId = turnId; current.continuation = continuation; current.steerError = undefined; current.steerMessages = [];
+      if (sharing && allowedSharing()) current.sharedTurn = questionSignal;
       const starting = current.session.execute({ type: 'turn.start', turnId, input, ...(continuation ? { continuation } : {}) });
       current.ready = starting;
       this.drainSteering(agent);
@@ -452,7 +464,9 @@ export class DshRunner {
         const event = value.event;
         if (event.type === 'session.state.changed') {
           if (event.state.effectiveModel) current.modelLabel = event.state.resolvedModelLabel;
-          await this.saveState(binding, event.state); continue;
+          await this.saveState(binding, event.state);
+          if (current.sharedTurn && !allowedSharing()) current.sharedTurn = undefined;
+          continue;
         }
         if (event.type === 'session.faulted') throw new Error(event.error.message);
         if (!('turnId' in event) || event.turnId !== turnId) continue;
@@ -523,7 +537,7 @@ export class DshRunner {
       }
       throw error;
     } finally {
-      current.turnId = undefined; current.continuation = false;
+      current.turnId = undefined; current.sharedTurn = undefined; current.continuation = false;
       current.activeAt = Date.now();
       await current.steering;
       signal.removeEventListener('abort', cancel);

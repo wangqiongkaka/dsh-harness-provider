@@ -59,6 +59,8 @@ export const Config = Schema.object({
   dispatchPermissions: Schema.dict(Schema.string()).default({}).volatile(),
   defaultHarness: Schema.string().pattern(/^(?:last|dsh|(?!harness$)[a-z0-9][a-z0-9_-]{0,63})$/).default('last').volatile(),
   idleCloseSeconds: count(5, 60),
+  shareMcpTools: Schema.boolean().default(false).volatile(),
+  shareSkills: Schema.boolean().default(false).volatile(),
   progressFeedback: Schema.boolean().default(true).volatile(),
   progressFeedbackText: Schema.string().role('textarea').default(feedbackInstructions).volatile(),
   requestTimeoutSeconds: count(5, 60),

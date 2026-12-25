@@ -45,7 +45,7 @@ const commands = () => update({ sessionUpdate: 'available_commands_update', avai
 let counter = 0;
 const app = agent({ name: 'peer' })
   .onRequest('initialize', ({ params, client }) => { ctx = client; note({ initialize: params.clientCapabilities, instructions: process.env.PEER_INSTRUCTIONS ?? null }); return { protocolVersion: 1, agentCapabilities: { loadSession: true, promptCapabilities: { image: true }, sessionCapabilities: { fork: {}, resume: {}, close: {} } }, authMethods: [], ...(process.env.NO_STEERING ? {} : { _meta: { steering: { supported: true } } }) }; })
-  .onRequest('session/new', async ({ params, client }) => { ctx = client; note({ new: params }); setTimeout(commands, 10);
+  .onRequest('session/new', async ({ params, client }) => { ctx = client; note({ new: params, noProxy: process.env.NO_PROXY }); setTimeout(commands, 10);
     if (process.env.DELAY_MODELS) {
       setTimeout(() => update({sessionUpdate: 'config_option_update', configOptions: options()}), 80);
       return {sessionId, configOptions: []};
@@ -1537,19 +1537,40 @@ test('a final hook diff never rewrites an Edit or Write row, and a status-only c
 });
 
 
-test('工单 MCP 配置通过实际 ACP 请求传给创建和恢复，普通会话仍为空', {timeout:15000}, async()=>{
+test('普通会话按开关传递共享 MCP，创建与恢复保留工单和未共享会话的原行为', {timeout:15000}, async()=>{
  const f=await fixture();
  const servers=[{type:'http',name:'dsh-superagent',url:'http://127.0.0.1:1234/mcp',headers:[{name:'Authorization',value:'Bearer test-only'}]}];
- const adapter=new AcpAdapter({profile:f.profile,environment:{}});
+ const adapter=new AcpAdapter({profile:f.profile,environment:{NO_PROXY:'example.test'}});
  try{
   const first=value(await adapter.open({kind:'create',cwd:f.root,mcpServers:servers}));
   const ref=first.initialState.nativeRef;await first.close();
   const second=value(await adapter.open({kind:'resume',cwd:f.root,nativeRef:ref,mcpServers:servers}));await second.close();
   const plain=value(await adapter.open({kind:'create',cwd:f.root}));await plain.close();
+  const sharedMcpServer={...servers[0],name:'dsh-bridge'};
+  const shared=value(await adapter.open({kind:'create',cwd:f.root,sharedMcpServer}));await shared.close();
+  const resumed=value(await adapter.open({kind:'resume',cwd:f.root,nativeRef:ref,sharedMcpServer}));await resumed.close();
   const notes=await f.notes();
-  assert.deepEqual(notes.filter(note=>note.new).map(note=>note.new.mcpServers),[servers,[]]);
-  assert.deepEqual(notes.find(note=>note.load).load.mcpServers,servers);
+  assert.deepEqual(notes.filter(note=>note.new).map(note=>note.new.mcpServers),[servers,[],[sharedMcpServer]]);
+  assert.deepEqual(notes.filter(note=>note.load).map(note=>note.load.mcpServers),[servers,[sharedMcpServer]]);
+  assert.deepEqual(notes.filter(note=>note.new).map(note=>note.noProxy).slice(-2),['example.test','example.test,127.0.0.1,localhost']);
  }finally{await adapter.close();await f.close();}
+});
+
+test('Pi 和 OpenCode 共享 MCP 走启动配置，不能触发工单的完全访问策略', async () => {
+  const sharedMcpServer = { type: 'http', name: 'dsh-bridge', url: 'http://127.0.0.1:1/mcp', headers: [] };
+  for (const kind of ['opencode', 'pi']) {
+    const f = await fixture();
+    const launched = [];
+    const permissionModes = () => ({ currentModeId: 'default', availableModes: [{ id: 'default', name: '默认' }] });
+    const adapter = new AcpAdapter({ profile: { ...f.profile, kind, permissionModes, spawn(env) { launched.push(env); return f.profile.spawn(env); } }, environment: {} });
+    try {
+      const session = value(await adapter.open({ kind: 'create', cwd: f.root, sharedMcpServer, permissionModeId: 'default' }));
+      await session.close();
+      assert.equal(launched[0].DSH_PERMISSION_GATE, undefined);
+      assert.equal(launched[0].DSH_MCP_SERVERS, JSON.stringify([sharedMcpServer]));
+      assert.deepEqual((await f.notes()).find(note => note.new).new.mcpServers, []);
+    } finally { await adapter.close(); await f.close(); }
+  }
 });
 
 test('Antigravity 在未授权或讨论权限不匹配时拒绝启动进程', async () => {

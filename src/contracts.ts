@@ -127,6 +127,8 @@ interface SessionHints {
   usage?: HostUsage;
   /** Host capability text for the model: the agent's own instruction channel when it has one, otherwise the end of every prompt. */
   instructions?: string;
+  /** The ordinary session's DSH bridge never selects managed permissions. */
+  sharedMcpServer?: ManagedSessionContext['mcpServers'][number];
   mcpServers?: ManagedSessionContext['mcpServers'];
 }
 export type OpenSessionInput = (SessionHints & { kind: 'create' }) | (SessionHints & { kind: 'resume'; nativeRef: NativeSessionRef });

@@ -1,9 +1,7 @@
-import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import type { Context } from '@deepseek-ai/cordis';
 import type { Agent } from '@deepseek-ai/dsh-agent';
-import { ToolCallId } from '@deepseek-ai/dsh-llm';
-import type { ToolDefinition } from '@deepseek-ai/dsh-tools';
+import { resolveHostTools } from './host-tools.js';
 import type {} from '@deepseek-ai/dsh-agent-team';
 import { modelPick, selection } from './remote.js';
 
@@ -36,23 +34,11 @@ export const TEAM_HINT = '\n\n[DSH 智能体团队协作已开启：可按 DSH �
  * (Team tools exist only while the root's Team mode is on), then the host's dispatch runs it with its policy and guards.
  */
 export async function runTeamTool(ctx: Context, agent: Agent, name: (typeof TEAM_TOOLS)[number], args: unknown, signal: AbortSignal): Promise<unknown> {
-  const tools = agent.ctx.get('tools');
-  if (!tools) throw new Error('DSH 工具服务不可用');
-  // Hosts with step-time conditions admit per step; older ones keep per-Agent registrations that `get` already scopes.
-  const resolver = tools as unknown as { resolve?(context: unknown): Promise<{ view(scope: Agent): ReadonlyMap<string, ToolDefinition>; dispose(): void }> };
-  type Selection = { provider: string; model: string };
-  const state = ctx.get('sessionProjections')?.stateOf(agent.session, 'modelSelection') as { pending: Selection | null; lastUsed: Selection | null } | undefined;
-  const selection = state?.pending ?? state?.lastUsed ?? ctx.get('agentDefaultModel')?.currentSelection();
-  const toolSet = await resolver.resolve?.({ agent, modelSelection: selection ?? { provider: '', model: '' }, signal });
+  const tools = await resolveHostTools(ctx, agent, signal);
   try {
-    const tool = toolSet ? toolSet.view(agent).get(name) : tools.get(name, agent);
-    if (!tool) throw new Error(teamEnabled(agent) ? `当前会话不能使用 ${name}` : '智能体团队协作未开启；请让用户在模型菜单中开启后再试');
-    // Through the host's own dispatch, so pre-execute policy, approval and guards apply as they do to a DSH member's call.
-    // The admitted set goes along: a host that admits per step runs no conditional tool (every Team tool is one) without it.
-    const batch = await tools.execute({ calls: [{ type: 'tool-call', id: ToolCallId(`harness-team-${randomUUID()}`), name, arguments: JSON.stringify(args) }], signal, agent,
-      ...(toolSet ? { toolSet } : {}) } as Parameters<typeof tools.execute>[0]);
-    const result = batch.results[0]!.result;
+    if (!tools.get(name)) throw new Error(teamEnabled(agent) ? `当前会话不能使用 ${name}` : '智能体团队协作未开启；请让用户在模型菜单中开启后再试');
+    const result = await tools.execute(name, args, 'team');
     if (result.isError) throw new Error(result.error.message);
     return result.value;
-  } finally { toolSet?.dispose(); }
+  } finally { tools.dispose(); }
 }

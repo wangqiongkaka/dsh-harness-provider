@@ -147,6 +147,15 @@ createRoot(document.querySelector('#root')).render(<App />);
     const name = label => row.getByRole('textbox', { name: `${label} 显示名称`, exact: true });
     const shown = label => row.getByRole('switch', { name: `在选择列表中显示 ${label}`, exact: true });
     const last = () => page.evaluate(() => window.writes.at(-1));
+    for (const [label, field] of [['共享 DSH MCP 工具', 'shareMcpTools'], ['共享 DSH 技能', 'shareSkills']]) {
+      const toggle = page.getByRole('switch', { name: label, exact: true });
+      await expect(toggle).toHaveAttribute('aria-checked', 'false');
+      await toggle.click();
+      assert.deepEqual(await last(), [field, true]);
+      await expect(toggle).toHaveAttribute('aria-checked', 'true');
+      await toggle.press('Space');
+      assert.deepEqual(await last(), [field, false]);
+    }
     const defaultMenu = async () => {
       await page.getByRole('button', { name: '新会话默认 Harness', exact: true }).click();
       const items = await page.getByRole('menu', { name: '新会话默认 Harness' }).getByRole('menuitemradio').allTextContents();

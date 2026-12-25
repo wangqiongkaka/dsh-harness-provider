@@ -70,7 +70,22 @@ dsh --profile web
 - 使用 DSH 输入框继续对话，使用原停止按钮取消当前轮次。
 - 运行中发送的消息会插入当前原生轮次；如果 Agent 未确认插入，本轮会取消并暂停，等待恢复。
 - 图片由 DSH 校验后发送给 Harness；普通文件以本地路径提供，由 CLI 按其权限读取。
-- 外部 Harness 的 `/` 菜单显示 Agent 公布的技能和本地命令。Codex 技能会在发送时由 `/name` 转为 `$name`。
+- 外部 Harness 的 `/` 菜单显示 Agent 公布的技能和本地命令。Codex 自带的技能会在发送时由 `/name` 转为 `$name`。
+
+### 在外部 Harness 中使用 DSH 的 MCP 工具和技能
+
+在 **设置 → Harness** 中按需开启以下两项。两项默认都关闭，分别对当前 Profile 下的普通外部会话生效。安装、更新和账号授权仍在 DSH 原有入口管理。
+
+| 开关 | 外部会话能做什么 |
+| --- | --- |
+| 共享 DSH MCP 工具 | 用 `dsh_list_mcp_tools` 查询当前会话可用的工具、参数和加载说明。用 `dsh_call_mcp_tool` 传入完整的 `name` 和 `arguments`。对按需加载的服务，先调用目录中的加载工具，再查询一次目录。 |
+| 共享 DSH 技能 | 用 `dsh_list_skills` 查询摘要，按名称用 `dsh_load_skill` 加载正文，用 `dsh_read_skill_resource` 按相对路径读取技能目录内的本机资料。脚本、CLI 和网络操作仍需相应的执行环境和权限。 |
+
+例如，启用技能共享后，在输入框键入 `/` 可以看到允许用户和模型调用的 DSH 技能。同名时优先保留原生命令和技能。选中共享技能后，Harness 收到原始的 `/技能名` 请求，模型按说明通过桥接加载正文。使用工具搜索的客户端可查找 `dsh-bridge`。共享不会将技能复制到各 CLI 的原生目录。
+
+开启后从下一轮生效。原生进程仍有后台任务时，等任务结束再恢复会话并接入新能力。关闭后立即拒绝该类新调用，已发给外部模型的内容仍可能保留在会话历史里。受控工单、委派、团队子会话、只读和计划模式不接入普通会话的桥接。
+
+桥接仅监听本机回环地址。各原生进程使用不同的临时凭据，仅在活跃轮次允许调用。工具按当前 Agent 的可见范围和宿主审批策略执行。外部模型会收到工具说明、调用结果以及所读取的技能内容，DSH 管理的上游账号凭据不会随连接配置分发。
 
 ### 权限模式
 
@@ -166,16 +181,16 @@ macOS 默认识别 `/Applications/WorkBuddy AI.app`。其他安装位置可用 `
 
 安装 [OpenCode](https://opencode.ai/) 即可在输入栏选择，已验证 v2.2.7 的原生 `opencode acp`，无需额外桥接器。可用 `OPENCODE_BIN` 指定可执行文件；未安装时不出现在选择器。使用 OpenCode 本身的登录、模型目录和推理档位，也可直接选择 DSH 外部模型和 DSH 声明的推理档位（无需为该模型另行配置 OpenCode 凭据）。
 
-- 支持会话恢复、末尾分支、模型及推理强度选择，可作为团队队友。OpenCode ACP 不支持按历史轮次截断分支和原生撤回。和 Pi 一样，不对受控会话开放。
+- 支持会话恢复、末尾分支、模型及推理强度选择，可作为团队队友。OpenCode ACP 不支持按历史轮次截断分支和原生撤回。
 - 要在 DSH 显示 ChatGPT 订阅额度，在终端运行 `opencode auth login openai --method chatgpt-browser --standalone` 并完成授权，再选 OpenCode 的 `openai/` 原生模型。插件只读查询 OpenCode 当前启用的 Codex OAuth（也支持 `chatgpt-headless`），不发送模型请求、不复用其他 Harness 的账号。「Sign in with ChatGPT」的令牌共享登录不走此接口，余量请在 [ChatGPT 用量设置](https://chatgpt.com/settings/usage) 查看；API Key 不算订阅，DSH 转接模型仍沿用其服务商额度。若切换登录后仍显示旧快照，可热重载插件清空缓存。
 - DSH 系统说明通过当前进程的临时配置目录传入，不进入用户消息。临时目录不改写 OpenCode 的用户配置或项目文件，退出后清理，模型请求通过已复用的本机 Anthropic Messages 网关转发。
-- 默认逐条确认，可选择只读免问、只读或 OpenCode 原生权限。限制权限或使用 DSH 外部模型时不加载项目级配置，避免项目规则放宽权限或覆盖网关路由；原生权限加原生模型继续加载项目配置。只读会话禁止命令、写入、子代理和 MCP 工具，不提供审批提权入口。这是工具权限，不是操作系统沙箱。
+- 默认逐条确认，可选择只读免问、只读或 OpenCode 原生权限。限制权限、使用 DSH 外部模型或接入 DSH MCP 服务（含技能共享）时，临时配置停用项目级配置，避免项目覆盖权限、网关或桥接地址。只读会话禁止命令、写入、子代理和 MCP 工具，不提供审批提权入口。
 
 ### Pi
 
 Pi 没有原生 ACP，插件随包提供社区适配器 [`pi-acp`](https://github.com/svkozak/pi-acp)（0.0.36），由它启动本机 `pi --mode rpc`；用户只需安装 `pi`；模型可以用 DSH 已配置的外部模型（默认开启，无需登录 Pi），也可以按 Pi 自身方式配置服务商（`/login`、API Key 环境变量或 `~/.pi/agent/models.json`），两者同时列在模型菜单中。可通过启动环境变量 `PI_ACP_PI_COMMAND` 指定 `pi` 路径。
 
-- Pi 本体没有权限系统，插件通过随会话加载的 Pi 扩展（`--extension pi-permission-gate.mjs`）在工具调用前提供审批：**完全权限**不经审批（默认，已有的 DSH 完全访问权限会自动继承）；**只读免问**放行 `read`、`grep`、`find`、`ls`，其余工具逐条确认；**逐条确认**对每次工具调用弹窗，由用户在 DSH 中允许或拒绝。审批策略在 Pi 启动时固定，运行中切换模式会关闭并重启 Pi 进程。`pi-acp` 不把 MCP 服务器交给 Pi，受控会话（如 Superagent 执行器）依赖 MCP 工具，因此 Pi 不出现在受控会话可选列表中，直接绑定会被拒绝。
+- Pi 本体没有权限系统，插件通过随会话加载的 Pi 扩展（`--extension pi-permission-gate.mjs`）在工具调用前提供审批：**完全权限**不经审批（默认，已有的 DSH 完全访问权限会自动继承）；**只读免问**放行 `read`、`grep`、`find`、`ls`，其余工具逐条确认；**逐条确认**对每次工具调用弹窗，由用户在 DSH 中允许或拒绝。审批策略在 Pi 启动时固定，运行中切换模式会关闭并重启 Pi 进程。Pi 通过随包扩展 `pi-mcp-bridge.mjs` 接入 DSH 提供的 HTTP MCP 工具。
 - 只读会话以 `--tools read,grep,find,ls` 启动 Pi：工具白名单同时作用于内置与扩展工具，参与者无法执行命令或写文件。这是工具白名单而非沙箱，Pi 扩展本身仍会加载。
 - 模型与推理强度来自 Pi 的模型目录和 thinking 档位，分开展示；DSH 进展反馈与宿主说明通过 `--append-system-prompt` 传入，不进入用户消息。
 - Pi 回复时可以插话。如果消息到达时 Pi 已经结束当前轮次，DSH 会把它排到下一轮，避免重复发送。
@@ -244,6 +259,8 @@ Claude 原生连接丢失或报告会话已结束时，插件会关闭失效连�
 | 会话 | `customHarnessOverrides` 自定义 Harness | 沿用 YAML | 仅在配置了 `customHarnesses` 时显示，保存后立即生效，不需要重载或重启。按自定义项的 `id` 设置 `label`（显示名称，留空沿用 YAML）和 `hidden`（隐藏规则同内置 Harness）；改回 YAML 的值不会留下覆盖。新增、删除自定义项，以及 `command`/`args`/`env`/`configDir`/`dshModels`/`oneApiQuota` 只能在 YAML 的 `customHarnesses` 中修改 |
 | 会话 | `harnessConfigs` Harness 启动配置 | 全部未设置 | 按 Harness id（含 `dsh` 和自定义 id）存 `model`、`thinking`、`permission`，在内置 / 自定义 Harness 行内选择。新会话、切换到该 Harness，以及派发默认设置中未设置的项使用它；未设置或已不提供的项用 Harness 默认（权限用上文的初始默认，DSH 原生用宿主默认）。下次新建、切换或派发生效 |
 | 会话 | `idleCloseSeconds` 空闲回收（秒） | 60 | 下一次空闲扫描 |
+| 会话 | `shareMcpTools` 共享 DSH MCP 工具 | 关闭 | 下一轮接入，关闭立即拒绝新调用 |
+| 会话 | `shareSkills` 共享 DSH 技能 | 关闭 | 菜单随设置刷新，下一轮接入，关闭立即拒绝新读取 |
 | 会话 | `progressFeedback` / `progressFeedbackText` 是否向外部 Harness（Codex、Claude Code、Antigravity、Pi、OpenCode）注入中文进展反馈说明，及其文本 | 开 / 内置说明 | 原生进程下次启动 |
 | 团队协作 | `dispatchModels` / `dispatchPermissions` 派发默认设置：DSH 原生和每个外部 Harness 各一行，带模型、推理强度、权限选择和开关（DSH 原生的权限即宿主的权限预设，模型来自宿主已配置的模型）。权限（`dispatchPermissions`，按 Harness id 存模式 id）决定队友的启动权限，可比 Lead 更宽，菜单中危险模式带盾牌标记；所选模式已不被该 Harness 提供时派出会报错而不是静默改用其他模式；只能选择两种以上模式的 Harness 才显示该项。开关关闭（`disabled: true`）时 Lead 不能派出该 Harness 的队友，团队说明也不再列出它；开启时，队友未指定模型就按这里的选择启动。未设置的项显示为“跟随 Harness 设置”，使用 `harnessConfigs` 中该 Harness 的配置（只设了推理强度时，模型取 Harness 配置；设了模型时，不沿用 Harness 配置的推理强度） | 全部开启、跟随 Harness 设置 | 下次派发；团队说明在成员下次启动时更新 |
 | 高级 | `requestTimeoutSeconds` / `sessionLoadTimeoutSeconds` ACP 请求、会话加载与分支超时（秒） | 60 / 120 | 下一次请求 |
@@ -321,7 +338,7 @@ DSH Host
 └── HarnessService
     ├── DshRunner              运行、取消、插入消息和持久化状态
     ├── DshOutput              将 Harness 事件转换为 DSH 消息
-    ├── DelegationBridge       会话指令入口：改名、工作目录、模型查询与团队工具
+    ├── DelegationBridge       会话指令与独立鉴权的 /mcp 共享入口
     └── AcpAdapter
         ├── codex-acp          → 本机 Codex CLI
         ├── claude-agent-acp   → 本机 Claude Code CLI（兼容 reclaude）
@@ -330,17 +347,17 @@ DSH Host
         └── pi-acp             → 本机 pi --mode rpc
 ```
 
-外部 Harness 共用同一个 ACP 适配层，差异集中在 `src/acp-profiles.ts`。插件不向 Agent 声明文件系统或终端能力；工具由各 CLI 在自己的权限策略下执行。普通会话不额外传入 MCP 服务器。
+外部 Harness 共用同一个 ACP 适配层，差异集中在 `src/acp-profiles.ts`。普通会话仅在开启共享时接入一个本机 HTTP MCP 服务。Pi 通过随包扩展接入，OpenCode 通过进程专用的临时配置接入，其余适配器在 ACP 会话创建和恢复时接收服务配置。共享入口和工单工具分开传递，开启共享不会切换到工单权限。
 
 选择 DSH 外部模型的会话通过 `src/claude-dsh-models.ts` 将协议转为宿主的 `llm.stream()`（Claude Code 走 Anthropic Messages 协议，Codex 走 OpenAI Responses 协议，Pi 经随包扩展 `pi-dsh-provider` 走 Anthropic Messages 协议），复用各服务商适配器与上下文窗口配置；工具执行仍留在对应 CLI（Codex 会话开始后不支持在原生模型与 DSH 模型间跨服务商切换）。
 
 ### 供插件管理的工单会话
 
-`ctx.harness.manageSession(sessionId, { owner, harness, context, selection? })` 绑定已有的 DSH 会话，不创建新会话，也不修改用户记忆的 Harness、模型或推理强度。`harness: 'dsh'` 固定主会话使用原生执行；外部工单使用 `codex` 或 `claude-code`（不支持 `antigravity`），并以完全权限执行。该接口仅供可信插件调用，没有开放远程或模型工具入口。
+`ctx.harness.manageSession(sessionId, { owner, harness, context, selection? })` 绑定已有的 DSH 会话，不创建新会话，也不修改用户记忆的 Harness、模型或推理强度。`harness: 'dsh'` 固定主会话使用原生执行；可接收工单工具的外部 Harness 由 `managedHarnesses()` 列出。该接口仅供可信插件调用，没有开放远程或模型工具入口。
 
 `managedSessionOptionsVersion >= 1` 表示支持 `selection: { model?: string, thinking?: string, fast?: boolean }`。省略字段保留 Harness 默认行为（模型和推理沿用最近可用选择）；显式值按能力目录校验，快速模式适配 `fast` / `fast-mode` 的布尔值或 `on/off` 表示，不支持时拒绝绑定。只在首次绑定时应用，恢复已有受控会话不会覆盖原选择。插件可用 `models({ sessionId, harness })` 查询目录，并用 `validateManagedSessionSelection(sessionId, harness, selection)` 在保存设置前只读校验；调用方应先检查能力版本，避免旧版本忽略参数。DSH 原生会话不接受 `selection`。
 
-外部工单的 `context()` 返回 `{ instructions, environment?, mcpServers }`。系统说明通过原生系统／开发者通道传入，HTTP MCP 配置通过 ACP 创建及恢复请求传入，不混入用户正文。说明或连接配置变化时，下一轮关闭空闲进程并恢复原生会话；仍有后台任务时明确暂停，避免更新上下文时杀死任务。
+外部工单的 `context()` 返回 `{ instructions, environment?, mcpServers }`。系统说明通过原生系统／开发者通道传入，HTTP MCP 配置随原生进程或 ACP 会话传入，不混入用户正文。说明或连接配置变化时，下一轮关闭空闲进程并恢复原生会话；仍有后台任务时明确暂停，避免更新上下文时杀死任务。
 
 绑定持久化 `managedBy` 管理方标识和模型、推理、快速模式选择；说明、环境和 MCP 凭据只在内存中。重启后，管理方须重新调用 `manageSession`，否则会话拒绝运行。结束派工时调用 `releaseManagedSession(sessionId, owner)` 撤销接入并关闭原生进程，持久化绑定保留以供后续恢复。
 

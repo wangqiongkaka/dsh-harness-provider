@@ -3,6 +3,7 @@ import type { Agent } from '@deepseek-ai/dsh-agent';
 
 interface WorkingDirectory {
   get(session: Agent['session']): string;
+  host?(session: Agent['session']): { id: string; cwd: string } | undefined;
   set(agent: Agent, path: string): Promise<string>;
 }
 

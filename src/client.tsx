@@ -163,6 +163,8 @@ const zh = {
   'setting.customHarnessOverrides': '自定义 Harness', 'setting.customHarnessOverrides.hint': '修改 customHarnesses 中各项的显示名称、新会话或切换时使用的模型、推理强度和权限，以及是否在选择列表中显示，保存后立即生效；名称留空即沿用 YAML。颜色跟随同底座的内置 Harness。',
   customHarnessYaml: '新增、删除，以及启动命令、参数、环境变量、配置目录、DSH 外部模型和 OneAPI 额度只能在 YAML 中修改。',
   'setting.idleCloseSeconds': '空闲回收', 'setting.idleCloseSeconds.hint': '会话不在屏幕上且空闲超过该时长后关闭原生进程，下一轮按原生会话恢复；仍有后台任务时保留。',
+  'setting.shareMcpTools': '共享 DSH MCP 工具', 'setting.shareMcpTools.hint': '从下一轮起，普通外部会话可按 DSH 权限调用工具。外部模型会收到工具说明和调用结果。关闭后立即拒绝新调用。',
+  'setting.shareSkills': '共享 DSH 技能', 'setting.shareSkills.hint': '从下一轮起，普通外部会话可按需读取技能说明和配套资料。同名时优先使用 Harness 自带技能。关闭后立即拒绝新读取。',
   'setting.dispatchModels': '派发默认设置', 'setting.dispatchModels.hint': '关闭后 Lead 不能派出该 Harness 的队友。开启时，队友未指定模型就使用这里的模型和推理强度，并按这里的权限启动；未设置的项跟随上方该 Harness 的设置。', menuPermission: '权限', pickHarness: '跟随 Harness 设置', 'preset.read-only': '只读', 'preset.workspace-write': '工作区可写', 'preset.danger-full-access': '完全访问', dispatchEnabled: '允许派出 {name}',
   dispatchConfirmTitle: '确认派出队友', dispatchConfirmTask: '任务分工', dispatchConfirmHarness: '选择 Harness', dispatchConfirmRecommended: '推荐',
   dispatchConfirmDefault: '使用后台默认', dispatchConfirmDefaultWith: '使用默认 · {value}', dispatchConfirmDirectory: '工作目录',
@@ -261,6 +263,8 @@ const en: Record<keyof typeof zh,string> = {
   'setting.customHarnessOverrides':'Custom Harnesses', 'setting.customHarnessOverrides.hint':'Change the display name of each customHarnesses entry, the model, effort and permissions a new session or a switch starts in, and its visibility; changes apply at once, and an empty name keeps the YAML one. The color follows the built-in Harness of the same kind.',
   customHarnessYaml:'Adding or removing entries, and their command, args, env, config directory, DSH external models and OneAPI quota, stay YAML-only.',
   'setting.idleCloseSeconds':'Idle close', 'setting.idleCloseSeconds.hint':'An off-screen session idle this long closes its native process and resumes on the next turn; background tasks keep it open.',
+  'setting.shareMcpTools':'Share DSH MCP tools', 'setting.shareMcpTools.hint':'From the next turn, ordinary external sessions can call tools under DSH permissions. External models receive descriptions and results. Turning this off blocks new calls immediately.',
+  'setting.shareSkills':'Share DSH skills', 'setting.shareSkills.hint':'From the next turn, ordinary external sessions can read skill instructions and resources on demand. Native skills take precedence. Turning this off blocks new reads immediately.',
   'setting.dispatchModels':'Dispatch defaults', 'setting.dispatchModels.hint':'A Lead cannot dispatch a Harness switched off. When on, teammates started without a model pick use the model and effort here and start in the permissions here; anything unset follows that Harness\'s setting above.', menuPermission:'Permissions', pickHarness:'Follow Harness setting', 'preset.read-only':'Read only', 'preset.workspace-write':'Workspace write', 'preset.danger-full-access':'Full access', dispatchEnabled:'Allow dispatching {name}',
   dispatchConfirmTitle:'Confirm teammate dispatch', dispatchConfirmTask:'Task', dispatchConfirmHarness:'Harness', dispatchConfirmRecommended:'Suggested',
   dispatchConfirmDefault:'Use configured default', dispatchConfirmDefaultWith:'Default · {value}', dispatchConfirmDirectory:'Working directory',
@@ -2229,6 +2233,8 @@ export function HarnessSettingsSection({ useHarnessSettings, form, loadAvailable
         onChange={next => settle('customHarnessOverrides', form.set('customHarnessOverrides', next).then((ok: boolean) => { if (ok) refreshHarnesses(); return ok; }))} />, 'wide',
         <p className="hp-set-note"><Info />{t('customHarnessYaml')}</p>)}
       {row('idleCloseSeconds', number('idleCloseSeconds'))}
+      {row('shareMcpTools', toggle('shareMcpTools'))}
+      {row('shareSkills', toggle('shareSkills'))}
       {row('progressFeedback', toggle('progressFeedback'))}
       {row('progressFeedbackText', <DraftInput multiline value={value.progressFeedbackText ?? ''} label={label('progressFeedbackText')} disabled={disabled || !value.progressFeedback}
         onCommit={draft => settle('progressFeedbackText', form.set('progressFeedbackText', draft))} />, 'wide')}

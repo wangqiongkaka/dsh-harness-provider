@@ -7,20 +7,21 @@ import { runInNewContext } from 'node:vm';
 import { Context, Service } from '@deepseek-ai/cordis';
 import Typert from '@deepseek-ai/dsh-typert-registry';
 import { HarnessService, inject } from '../dist/dsh.js';
+import { defaultSettings } from '../dist/settings.js';
 
 test('real slash skill source follows Harness selection, invalidates pending catalogs, retries and restores DSH', async () => {
  const root=await mkdtemp(join(tmpdir(),'dsh-skills-')), ctx=new Context();
  const agents=Object.fromEntries(['one','two','remembered'].map(id=>[id,{id,status:'idle',inbox:{nextTurn:[],nextStep:[]},session:{header:{cwd:root,agentPreset:'default'},snapshotEvents:()=>[],requestHeader(){}}}]));
  class Commands extends Service {
   constructor(ctx){super(ctx,'sessionController');}
-  async resolveAgent(id){if(!agents[id])return {error:new Error('not authorized')};return {agent:agents[id]};}
+  async resolveAgent(id){if(id==='idle-child')return {error:{code:'session/agent-busy'}};if(!agents[id])return {error:new Error('not authorized')};return {agent:agents[id]};}
   async prompt(){} async fork(){} async selectModel(){} updateQueue(){}
  }
  const skill=name=>({name,description:name,modelInvocable:true});
- let dshCalls=0, codexCalls=0, fail=false, pending;
+ let dshCalls=0, codexCalls=0, fail=false, pending, shareSkills=false;
  class Catalog extends Service {
   constructor(ctx){super(ctx,'sessionSkillCatalog');}
-  async list(){dshCalls++;return {skills:[skill('dsh-only')]};}
+  async list(){dshCalls++;return {skills:shareSkills?[skill('dsh-only'),skill('codex-only'),skill('plan'),{...skill('private'),modelInvocable:false}]:[skill('dsh-only')]};}
  }
  const adapter=name=>({
   async listSkills({cwd}) {assert.equal(cwd,root);if(name==='codex'){codexCalls++;if(fail)throw new Error('catalog unavailable');if(pending){pending.entered.resolve();await pending.promise;}}return [skill(name+'-only')];},
@@ -29,9 +30,9 @@ test('real slash skill source follows Harness selection, invalidates pending cat
  const disposers=[];
  try {
   await ctx.plugin(Typert);await ctx.plugin(Commands);await ctx.plugin(Catalog);
-  ctx.provide('agents',{get:id=>agents[id]});ctx.provide('sessions',{});ctx.provide('userQuestions',{});ctx.provide('attachments',{});ctx.provide('fileUploads',{});
+  ctx.provide('agents',{get:id=>agents[id],list:()=>Object.values(agents)});ctx.provide('sessions',{});ctx.provide('userQuestions',{});ctx.provide('attachments',{});ctx.provide('fileUploads',{});
   const original=Object.getOwnPropertyDescriptor(ctx.sessionSkillCatalog,'list');
-  const fiber=await ctx.plugin({inject,apply(scope){new HarnessService(scope,root,{codex:adapter('codex'),'claude-code':adapter('claude')});}});
+  const fiber=await ctx.plugin({inject,apply(scope){new HarnessService(scope,root,{codex:adapter('codex'),'claude-code':adapter('claude')},()=>({...defaultSettings(),shareSkills}));}});
   // Execute the shipped DSH browser source, including its real per-session cache and invalidation callbacks.
   let plugin,source;
   runInNewContext(await readFile('node_modules/@deepseek-ai/dsh-client-ui-skill/lib/client.js','utf8'),{
@@ -69,6 +70,23 @@ test('real slash skill source follows Harness selection, invalidates pending cat
   const switched=ctx.harness.select({sessionId:'one',harness:'claude-code'});
   pending.resolve();await switched;await stale.catch(()=>{});pending=undefined;
   assert.deepEqual(await candidates(),['claude-only']);
+  await ctx.harness.select({sessionId:'one',harness:'codex'});
+  assert.deepEqual(await candidates(),['codex-only']);
+  shareSkills=true;
+  ctx.emit('settings/document-updated','harness-plugin',1);
+  assert.deepEqual(await candidates(),['codex-only','dsh-only']);
+  const binding=await ctx.harness.bindings.read('one');
+  for(const extra of [{managedBy:'worker'},{delegation:{parentSessionId:'parent',requestHash:'child'}},{permission:'read-only'},{permission:'readOnly'}]){
+   await ctx.harness.bindings.write({...binding,...extra});
+   const view=await ctx.sessionSkillCatalog.list({sessionId:'one'},new AbortController().signal);
+   assert.deepEqual(view.skills.map(item=>item.name),['codex-only']);
+  }
+  await ctx.harness.bindings.write(binding);
+  await ctx.harness.bindings.write({...binding,sessionId:'idle-child'});
+  assert.deepEqual(await candidates('idle-child'),['codex-only']);
+  shareSkills=false;
+  ctx.emit('settings/document-updated','harness-plugin',2);
+  assert.deepEqual(await candidates(),['codex-only']);
   await ctx.harness.select({sessionId:'one',harness:'dsh'});
   assert.deepEqual(await candidates(),['dsh-only']);assert.ok(dshCalls>=3);
   for(const dispose of disposers.splice(0).reverse())dispose();

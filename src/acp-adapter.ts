@@ -27,6 +27,7 @@ import {
   type BuiltinExternalHarness, isFullAccessOnly,
 } from './contracts.js';
 import type { Quota } from './native-quota.js';
+import { withLoopbackNoProxy } from './acp-profiles.js';
 
 // ── Profile ─────────────────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -426,8 +427,9 @@ class AcpProcess {
     this.agent = connection.agent;
     this.protocolVersion = protocolVersion;
   }
-  static async connect(profile: AcpProfile, environment: NodeJS.ProcessEnv, cwd: string, handlers: Handlers, instructions?: string): Promise<AcpProcess> {
-    const { command, args, env, cleanup, nativeModels } = profile.spawn(environment, instructions, handlers.usage);
+  static async connect(profile: AcpProfile, environment: NodeJS.ProcessEnv, cwd: string, handlers: Handlers, instructions?: string, localMcp = false): Promise<AcpProcess> {
+    const { command, args, env: configured, cleanup, nativeModels } = profile.spawn(environment, instructions, handlers.usage);
+    const env = localMcp ? withLoopbackNoProxy(configured) : configured;
     // stderr is not a protocol channel and may carry prompt text or credentials; it is discarded unless debugging asks for it.
     let child: ChildProcess;
     try { child = spawn(command, args, { cwd, env, stdio: ['pipe', 'pipe', limitsOf(profile).stderr ? 'inherit' : 'pipe'], windowsHide: true, detached: process.platform !== 'win32' }); }
@@ -1114,8 +1116,9 @@ class AcpSession implements HarnessSession {
     // Managed sessions on OpenCode enforce `allow-all` in opencode.jsonc so user/project rules cannot override managed permissions.
     const managed = input.mcpServers !== undefined;
     const gatePolicy = gate ? input.permissionModeId : (kind === 'opencode' && managed && input.permissionModeId === 'default' ? 'allow-all' : undefined);
-    const managedMcp = (kind === 'pi' || kind === 'opencode') && input.mcpServers?.length ? JSON.stringify(input.mcpServers) : undefined;
-    const gateEnvironment = { DSH_PERMISSION_GATE: gatePolicy, ...(managedMcp ? { DSH_MCP_SERVERS: managedMcp } : {}) };
+    const servers = input.mcpServers ?? (input.sharedMcpServer && !input.discussion ? [input.sharedMcpServer] : []);
+    const launchMcp = kind === 'pi' || kind === 'opencode';
+    const gateEnvironment = { DSH_PERMISSION_GATE: gatePolicy, DSH_MCP_SERVERS: launchMcp && servers.length ? JSON.stringify(servers) : undefined };
     const process_ = await AcpProcess.connect(profile, { ...options.environment, ...gateEnvironment, DSH_PERMISSION_MODE: kind === 'workbuddy' ? input.permissionModeId : bypass ? 'bypassPermissions' : undefined, DSH_DISCUSSION_READ_ONLY: input.discussion ? '1' : undefined }, input.cwd, {
       update: notification => {
         if (session) { session.#notify(notification); return; }
@@ -1130,12 +1133,12 @@ class AcpSession implements HarnessSession {
       elicitation: (params, signal) => session ? session.#elicitation(params, signal) : Promise.resolve({ action: 'cancel' }),
       elicitationComplete: params => { if (session) session.#elicitationComplete(params); },
       fault: cause => { if (session) session.#faulted(toError(cause, 'ACP agent exited')); },
-    }, input.instructions);
+    }, input.instructions, servers.length > 0);
     try {
       const meta = profile.sessionMeta?.(input.kind, input.instructions, input.discussion, modelEnvironment, input.model && modelValue(input.model));
       // Both agents take the standard field on new, load and fork; omitted when empty so the request stays as before.
       const roots = input.additionalDirectories?.length ? { additionalDirectories: input.additionalDirectories } : {};
-      const sessionMcp = kind === 'pi' || kind === 'opencode' ? [] : (input.mcpServers ?? []);
+      const sessionMcp = launchMcp ? [] : servers;
       let opened: Opened;
       if (input.kind === 'create') {
         const created = await request<acp.NewSessionResponse>(process_, 'session/new', { cwd: input.cwd, mcpServers: sessionMcp, ...roots, ...(meta ? { _meta: meta } : {}) });

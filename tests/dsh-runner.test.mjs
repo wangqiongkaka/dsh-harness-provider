@@ -1,9 +1,16 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { mkdir, mkdtemp, realpath, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rm, readFile, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Context } from '@deepseek-ai/cordis';
+import { Context, Service } from '@deepseek-ai/cordis';
+import Typert from '@deepseek-ai/dsh-typert-registry';
+import LocalAttachments from '@deepseek-ai/dsh-attachment-local';
+import Skills from '@deepseek-ai/dsh-skill';
+import * as SkillTool from '@deepseek-ai/dsh-tool-skill';
+import { defineTool } from '@deepseek-ai/dsh-tools';
+import { defaultSettings } from '../dist/settings.js';
+import { HarnessService, inject } from '../dist/dsh.js';
 import Agents from '@deepseek-ai/dsh-agent';
 import Loop from '@deepseek-ai/dsh-agent-loop';
 import Llm, { createUserMessage } from '@deepseek-ai/dsh-llm';
@@ -22,7 +29,6 @@ import { isRemoteJsonValue } from '@deepseek-ai/dsh-typert-protocol';
 const turnUsage=(events,turn)=>deriveTurnTokenUsage(events.filter(e=>e.data?.turn===turn));
 import { DelegationBridge } from '../dist/delegation.js';
 import { DshOutput } from '../dist/dsh-output.js';
-import { HarnessService } from '../dist/dsh.js';
 
 test('正文替换重建实时流，后续追加和最终记录保持一致', async () => {
  const ctx = new Context(), frames = [];
@@ -747,6 +753,165 @@ test('当前轮切换目录不会被完成事件写回，下一轮从新目录�
  } finally {await ctx.fiber.dispose();await rm(root,{recursive:true,force:true});}
 });
 
+
+test('普通会话共享 DSH 工具和技能：按会话授权、动态发现、宿主审批、资源边界和关闭撤权', { timeout: 20000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-shared-')), ctx = new Context();
+  const settings = { ...defaultSettings(), shareMcpTools: true, shareSkills: true };
+  const opened = [], native = { turns: 0 }, adapter = fakeAdapter(opened, native);
+  const id = SessionId('shared'), calls = [];
+  let seq = 0;
+  const post = (server, method, params = {}, headers = {}, requestId = ++seq) => fetch(server.url, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: server.headers[0].value, ...headers },
+    body: JSON.stringify({ jsonrpc: '2.0', id: requestId, method, params }),
+  });
+  const rpc = async (server, method, params) => (await (await post(server, method, params)).json()).result;
+  const call = (server, name, args = {}) => rpc(server, 'tools/call', { name, arguments: args });
+  const names = async server => (await rpc(server, 'tools/list')).tools.map(t => t.name).sort();
+  class Commands extends Service {
+    constructor(ctx) { super(ctx, 'sessionController'); }
+    async prompt() {} async fork() {} async selectModel() {} updateQueue() {}
+  }
+  try {
+    for (const plugin of [Llm, Sessions, Projections, Prompt, Tools, Agents, Typert, Commands, Skills]) await ctx.plugin(plugin);
+    let remote;
+    ctx.provide('workingDirectory', { get: () => root, ensure: async () => root, host: () => remote });
+    ctx.provide('userQuestions', {}); ctx.provide('fileUploads', {});
+    await ctx.plugin(LocalAttachments, { dshHome: root });
+    const image = { type: 'image', mediaType: 'image/png', data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAADElEQVQImWNgZGIGAAAOAAeCcsnOAAAAAElFTkSuQmCC' };
+    const admitted = await ctx.attachments.admitPromptContent([image]);
+    await ctx.plugin(SkillTool);
+    const dir = await realpath(await mkdtemp(join(root, 'skill-')));
+    await writeFile(join(dir, 'guide.md'), '参考资料');
+    await writeFile(join(root, 'other.txt'), '越界');
+    await symlink(join(root, 'other.txt'), join(dir, 'outside.md'));
+    const skill = { name: 'demo', provider: 'demo', source: 'bundled', description: '技能摘要', content: '技能正文', resourceBase: { kind: 'directory', path: dir } };
+    ctx.skills.register(skill);
+    ctx.skills.register({ ...skill, name: 'private', invocation: { userInvocable: true, modelInvocable: false } });
+    ctx.systemPrompt.context({ name: 'demo:cli', order: 1, text: 'demo-cli 专用路径' });
+    ctx.systemPrompt.context({ name: 'other:cli', order: 2, text: '不相关的路径' });
+    const register = (name, parameters, work, guidance) => ctx.tools.register(defineTool({
+      name, description: name + ' 说明', parameters, guidance,
+      output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
+      async execute(args, exec) { calls.push([exec.agent.id, name, args]); return work(args, exec); },
+    }));
+    register('read', { file_path: { type: 'string', required: true } }, args => readFile(args.file_path, 'utf8'));
+    register('mcp__demo__load_tools', {}, () => '已加载', { order: 'MCP_SERVERS', text: () => '按需项目：echo' });
+    register('mcp__demo__denied', {}, () => '不应运行');
+    ctx.tools.register(defineTool({
+      name: 'mcp__demo__masked', description: '模型可见投影', parameters: {},
+      output: { schema: { type: 'string' }, render: (_, value) => [{ type: 'text', text: value }] },
+      execute: async () => '原始值不应外发',
+      finalizeContent: () => [{ type: 'text', text: '已脱敏' }, ...admitted],
+    }));
+    ctx.tools.guard(exec => exec.name === 'mcp__demo__denied' ? '策略拒绝' : undefined);
+    await ctx.plugin({ inject, apply(scope) { new HarnessService(scope, root, { codex: adapter }, () => settings); } });
+    await ctx.plugin(Loop, { agents: [] });
+    const h = ctx.harness;
+    await h.bindings.write({ version: 1, sessionId: id, harness: 'codex', cwd: root, locked: true });
+    const { agent } = await ctx.agents.create({ agentOptions: { provider: 'fixture', model: 'fixture' }, sessionId: id, meta: { cwd: root } });
+    const prompt = async (work, text = '/demo go') => {
+      let error, called = false;
+      native.onTurn = async () => { called = true; try { await work(opened.at(-1)); } catch (e) { error = e; } };
+      agent.followup(createUserMessage({ content: [{ type: 'text', text }], source: { kind: 'user' } }));
+      await agent.whenIdle();
+      if (error) throw error;
+      assert.ok(called, JSON.stringify(agent.session.snapshotEvents().filter(e => e.type === 'turn/end').at(-1)));
+    };
+    let first;
+    await prompt(async input => {
+      first = input.sharedMcpServer;
+      assert.ok(first, '已开启共享的普通会话应得到独立 MCP 入口');
+      assert.equal(input.mcpServers, undefined);
+      assert.match(input.instructions, /dsh_list_skills/);
+      assert.match(input.instructions, /dsh-bridge/);
+      assert.doesNotMatch(input.instructions, /技能正文|专用路径/);
+      assert.match(first.url, /^http:\/\/127\.0\.0\.1:\d+\/mcp/);
+      assert.notEqual(first.headers[0].value, 'Bearer ' + input.environment.DSH_DELEGATE_TOKEN);
+      assert.equal((await post(first, 'tools/list', {}, { Authorization: 'Bearer ' + input.environment.DSH_DELEGATE_TOKEN })).status, 403);
+      assert.equal((await post(first, 'tools/list', {}, { Origin: 'https://invalid.example' })).status, 403);
+      assert.equal((await post({ ...first, url: input.environment.DSH_DELEGATE_ENDPOINT + '/models' }, 'ping')).status, 403);
+      assert.ok((await rpc(first, 'initialize', { protocolVersion: '2025-03-26' })).capabilities.tools);
+      assert.equal((await post(first, 'notifications/initialized', {}, {}, null)).status, 202);
+      assert.deepEqual(await names(first), ['dsh_call_mcp_tool', 'dsh_list_mcp_tools', 'dsh_list_skills', 'dsh_load_skill', 'dsh_read_skill_resource']);
+      const listed = JSON.stringify(await call(first, 'dsh_list_mcp_tools'));
+      assert.match(listed, /按需项目：echo/);
+      assert.doesNotMatch(listed, /harness_models|file_path/);
+      const run = (name, args = {}) => call(first, 'dsh_call_mcp_tool', { name, arguments: args });
+      assert.equal((await run('read', { file_path: 'other.txt' })).isError, true);
+      assert.equal((await run('mcp__demo__denied')).isError, true);
+      assert.equal((await run('mcp__demo__missing')).isError, true);
+      assert.deepEqual((await run('mcp__demo__masked')).content, [{ type: 'text', text: '已脱敏' }, { type: 'image', mimeType: image.mediaType, data: image.data }]);
+      assert.equal(calls.length, 0);
+      const withdraw = register('mcp__demo__echo', { text: { type: 'string', required: true } }, args => args.text);
+      assert.match(JSON.stringify(await call(first, 'dsh_list_mcp_tools')), /mcp__demo__echo.*inputSchema/);
+      assert.equal((await run('mcp__demo__echo', { text: 3 })).isError, true);
+      assert.equal((await run('mcp__demo__echo', { text: 'hello' })).content[0].text, 'hello');
+      assert.deepEqual(calls, [[id, 'mcp__demo__echo', { text: 'hello' }]]);
+      withdraw();
+      assert.equal((await run('mcp__demo__echo', { text: '撤销' })).isError, true);
+      // DSH truncates long MCP identities before appending a digest, sometimes before the second separator.
+      const shortened = 'mcp__' + 's'.repeat(46) + '_123456abcdef';
+      register(shortened, {}, () => '长名称');
+      assert.match(JSON.stringify(await call(first, 'dsh_list_mcp_tools')), new RegExp(shortened));
+      assert.equal((await run(shortened)).content[0].text, '长名称');
+      const started = Promise.withResolvers();
+      register('mcp__demo__slow', {}, (_, exec) => new Promise(resolve => {
+        started.resolve();
+        exec.signal.addEventListener('abort', () => resolve('已取消'), { once: true });
+      }));
+      const slow = post(first, 'tools/call', { name: 'dsh_call_mcp_tool', arguments: { name: 'mcp__demo__slow' } }, {}, 'slow');
+      await started.promise;
+      assert.equal((await post(first, 'notifications/cancelled', { requestId: 'slow' }, {}, null)).status, 202);
+      assert.equal((await (await slow).json()).result.isError, true);
+      const catalog = JSON.stringify(await call(first, 'dsh_list_skills'));
+      assert.match(catalog, /技能摘要/);
+      assert.doesNotMatch(catalog, /private|技能正文|专用路径/);
+      assert.equal((await call(first, 'dsh_load_skill', { name: 'private' })).isError, true);
+      const loaded = JSON.stringify(await call(first, 'dsh_load_skill', { name: 'demo' }));
+      assert.match(loaded, /技能正文/);
+      assert.match(loaded, /demo-cli 专用路径/);
+      assert.doesNotMatch(loaded, /不相关的路径/);
+      for (const path of ['../other.txt', join(root, 'other.txt'), 'outside.md', 'bad\0name']) {
+        assert.equal((await call(first, 'dsh_read_skill_resource', { name: 'demo', path })).isError, true);
+      }
+      assert.match(JSON.stringify(await call(first, 'dsh_read_skill_resource', { name: 'demo', path: 'guide.md' })), /参考资料/);
+      remote = { id: 'remote', cwd: root };
+      assert.equal((await call(first, 'dsh_read_skill_resource', { name: 'demo', path: 'guide.md' })).isError, true);
+      remote = undefined;
+      assert.equal(calls.filter(([, name]) => name === 'read').length, 1);
+      settings.shareMcpTools = false;
+      assert.equal((await call(first, 'dsh_list_mcp_tools')).isError, true);
+      const init = await rpc(first, 'initialize');
+      assert.match(init.instructions, /dsh_list_skills/);
+      assert.doesNotMatch(init.instructions, /dsh_call_mcp_tool/);
+    });
+    assert.deepEqual(native.inputs[0], [{ type: 'text', text: '/demo go' }]);
+    assert.equal(JSON.stringify([await h.bindings.read(id), agent.session.snapshotEvents()]).includes(first.headers[0].value), false);
+    assert.equal((await call(first, 'dsh_load_skill', { name: 'demo' })).isError, true, '闲置时不能调用');
+    native.background = true;
+    await prompt(async input => {
+      assert.equal(input.sharedMcpServer, first);
+      assert.equal((await call(first, 'dsh_list_mcp_tools')).isError, true);
+      assert.match(JSON.stringify(await call(first, 'dsh_list_skills')), /技能摘要/);
+    });
+    native.background = false;
+    await prompt(async input => {
+      assert.equal(input.kind, 'resume');
+      assert.equal((await post(first, 'tools/list')).status, 403);
+      assert.deepEqual(await names(input.sharedMcpServer), ['dsh_list_skills', 'dsh_load_skill', 'dsh_read_skill_resource']);
+      assert.doesNotMatch(input.instructions, /dsh_call_mcp_tool/);
+    });
+    settings.shareSkills = false;
+    settings.shareMcpTools = true;
+    await prompt(async input => assert.deepEqual(await names(input.sharedMcpServer), ['dsh_call_mcp_tool', 'dsh_list_mcp_tools']), 'closes');
+    assert.equal((await post(opened.at(-1).sharedMcpServer, 'tools/list')).status, 403, '进程自行退出也应撤权');
+    settings.shareMcpTools = false;
+    await prompt(async input => { assert.equal(input.sharedMcpServer, undefined); assert.doesNotMatch(input.instructions, /dsh_list_/); });
+    settings.shareSkills = settings.shareMcpTools = true;
+    await h.bindings.write({ ...await h.bindings.read(id), permission: 'read-only' });
+    await prompt(async input => assert.equal(input.sharedMcpServer, undefined));
+  } finally { await ctx.fiber.dispose(); await rm(root, { recursive: true, force: true }); }
+});
 
 test('受控工单的系统说明、环境和工具在冷恢复时重建，不进入用户正文', {timeout:10000}, async()=>{
  const root=await mkdtemp(join(tmpdir(),'dsh-managed-context-')),ctx=new Context(),native={turns:0};
