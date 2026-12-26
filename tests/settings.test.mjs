@@ -12,7 +12,7 @@ test('the plugin Config keeps the former built-in defaults, rejects out-of-range
   assert.deepEqual(defaultSettings(), {
     codexCommand: 'codex', codexConfigDir: undefined, claudeCommand: undefined, claudeConfigDir: undefined, customHarnesses: [],
     builtinHarnesses: { dsh: {}, codex: {}, 'claude-code': {}, antigravity: {}, pi: {}, opencode: {}, workbuddy: {}, devin: {} }, customHarnessOverrides: {}, harnessConfigs: {}, dispatchModels: {}, dispatchPermissions: {}, defaultHarness: 'last', idleCloseSeconds: 60,
-    shareMcpTools: false, shareSkills: false, progressFeedback: true, progressFeedbackText: feedbackInstructions,
+    shareMcpTools: false, shareSkills: false, sharedSkillsDir: '~/.agents/skills/', progressFeedback: true, progressFeedbackText: feedbackInstructions,
     requestTimeoutSeconds: 60, sessionLoadTimeoutSeconds: 120,
     toolOutputChars: 64_000, branchContextChars: 60_000,
     catalogCacheSeconds: 60, quotaCacheSeconds: 60, antigravityQuotaSeconds: 30, pluginCacheSeconds: 30, recoveryCheckSeconds: 30, acpStderr: false,
@@ -20,7 +20,8 @@ test('the plugin Config keeps the former built-in defaults, rejects out-of-range
   // The existing profile entry options still parse; `root` stays an ordinary, non-live field.
   const parsed = Config['~standard'].validate({ root: '/state', codexCommand: '/bin/codex', claudeConfigDir: '/custom/claude-config' }).value;
   assert.equal(parsed.root, '/state');assert.equal(settingsOf(parsed)().codexCommand, '/bin/codex');assert.equal(settingsOf(parsed)().claudeConfigDir, '/custom/claude-config');assert.equal('root' in settingsOf(parsed)(), false);
-  for (const invalid of [{ idleCloseSeconds: 1 }, { branchContextChars: 120_001 }, { quotaCacheSeconds: 5 }, { shareMcpTools: 'yes' }, { shareSkills: 1 }]) {
+  for (const invalid of [{ idleCloseSeconds: 1 }, { branchContextChars: 120_001 }, { quotaCacheSeconds: 5 }, { shareMcpTools: 'yes' }, { shareSkills: 1 },
+    ...['relative/path', '/', '~/', '~//', '~/../private', '~/skills/..', '~/skills/.. ', '~/bad\0path'].map(sharedSkillsDir => ({ sharedSkillsDir }))]) {
     assert.ok(Config['~standard'].validate(invalid).issues?.length, JSON.stringify(invalid));
   }
   // A profile still carrying the removed delegation and discussion settings loads as before.

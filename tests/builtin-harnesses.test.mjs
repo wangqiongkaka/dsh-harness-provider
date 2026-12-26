@@ -125,7 +125,7 @@ function App() {
   const switcher = id => <div id={'composer-' + id} style={{paddingTop: 140}}><HarnessSelect sessionId={id} useSessions={useSessions} read={read} select={async () => null}
     quota={idle} viewing={idle} modelProvider={() => null} changed={() => {}} subscribe={() => () => {}} secretStatus={idle} answerSecret={idle} recover={idle} confirmRewind={idle} t={t} /></div>;
   return <div>
-    <div id="settings"><HarnessSettingsSection useHarnessSettings={pick => pick(snapshot)} form={form} loadHarnessCatalog={loadHarnessCatalog} loadAvailableHarnesses={loadAvailableHarnesses} t={t} /></div>
+    <div id="settings"><HarnessSettingsSection useHarnessSettings={pick => pick(snapshot)} form={form} localPaths loadHarnessCatalog={loadHarnessCatalog} loadAvailableHarnesses={loadAvailableHarnesses} t={t} /></div>
     {switcher('fresh')}{switcher('bound')}
   </div>;
 }
@@ -147,6 +147,15 @@ createRoot(document.querySelector('#root')).render(<App />);
     const name = label => row.getByRole('textbox', { name: `${label} 显示名称`, exact: true });
     const shown = label => row.getByRole('switch', { name: `在选择列表中显示 ${label}`, exact: true });
     const last = () => page.evaluate(() => window.writes.at(-1));
+    const directory = page.getByRole('textbox', { name: '共享技能目录' });
+    await expect(directory).toHaveValue('~/.agents/skills/');
+    await directory.fill('  ~/我的 Skills  ');
+    await directory.press('Enter');
+    assert.deepEqual(await last(), ['sharedSkillsDir', '~/我的 Skills']);
+    await expect(directory).toHaveValue('~/我的 Skills');
+    await directory.fill('');
+    await directory.press('Enter');
+    await expect(directory).toHaveValue('~/.agents/skills/');
     for (const [label, field] of [['共享 DSH MCP 工具', 'shareMcpTools'], ['共享 DSH 技能', 'shareSkills']]) {
       const toggle = page.getByRole('switch', { name: label, exact: true });
       await expect(toggle).toHaveAttribute('aria-checked', 'false');

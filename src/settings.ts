@@ -10,6 +10,10 @@ import { feedbackInstructions } from './feedback.js';
 // No `.max(Infinity)` for an unbounded field: DSH Settings sends the schema as JSON, where Infinity becomes null and the
 // page's rebuilt schema would then reject every value.
 const count = (min: number, value: number, max?: number) => (max === undefined ? Schema.natural().min(min) : Schema.natural().min(min).max(max)).default(value).volatile();
+// A skill root may live outside the workspace. Never resolve it against the profile cwd or watch a volume root.
+const skillDirectory = process.platform === 'win32'
+  ? /^(?!.*[\\/]\.\.?\s*(?:[\\/]|$))(?:~|[A-Za-z]:)[\\/][^\\/\s\0][^\0\r\n]*$/
+  : /^(?!.*\/\.\.?\s*(?:\/|$))~?\/[^/\s\0][^\0\r\n]*$/;
 const customHarnessSchema = Schema.object({
   id: Schema.string().pattern(CUSTOM_HARNESS_ID_PATTERN).required(),
   label: Schema.string(),
@@ -61,6 +65,7 @@ export const Config = Schema.object({
   idleCloseSeconds: count(5, 60),
   shareMcpTools: Schema.boolean().default(false).volatile(),
   shareSkills: Schema.boolean().default(false).volatile(),
+  sharedSkillsDir: Schema.string().pattern(skillDirectory).default('~/.agents/skills/').volatile(),
   progressFeedback: Schema.boolean().default(true).volatile(),
   progressFeedbackText: Schema.string().role('textarea').default(feedbackInstructions).volatile(),
   requestTimeoutSeconds: count(5, 60),

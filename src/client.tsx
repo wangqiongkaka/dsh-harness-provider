@@ -165,6 +165,7 @@ const zh = {
   'setting.idleCloseSeconds': '空闲回收', 'setting.idleCloseSeconds.hint': '会话不在屏幕上且空闲超过该时长后关闭原生进程，下一轮按原生会话恢复；仍有后台任务时保留。',
   'setting.shareMcpTools': '共享 DSH MCP 工具', 'setting.shareMcpTools.hint': '从下一轮起，普通外部会话可按 DSH 权限调用工具。外部模型会收到工具说明和调用结果。关闭后立即拒绝新调用。',
   'setting.shareSkills': '共享 DSH 技能', 'setting.shareSkills.hint': '从下一轮起，普通外部会话可按需读取技能说明和配套资料。同名时优先使用 Harness 自带技能。关闭后立即拒绝新读取。',
+  'setting.sharedSkillsDir': '共享技能目录', 'setting.sharedSkillsDir.hint': 'DSH 从这里读取个人技能，「Skills & MCP」可从这里创建软链接。填写绝对路径或以 ~/ 开头的路径。更改目录会保留原有文件和链接。',
   'setting.dispatchModels': '派发默认设置', 'setting.dispatchModels.hint': '关闭后 Lead 不能派出该 Harness 的队友。开启时，队友未指定模型就使用这里的模型和推理强度，并按这里的权限启动；未设置的项跟随上方该 Harness 的设置。', menuPermission: '权限', pickHarness: '跟随 Harness 设置', 'preset.read-only': '只读', 'preset.workspace-write': '工作区可写', 'preset.danger-full-access': '完全访问', dispatchEnabled: '允许派出 {name}',
   dispatchConfirmTitle: '确认派出队友', dispatchConfirmTask: '任务分工', dispatchConfirmHarness: '选择 Harness', dispatchConfirmRecommended: '推荐',
   dispatchConfirmDefault: '使用后台默认', dispatchConfirmDefaultWith: '使用默认 · {value}', dispatchConfirmDirectory: '工作目录',
@@ -265,6 +266,7 @@ const en: Record<keyof typeof zh,string> = {
   'setting.idleCloseSeconds':'Idle close', 'setting.idleCloseSeconds.hint':'An off-screen session idle this long closes its native process and resumes on the next turn; background tasks keep it open.',
   'setting.shareMcpTools':'Share DSH MCP tools', 'setting.shareMcpTools.hint':'From the next turn, ordinary external sessions can call tools under DSH permissions. External models receive descriptions and results. Turning this off blocks new calls immediately.',
   'setting.shareSkills':'Share DSH skills', 'setting.shareSkills.hint':'From the next turn, ordinary external sessions can read skill instructions and resources on demand. Native skills take precedence. Turning this off blocks new reads immediately.',
+  'setting.sharedSkillsDir':'Shared skills directory', 'setting.sharedSkillsDir.hint':'DSH reads your skills here. Skills & MCP can link them to other clients. Use an absolute path or start with ~/. Changing the directory leaves existing files and links in place.',
   'setting.dispatchModels':'Dispatch defaults', 'setting.dispatchModels.hint':'A Lead cannot dispatch a Harness switched off. When on, teammates started without a model pick use the model and effort here and start in the permissions here; anything unset follows that Harness\'s setting above.', menuPermission:'Permissions', pickHarness:'Follow Harness setting', 'preset.read-only':'Read only', 'preset.workspace-write':'Workspace write', 'preset.danger-full-access':'Full access', dispatchEnabled:'Allow dispatching {name}',
   dispatchConfirmTitle:'Confirm teammate dispatch', dispatchConfirmTask:'Task', dispatchConfirmHarness:'Harness', dispatchConfirmRecommended:'Suggested',
   dispatchConfirmDefault:'Use configured default', dispatchConfirmDefaultWith:'Default · {value}', dispatchConfirmDirectory:'Working directory',
@@ -2047,7 +2049,7 @@ export function HarnessModel({ sessionId, locked, useSessions, read, models, log
 }
 
 // ---- Settings page: the plugin's live configuration; DSH Settings validates each edit and persists it in the profile ----
-type SettingsSectionInjected = { hooks: { harnessSettings: ConfigForm<Settings> }; form: ConfigForm<Settings>; loadAvailableHarnesses?: () => Promise<State['harness'][]>; loadHarnessCatalog?: () => Promise<HarnessMeta[]>; loadDispatchModels?: (harness: Target) => Promise<Models> };
+type SettingsSectionInjected = { hooks: { harnessSettings: ConfigForm<Settings> }; form: ConfigForm<Settings>; localPaths?: boolean; loadAvailableHarnesses?: () => Promise<State['harness'][]>; loadHarnessCatalog?: () => Promise<HarnessMeta[]>; loadDispatchModels?: (harness: Target) => Promise<Models> };
 type SettingsSectionProps = PropsRuntime<'settings.section'> & PropsLocale<'harness'> & InjectFace<SettingsSectionInjected>;
 type SettingField = keyof Settings;
 
@@ -2154,7 +2156,7 @@ function CustomHarnessEditor({ catalog, value, available, disabled, t, onChange,
     </div>;
   })}</div>;
 }
-export function HarnessSettingsSection({ useHarnessSettings, form, loadAvailableHarnesses, loadHarnessCatalog, loadDispatchModels, t }: SettingsSectionProps) {
+export function HarnessSettingsSection({ useHarnessSettings, form, localPaths, loadAvailableHarnesses, loadHarnessCatalog, loadDispatchModels, t }: SettingsSectionProps) {
   const catalog = useHarnessCatalog();
   const snapshot = useHarnessSettings(value => value);
   const [failed, setFailed] = useState<SettingField>();
@@ -2235,6 +2237,9 @@ export function HarnessSettingsSection({ useHarnessSettings, form, loadAvailable
       {row('idleCloseSeconds', number('idleCloseSeconds'))}
       {row('shareMcpTools', toggle('shareMcpTools'))}
       {row('shareSkills', toggle('shareSkills'))}
+      {localPaths && typeof value.sharedSkillsDir === 'string' && row('sharedSkillsDir',
+        <DraftInput value={value.sharedSkillsDir} label={label('sharedSkillsDir')} disabled={disabled} placeholder="~/.agents/skills/"
+          onCommit={draft => settle('sharedSkillsDir', draft.trim() ? form.set('sharedSkillsDir', draft.trim()) : form.unset('sharedSkillsDir'))} />, 'wide')}
       {row('progressFeedback', toggle('progressFeedback'))}
       {row('progressFeedbackText', <DraftInput multiline value={value.progressFeedbackText ?? ''} label={label('progressFeedbackText')} disabled={disabled || !value.progressFeedback}
         onCommit={draft => settle('progressFeedbackText', form.set('progressFeedbackText', draft))} />, 'wide')}
@@ -2696,6 +2701,7 @@ ${nativeContextColors}
 .hp-set-menu{top:calc(100% + 4px);bottom:auto;right:0;min-width:100%;border-radius:12px}
 .hp-set-menu .hp-option{min-height:32px}
 .hp-set-control textarea{width:100%;resize:vertical;font-family:var(--dsw-font-mono,ui-monospace,monospace);font-size:12px;line-height:18px}
+.hp-set-wide .hp-set-control>input{width:100%;min-width:0;font-family:var(--dsw-font-mono,ui-monospace,monospace)}
 .hp-set-control input:focus-visible,.hp-set-control textarea:focus-visible,.hp-set-select:focus-visible,.hp-set-unit:focus-within{outline:2px solid var(--dsw-alias-border-l3);outline-offset:1px}
 .hp-set-control :disabled{opacity:.5;cursor:not-allowed}
 .hp-set-unit{display:inline-flex;align-items:center;box-sizing:border-box;width:140px;height:40px;border:.5px solid var(--dsw-alias-border-l4);border-radius:10px;background:var(--dsw-specific-input-major,var(--dsw-alias-bg-layer-3));color:var(--dsw-alias-label-tertiary);font-size:13px;overflow:hidden}
@@ -3992,7 +3998,7 @@ export async function apply(ctx: Context): Promise<void> {
     const loadHarnessCatalog = harnessCatalogOf(scope.remote?.harness), loadDispatchModels = dispatchModelsOf(scope.remote?.harness);
     scope.effect(() => scope.configForms.whileServed([SETTINGS_ENTRY], () => scope.slots.inject('settings.section', () => scope.slots.register({
       name: 'settings.section', id: 'harness', order: 25, label: () => t('settingsNav'), locale: 'harness',
-      inject: () => ({ hooks: { harnessSettings: form }, form, loadAvailableHarnesses, loadHarnessCatalog, loadDispatchModels }),
+      inject: () => ({ hooks: { harnessSettings: form }, form, localPaths: true, loadAvailableHarnesses, loadHarnessCatalog, loadDispatchModels }),
     }, HarnessSettingsSection))), 'harness: settings page');
   });
   // A legacy remote browser (before the Host persisted browser preferences) gets a process-local Host form that never

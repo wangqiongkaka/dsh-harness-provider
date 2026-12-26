@@ -1,13 +1,59 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runInNewContext } from 'node:vm';
 import { Context, Service } from '@deepseek-ai/cordis';
 import Typert from '@deepseek-ai/dsh-typert-registry';
+import SkillRegistry from '@deepseek-ai/dsh-skill';
+import * as filesystem from '@deepseek-ai/dsh-skill-filesystem';
 import { HarnessService, inject } from '../dist/dsh.js';
 import { defaultSettings } from '../dist/settings.js';
+
+test('共享技能目录随设置切换并卸载，保留宿主来源与调用策略', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'harness-skills-'));
+  const ctx = new Context();
+  t.after(async () => { await ctx.fiber.dispose(); await rm(root, { recursive: true, force: true }); });
+  async function skill(dir, name, flags = '') {
+    await mkdir(join(dir, name), { recursive: true });
+    await writeFile(join(dir, name, 'SKILL.md'), `---\nname: ${name}\ndescription: 测试技能\n${flags}---\n正文 ${name}`);
+  }
+  const preset = join(root, 'preset'), first = join(root, '自定义 skills'), second = join(root, 'next');
+  await skill(preset, 'preset-skill');
+  await skill(first, 'first-skill');
+  await skill(second, 'second-skill', 'disable-model-invocation: true\n');
+  await ctx.plugin(SkillRegistry);
+  await ctx.plugin(filesystem, { includeDefaultRoots: false, customSkillDirs: [preset], watch: false });
+  await ctx.plugin(Typert);
+  class Controller extends Service {
+    constructor(scope) { super(scope, 'sessionController'); }
+    async prompt() {} async fork() {} async selectModel() {} updateQueue() {}
+  }
+  await ctx.plugin(Controller);
+  for (const name of ['agents', 'sessions', 'attachments', 'fileUploads', 'userQuestions']) ctx.provide(name, {});
+  let sharedSkillsDir = first;
+  const fiber = await ctx.plugin({ inject, apply(scope) {
+    new HarnessService(scope, root, {}, () => ({ ...defaultSettings(), sharedSkillsDir }));
+  } });
+  const names = async () => (await ctx.skills.list()).map(s => s.name).sort();
+  assert.deepEqual(await names(), ['first-skill', 'preset-skill']);
+  assert.equal(ctx.harness.sharedSkillsDir, first);
+  assert.match((await ctx.skills.get('first-skill')).content, /正文 first-skill/);
+  sharedSkillsDir = second;
+  await ctx.parallel('settings/document-updated', 'harness-plugin', 2);
+  assert.deepEqual(await names(), ['preset-skill', 'second-skill']);
+  assert.equal((await ctx.skills.get('second-skill')).invocation.modelInvocable, false);
+  assert.equal(await ctx.skills.get('first-skill'), undefined);
+  sharedSkillsDir = defaultSettings().sharedSkillsDir;
+  await ctx.parallel('settings/document-updated', 'harness-plugin', 3);
+  assert.equal(ctx.harness.sharedSkillsDir, join(homedir(), '.agents', 'skills'));
+  assert.deepEqual(await names(), ['preset-skill']);
+  sharedSkillsDir = first;
+  await ctx.parallel('settings/document-updated', 'harness-plugin', 4);
+  await fiber.dispose();
+  assert.deepEqual(await names(), ['preset-skill']);
+});
 
 test('real slash skill source follows Harness selection, invalidates pending catalogs, retries and restores DSH', async () => {
  const root=await mkdtemp(join(tmpdir(),'dsh-skills-')), ctx=new Context();

@@ -17,6 +17,7 @@ import { stagedAttachment } from './media.js';
 import type { HarnessAdapter, HarnessAuthStatus, HarnessInspection, HarnessMeta, ManagedSession, BuiltinExternalHarness } from './contracts.js';
 import type {} from '@deepseek-ai/dsh-session-projection';
 import type {} from '@deepseek-ai/dsh-settings';
+import { apply as mountSkillDirectory } from '@deepseek-ai/dsh-skill-filesystem';
 import type {} from '@deepseek-ai/dsh-credentials';
 import type {} from '@deepseek-ai/dsh-deepseek-account';
 import hostPackage from '@deepseek-ai/dsh-agent/package.json' with { type: 'json' };
@@ -45,7 +46,7 @@ import { DshRunner, linkedDirectories, linkedWorkspaces, unwrap } from './dsh-ru
 import { QueuedTurns } from './queued-turns.js';
 import { fetchNativeQuota, fetchReclaudeSeat, nativeQuotaRoute, parseAccountBalance, type NativeRoute, type Quota, type QuotaWindow } from './native-quota.js';
 import { findDuccLoginCredentials, findDuccCredentials, findDucxCredentials, fetchOneApiQuota, fetchOneApiModelMetadata, parseOneApiModelMetadata, type OneApiCredentials, type OneApiModelMetadata } from './oneapi-quota.js';
-import { agentoneTenant, isAgentoneCommand, reclaudeOrgId, resolveClaudeExecutable } from './claude-sdk.js';
+import { agentoneTenant, isAgentoneCommand, reclaudeOrgId, resolveClaudeExecutable, resolveConfigDir } from './claude-sdk.js';
 import { address, contribution, quotaRequest, selectRequest, modelPick, modelRequest, modelsRequest, dispatchModelsRequest, thinkingRequest, permissionRequest, configRequest, linkRequest, directoriesRequest, secretAnswerRequest, answerDispatchRequest, pendingDispatchSchema, recoveryRequest, harnessesRequest, editRequest, SETTINGS_ENTRY, updateSettingsRequest } from './remote.js';
 import { sharingFor } from './shared-capabilities.js';
 import { DelegationBridge, renameRequest, directoryRequest } from './delegation.js';
@@ -541,6 +542,19 @@ export class HarnessService extends TypertRemoteService {
       }));
     });
     this.wrapCommands(ctx);
+    // DSH already owns the default root. A separate provider keeps its preset, plugin and project sources intact.
+    let skillDir = this.sharedSkillsDir;
+    const sharedSkills = ctx.inject(['skills'], scope => {
+      if (skillDir === join(homedir(), '.agents', 'skills')) return;
+      mountSkillDirectory(scope, { providerName: 'harness-shared', includeDefaultRoots: false, customSkillDirs: [skillDir] });
+    });
+    ctx.on('settings/document-updated', ns => {
+      if (ns !== SETTINGS_ENTRY) return;
+      const next = this.sharedSkillsDir;
+      if (skillDir === next) return;
+      skillDir = next;
+      return sharedSkills.restart();
+    });
     ctx.inject(['sessionSkillCatalog'], scope => {
       const catalog = scope.sessionSkillCatalog;
       const original = catalog.list.bind(catalog);
@@ -1037,6 +1051,10 @@ export class HarnessService extends TypertRemoteService {
   async harnessCatalog(raw: unknown): Promise<HarnessMeta[]> {
     z.object({}).strict().parse(raw);
     return this.buildHarnessCatalog();
+  }
+  /** Shared with dsh-agent-packages in the host process; native CLI discovery paths stay unchanged. */
+  get sharedSkillsDir(): string {
+    return resolveConfigDir(this.settings().sharedSkillsDir ?? defaultSettings().sharedSkillsDir, process.env);
   }
   /** The installed Harnesses `manageSession` accepts, with their names, for a plugin to offer as its choices. */
   async managedHarnesses(raw: unknown): Promise<Array<{ id: 'dsh' | Binding['harness']; label: string }>> {
@@ -2817,7 +2835,7 @@ export class HarnessService extends TypertRemoteService {
   async updateSettings(raw: unknown) {
     const { ops, revision } = updateSettingsRequest.parse(raw);
     // State/config directories and executables stay off the page, so a remote page cannot redirect native processes.
-    const bad = ops.find(op => ['root', 'codexCommand', 'codexConfigDir', 'claudeCommand', 'claudeConfigDir', 'customHarnesses'].includes(op.path[0]) || !Object.hasOwn(Config.dict!, op.path[0]));
+    const bad = ops.find(op => ['root', 'codexCommand', 'codexConfigDir', 'claudeCommand', 'claudeConfigDir', 'sharedSkillsDir', 'customHarnesses'].includes(op.path[0]) || !Object.hasOwn(Config.dict!, op.path[0]));
     if (bad) throw new RemoteError('gateway/bad-request', `不能修改设置项 ${bad.path[0]}`, {});
     const settings = this.ctx.get('settings');
     if (!settings) return null;
