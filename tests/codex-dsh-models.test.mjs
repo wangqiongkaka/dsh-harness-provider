@@ -499,3 +499,21 @@ test('端到端使用真实 codex-acp 与本机 codex CLI 通过本地 Responses
   assert.equal(observedModels.at(-1).model, 'model-b');
   assert.equal(observedModels.at(-1).reasoning, 'low');
 });
+
+test('Codex 当前模型只有六档时，6.3 Astra 仍可选持续工作', () => {
+  const levels = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
+  const models = ['gpt-6.2-astra', 'gpt-6.3-astra'];
+  const options = values => values.map(value => ({ value, name: value }));
+  const { catalog, currentThinking } = catalogsOf({
+    configOptions: [
+      { id: 'model', category: 'model', type: 'select', currentValue: models[0], options: options(models) },
+      { id: 'reasoning_effort', category: 'thought_level', type: 'select', currentValue: 'medium', options: options(levels) },
+    ],
+    models: { availableModels: models.flatMap((model, index) =>
+      (index ? [...levels, 'persistent'] : levels).map(level => ({ modelId: model + '[' + level + ']' }))) },
+  });
+  assert.deepEqual(catalog.models[1].supportedThinkingOptionIds, [...levels, 'persistent']);
+  assert.deepEqual(catalog.models[0].supportedThinkingOptionIds, levels);
+  assert.deepEqual(catalog.thinkingOptions.map(option => option.id), [...levels, 'persistent']);
+  assert.equal(currentThinking, 'medium');
+});

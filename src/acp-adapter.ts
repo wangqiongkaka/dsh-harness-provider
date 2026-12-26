@@ -260,6 +260,19 @@ export function catalogsOf(opened: Opened, additional: HarnessModelCatalog = { m
   let compoundModels: CompoundModels | undefined;
   let thinkingOptions = thinking ? selectOptions(thinking).map(option => ({ id: harnessThinkingOptionIdSchema.parse(option.value), label: option.name }))
     : nativeSplit ? COMPOUND_EFFORTS.filter(([id]) => seenNativeEfforts.has(id)).map(([id, label]) => ({ id: harnessThinkingOptionIdSchema.parse(id), label })) : [];
+  // Codex advertises only the current model's efforts in thought_level.
+  // Other models expose their own choices as model[effort] variants.
+  if (thinking && !splitModelEfforts) {
+    const known = new Set(thinkingOptions.map(option => option.id));
+    for (const value of rawModelValues) {
+      for (const effort of efforts.get(value) ?? []) {
+        const id = harnessThinkingOptionIdSchema.safeParse(effort);
+        if (!id.success || known.has(id.data)) continue;
+        known.add(id.data);
+        thinkingOptions.push({ id: id.data, label: effort.charAt(0).toUpperCase() + effort.slice(1) });
+      }
+    }
+  }
   let models: HarnessModelCatalog['models'];
   let defaultModel: string | undefined;
   let currentModel: string | undefined;
