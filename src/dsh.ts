@@ -52,7 +52,7 @@ import { sharingFor } from './shared-capabilities.js';
 import { DelegationBridge, renameRequest, directoryRequest } from './delegation.js';
 import { completionProjection } from './completion-projection.js';
 import { TEAMMATE_REQUEST_PREFIX, TEAMMATE_TOOL, runTeamTool, teamEnabled, teamRequest, teammateRequest } from './team.js';
-import { workingDirectory } from './working-directory.js';
+import { workingDirectory, workspaceDirectory } from './working-directory.js';
 import { createWorktree, ignoredFiles, isGitRepo, mainWorktreePath, mergeWorktree, reviewWorktree, removeWorktree, worktreeChanged, worktreeContent } from './worktree.js';
 import { Config, defaultSettings, normalizeCustomHarnesses, settingsOf, type SettingsSource } from './settings.js';
 import { applyRestore, previewRestore, repository, restoreDiff, restorePosition, type RestorePlan } from './checkpoints.js';
@@ -1362,7 +1362,7 @@ export class HarnessService extends TypertRemoteService {
   async workspaces(raw: unknown) {
     const { sessionId, includeWorktrees } = workspacesRequest.parse(raw);
     await this.loadedAgent(sessionId);
-    const items = (this.ctx.get('workspaceRegistry')?.list() ?? []).map(workspace => ({ id: workspace.id as string, title: workspace.title, path: workspace.path,
+    const items = (this.ctx.get('workspaceRegistry')?.list() ?? []).map(workspace => ({ id: workspace.id as string, title: workspace.title, path: workspaceDirectory(this.ctx, workspace),
       current: workspace.sessionIds.some(id => id === sessionId) }));
     if (!includeWorktrees) return items;
     // Bound concurrent Git processes even for large workspace registries.
@@ -1408,7 +1408,7 @@ export class HarnessService extends TypertRemoteService {
     };
     const buildForkSeed = (dshSession as unknown as { buildForkSeed?: (events: readonly SessionEvent[], boundary: number) => SessionEvent[] }).buildForkSeed;
     const toSeq = (dshSession as { SessionSeq?: (n: number) => number }).SessionSeq ?? ((n: number) => n);
-    const toOffset = (dshSession as { SessionLogOffset?: (n: number) => number }).SessionLogOffset ?? ((n: number) => n);
+    const toOffset = dshSession.SessionLogOffset ?? ((n: number) => n);
     if (typeof hostAgents?.create !== 'function' || typeof buildForkSeed !== 'function') {
       throw new RemoteError('gateway/internal', '当前宿主版本不支持按所选范围创建分支', {});
     }
@@ -1437,16 +1437,11 @@ export class HarnessService extends TypertRemoteService {
     const sourcePreset = (presets?.presetForSession?.(sourceAgent.session) ?? sourceAgent.session.header.agentPreset) || undefined;
     const resolvedPreset = presets?.resolve ? (await presets.resolve(sourcePreset)).id : sourcePreset;
     const targetCwd = await realpath(targetWorkspace.path).catch(() => targetWorkspace.path);
-    const handle = await hostAgents.create({
-      sessionId: childId,
-      seed,
-      parentSource: { sessionId: sourceAgent.id, endSeq },
-      inheritedEventCount: toOffset(boundary + 1),
-      meta: {
-        cwd: targetCwd,
-        isSeeded: true,
-        ...(resolvedPreset === undefined ? {} : { agentPreset: resolvedPreset }),
-      },
+    const meta = { cwd: targetCwd, isSeeded: true, ...(resolvedPreset === undefined ? {} : { agentPreset: resolvedPreset }) };
+    const parentSource = { sessionId: sourceAgent.id, endSeq };
+    const history = { seed, inheritedEventCount: toOffset(boundary + 1) };
+    const options = {
+      mode: 'create' as const, // Required by DSH 0.3's createFromData.
       agentOptions: defaults
         ? { provider: defaults.provider, model: defaults.model, ...(defaults.reasoningEffort ? { reasoningEffort: defaults.reasoningEffort } : {}) }
         : {},
@@ -1454,7 +1449,13 @@ export class HarnessService extends TypertRemoteService {
         (dshAgent as { installModelSelection?: (ctx: Context) => void }).installModelSelection?.(agentCtx);
         if (resolvedPreset !== undefined && presets?.mount) await presets.mount(agentCtx, resolvedPreset);
       },
-    });
+    };
+    // DSH 0.4 requires writable SessionData and shares only an exact inherited prefix.
+    const sessionData = hostCtx.get('sessionData');
+    const handle = typeof hostAgents.createFromData === 'function' && sessionData
+      ? await hostAgents.createFromData(await sessionData.create(childId, meta,
+          endSeq === history.inheritedEventCount ? { ...history, parentSource } : history), options)
+      : await hostAgents.create({ sessionId: childId, meta, parentSource, ...history, ...options });
     try {
       await targetWorkspace.attachSession?.(childId);
     } catch (error) {
@@ -1483,8 +1484,9 @@ export class HarnessService extends TypertRemoteService {
     const { sessionId, atSeq, workspaceId, scope = 'all', harness, sideChat } = forkRequest.parse(raw);
     const allWorkspaces = this.ctx.get('workspaceRegistry')?.list() ?? [];
     const sourceWorkspace = allWorkspaces.find(w => w.sessionIds.some(id => id === sessionId));
-    const targetWorkspace = workspaceId ? this.workspace(workspaceId) : sourceWorkspace;
-    const crossWorkspace = !!(targetWorkspace && targetWorkspace.id !== sourceWorkspace?.id);
+    const target = workspaceId ? this.workspace(workspaceId) : sourceWorkspace;
+    const crossWorkspace = !!(target && target.id !== sourceWorkspace?.id);
+    const targetWorkspace = target && { path: workspaceDirectory(this.ctx, target), attachSession: target.attachSession?.bind(target) };
     const nativeFork = this.nativeFork ?? this.ctx.sessionController.fork.bind(this.ctx.sessionController);
     return this.bindings.serial(sessionId, async () => {
       const binding = await this.bindings.read(sessionId);
@@ -2545,7 +2547,7 @@ export class HarnessService extends TypertRemoteService {
       if (this.hasPendingRequest(agent) || binding.pending || binding.fileRewind) throw new Error('请等待当前请求结束');
       // A worktree delegation works in a checkout of its source repository; linking that repository would bypass the merge.
       const own = [binding.cwd, binding.delegation?.worktree?.repo];
-      for (const id of request.workspaceIds) if (own.includes(this.workspace(id).path)) throw new Error('不能关联会话自己的项目');
+      for (const id of request.workspaceIds) if (own.includes(workspaceDirectory(this.ctx, this.workspace(id)))) throw new Error('不能关联会话自己的项目');
       // The paths come off the wire, whatever the panel offered: each must be an existing absolute directory.
       const workspaceIds = [...request.workspaceIds], paths: string[] = [];
       for (const given of request.paths) {
@@ -2554,7 +2556,7 @@ export class HarnessService extends TypertRemoteService {
         if (!(await stat(path).catch(() => undefined))?.isDirectory()) throw new Error(`目录不存在或无法读取：${path}`);
         if (own.includes(path)) throw new Error('不能关联会话自己的项目');
         // A registered project is linked as one: it keeps its name and follows the project list.
-        const registered = this.ctx.get('workspaceRegistry')?.list().find(workspace => workspace.path === path);
+        const registered = this.ctx.get('workspaceRegistry')?.list().find(workspace => workspaceDirectory(this.ctx, workspace) === path);
         if (!registered) { if (!paths.includes(path)) paths.push(path); }
         else if (!workspaceIds.includes(registered.id)) workspaceIds.push(registered.id);
       }

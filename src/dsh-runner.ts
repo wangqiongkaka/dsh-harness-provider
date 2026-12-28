@@ -21,7 +21,7 @@ import { TEAM_HINT, TEAMMATE_REQUEST_PREFIX, teamEnabled } from './team.js';
 import { branchTranscript } from './branch-context.js';
 import { sharedHandler, sharingFor, sharingInstructions } from './shared-capabilities.js';
 import { defaultSettings, type SettingsSource } from './settings.js';
-import { workingDirectory } from './working-directory.js';
+import { workingDirectory, workspaceDirectory } from './working-directory.js';
 import { BackgroundJobs } from './background-jobs.js';
 import { checkpointChanges, checkpoint, repository, type Checkpoint } from './checkpoints.js';
 
@@ -37,7 +37,11 @@ async function respond(session: HarnessSession, interaction: HostInteraction, re
 }
 /** The other projects a session links, as registered now: one the Host no longer lists drops out, as does the session's own directory. */
 export function linkedWorkspaces(ctx: Context, binding: Pick<Binding, 'cwd' | 'linked'>) {
-  return binding.linked?.length ? (ctx.get('workspaceRegistry')?.list() ?? []).filter(workspace => binding.linked!.includes(workspace.id) && workspace.path !== binding.cwd) : [];
+  const { linked, cwd } = binding;
+  if (!linked?.length) return [];
+  return (ctx.get('workspaceRegistry')?.list() ?? []).filter(workspace => linked.includes(workspace.id))
+    .map(workspace => ({ id: workspace.id, title: workspace.title, path: workspaceDirectory(ctx, workspace) }))
+    .filter(workspace => workspace.path !== cwd);
 }
 /** Every directory beside `cwd` a session may work in, named for the model: its linked projects, then the directories picked for it alone. */
 export function linkedDirectories(ctx: Context, binding: Pick<Binding, 'cwd' | 'linked' | 'linkedPaths'>): Array<{ title: string; path: string }> {

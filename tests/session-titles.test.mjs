@@ -37,7 +37,16 @@ async function mount(t, { harness = 'codex', provider = AllPrompts, explicit = f
   }
  }
  ctx.llm.registerAdapter(['dsh-default', 'title-explicit'], new TitleAdapter());
- const providerFiber = provider && await ctx.plugin(provider, { ...titleConfig, ...(explicit ? { provider: 'title-explicit', model: 'explicit-model' } : {}) });
+ const config = { ...titleConfig };
+ if (explicit) {
+  const model = { provider: 'title-explicit', model: 'explicit-model' };
+  if ('bindSessionTitleModel' in await import('@deepseek-ai/dsh-session-title-llm')) {
+   const { AuxiliaryModel } = await import('@deepseek-ai/dsh-auxiliary-model');
+   await ctx.plugin(AuxiliaryModel);
+   ctx.auxiliaryModel.registerPreference('session-title', () => ({ model }));
+  } else Object.assign(config, model);
+ }
+ const providerFiber = provider && await ctx.plugin(provider, config);
  const bindings = new Bindings(join(root, 'bindings'));
  const runner = new DshRunner(ctx, bindings, { [harness]: { async open(input) {
   opens.push(input);

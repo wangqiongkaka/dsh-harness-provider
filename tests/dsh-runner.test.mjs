@@ -352,7 +352,10 @@ test('a session\'s linked projects reach the adapter as extra directories and ar
   for(const plugin of [Llm,Sessions,Projections,Prompt,Tools,Agents]) await ctx.plugin(plugin);
   await ctx.plugin(Persistence,{root:join(root,'sessions'),compression:'none'});
   // `gone` was linked and has since been removed from the Host; `own` is the session's own project.
-  ctx.provide('workspaceRegistry',{list:()=>[{id:'own',title:'Own',path:root},{id:'api',title:'API',path:'/projects/api'},{id:'web',title:'Web',path:'/projects/web'},{id:'idle',title:'Idle',path:'/projects/idle'}]});
+  ctx.provide('workspaceRegistry',{
+   list:()=>[{id:'own',title:'Own',defaultEnvironmentId:'home'},{id:'api',title:'API',defaultEnvironmentId:'backend'},{id:'web',title:'Web',path:'/projects/web'},{id:'idle',title:'Idle',path:'/projects/idle'}],
+   environments:{mainDirectory:id=>({home:root,backend:'/projects/api'})[id]},
+  });
   const opened=[],adapter=fakeAdapter(opened,native);
   const runner=new DshRunner(ctx,bindings,{codex:adapter});
   ctx.on('agent/pre-step',async payload=>{await runner.run(payload,await bindings.read(id));return {kind:'enter',messages:[]};});

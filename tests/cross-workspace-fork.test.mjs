@@ -427,6 +427,7 @@ test('真实宿主全栈（SQLite 持久化 + WorkspaceRegistry + AgentLoop + �
     await new Promise(r => setTimeout(r, 150));
     assert.ok(service);
     const plain = await service.workspaces({ sessionId: srcId });
+    assert.equal(plain.find(item => item.id === wsB.id)?.path, wsBDir);
     assert.ok(plain.every(item => !item.mainPath));
     const targets = await service.workspaces({ sessionId: srcId, includeWorktrees: true });
     assert.deepEqual(targets.filter(item => item.mainPath).map(item => [item.id, item.mainPath]), [[linked.id, wsADir]]);
@@ -442,12 +443,15 @@ test('真实宿主全栈（SQLite 持久化 + WorkspaceRegistry + AgentLoop + �
     assert.ok(wsB.sessionIds.includes(resDsh.sessionId));
     assert.equal((await ctx.sessionPersistence.stat(resDsh.sessionId))?.header.cwd, wsBDir);
 
-    for (const { sessionId } of [resCodex, resDsh]) {
+    const full = await service.fork({ sessionId: srcId, atSeq: 11, workspaceId: wsB.id, scope: 'all', harness: 'dsh' });
+    assert.ok(wsB.sessionIds.includes(full.sessionId));
+    for (const { sessionId } of [resCodex, resDsh, full]) {
       const reader = await ctx.sessionPersistence.open(sessionId, 'read');
       try {
         const { events } = await reader.read();
-        assert.deepEqual(events.filter(e => e.type === 'user/message').map(e => e.data.content[0].text), ['第二轮']);
-        assert.deepEqual(events.filter(e => e.type === 'assistant/message').map(e => e.data.message.content[0].text), ['答复二']);
+        const all = sessionId === full.sessionId;
+        assert.deepEqual(events.filter(e => e.type === 'user/message').map(e => e.data.content[0].text), all ? ['第一轮', '第二轮'] : ['第二轮']);
+        assert.deepEqual(events.filter(e => e.type === 'assistant/message').map(e => e.data.message.content[0].text), all ? ['答复一', '答复二'] : ['答复二']);
         assert.deepEqual(events.map(e => e.seq), events.map((_, i) => i));
       } finally { await reader.close(); }
     }
