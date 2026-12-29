@@ -25,7 +25,7 @@ export function sharingInstructions(sharing: Sharing): string {
   return [
     '\n\n[DSH 共享能力]',
     'dsh-bridge 共享能力会随用户设置变化，以当前工具目录为准。若工具延迟加载，先用当前 Harness 的工具搜索查找该服务或完整工具名。不要调用已移除的工具。',
-    sharing.shareMcpTools && '需要 DSH 插件时，用 dsh_list_mcp_tools 查看当前工具、参数和按需加载说明。用 dsh_call_mcp_tool 传入完整工具名 name 和 arguments。调用 load_tools 后重新查询目录。',
+    sharing.shareMcpTools && '优先使用当前 Harness 的原生 MCP。仅在确认原生服务不存在时才通过 dsh-bridge 查找和调用。原生调用失败或被拒绝时，不自动改用桥接。用 dsh_list_mcp_tools 查看当前工具、参数和按需加载说明。用 dsh_call_mcp_tool 传入完整工具名 name 和 arguments。调用 load_tools 后重新查询目录。',
     sharing.shareSkills && '任务匹配技能或以 /技能名 开头时，优先使用同名原生技能。用 dsh_list_skills 查找 DSH 技能，执行前用 dsh_load_skill 按名称加载。配套文本用 dsh_read_skill_resource 按相对路径读取。命令和脚本仍须通过当前 Harness 的授权工具执行。',
     '工具或技能不可用时如实告知，不要读取账号凭据或尝试绕过审批。',
     '[/DSH 共享能力]',
@@ -109,8 +109,10 @@ export function sharedHandler(ctx: Context, agent: Agent, granted: Sharing, sett
       const tools = await resolveHostTools(ctx, agent, signal);
       try {
         if (!enabled(entry.group) || signal.aborted) return reply(denied());
+        // shortcut: prefix match can collide when one serverName is `<other>__<suffix>`; switch to server metadata once dsh-tools exposes it.
+        const allowedMcp = (name: string) => !(settings().excludedSharedMcpServers ?? []).some((server: string) => name.startsWith(`mcp__${server}__`));
         if (entry.name === 'dsh_list_mcp_tools') {
-          const list = tools.list().filter(tool => mcpName.safeParse(tool.name).success).map(({ name, description, parameters, guidance }) => ({
+          const list = tools.list().filter(tool => mcpName.safeParse(tool.name).success && allowedMcp(tool.name)).map(({ name, description, parameters, guidance }) => ({
             name, description, inputSchema: parameters, guidance: typeof guidance?.text === 'function' ? guidance.text([name]) : guidance?.text,
           }));
           return reply(message(JSON.stringify(list)));
@@ -131,7 +133,7 @@ export function sharedHandler(ctx: Context, agent: Agent, granted: Sharing, sett
         if (!('name' in args.data)) return reply(denied());
         const { name } = args.data;
         if (entry.name === 'dsh_call_mcp_tool') {
-          if (!tools.get(name)) return reply(denied());
+          if (!allowedMcp(name) || !tools.get(name)) return reply(denied());
           const values = 'arguments' in args.data ? args.data.arguments : undefined;
           const result = await tools.execute(name, values ?? {}, 'bridge');
           return reply(await mcpResult(ctx, result, signal));

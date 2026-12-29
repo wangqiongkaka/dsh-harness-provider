@@ -846,6 +846,18 @@ test('普通会话共享 DSH 工具和技能：按会话授权、动态发现、
       assert.deepEqual((await run('mcp__demo__masked')).content, [{ type: 'text', text: '已脱敏' }, { type: 'image', mimeType: image.mediaType, data: image.data }]);
       assert.equal(calls.length, 0);
       const withdraw = register('mcp__demo__echo', { text: { type: 'string', required: true } }, args => args.text);
+      const other = register('mcp__demo2__echo', {}, () => 'other');
+      settings.excludedSharedMcpServers = ['demo'];
+      const filtered = JSON.stringify(await call(first, 'dsh_list_mcp_tools'));
+      assert.doesNotMatch(filtered, /mcp__demo__/);
+      assert.match(filtered, /mcp__demo2__echo/);
+      assert.equal((await run('mcp__demo__echo', { text: 'blocked' })).isError, true);
+      assert.equal(calls.length, 0);
+      delete settings.excludedSharedMcpServers;
+      assert.match(JSON.stringify(await call(first, 'dsh_list_mcp_tools')), /mcp__demo__echo/);
+      settings.excludedSharedMcpServers = [];
+      other();
+      assert.match(input.instructions, /优先使用当前 Harness 的原生 MCP.*原生服务不存在.*调用失败.*桥接/);
       assert.match(JSON.stringify(await call(first, 'dsh_list_mcp_tools')), /mcp__demo__echo.*inputSchema/);
       assert.equal((await run('mcp__demo__echo', { text: 3 })).isError, true);
       assert.equal((await run('mcp__demo__echo', { text: 'hello' })).content[0].text, 'hello');

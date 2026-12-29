@@ -64,6 +64,7 @@ export const Config = Schema.object({
   defaultHarness: Schema.string().pattern(/^(?:last|dsh|(?!harness$)[a-z0-9][a-z0-9_-]{0,63})$/).default('last').volatile(),
   idleCloseSeconds: count(5, 60),
   shareMcpTools: Schema.boolean().default(false).volatile(),
+  excludedSharedMcpServers: Schema.array(Schema.string().pattern(/^[A-Za-z0-9_-]{1,32}$/)).default([]).volatile(),
   shareSkills: Schema.boolean().default(false).volatile(),
   sharedSkillsDir: Schema.string().pattern(skillDirectory).default('~/.agents/skills/').volatile(),
   progressFeedback: Schema.boolean().default(true).volatile(),
