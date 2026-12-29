@@ -19,7 +19,7 @@ import {
   hostInteractionIdSchema, hostItemIdSchema, nativeSessionRefSchema, validateHostInteractionResponse,
   type HarnessAccountSnapshot, type HarnessAdapter, type HarnessError, type HarnessPlugin, type HarnessId, type HarnessInspection, type HarnessModelCatalog,
   type HarnessModelRef, type HarnessOutput, type HarnessPermissionModeCatalog, type HarnessResult, type HarnessSession,
-  type HarnessSessionCapabilities, type HarnessSessionState, type HarnessSkill, type HostApprovalInteraction, type HostChoiceQuestion,
+  type HarnessSessionCapabilities, type HarnessSessionState, type HarnessSkill, type HarnessThinkingOptionId, type HostApprovalInteraction, type HostChoiceQuestion,
   type HostCommand, type HostEvent, type HostInput, type HostInteraction, type HostInteractionId, type HostItem, type HostItemOf,
   type HostItemOutcome, type HostItemSnapshot, type HostQuestion, type HostQuestionInteraction, type HostTurnId, type HostTurnSnapshot,
   type HostUsage, type HarnessSubagent, type HarnessSubagentEntry, type HarnessBackgroundTask, type InteractionRespondCommand, type JsonValue, type ModelSelectCommand, type NativeSessionRef, type OpenSessionInput,
@@ -187,6 +187,7 @@ interface Catalogs {
   catalog: HarnessModelCatalog; permissionModes?: HarnessPermissionModeCatalog;
   modelConfigId?: string; thinkingConfigId?: string; modeConfigId?: string;
   currentModel?: string; currentRawModel?: string; currentThinking?: string; currentMode?: string;
+  currentThinkingOptions?: Set<string>;
   rawModeIds: Map<string, string>;
   compoundModels?: CompoundModels;
   configOptions: Map<string, acp.SessionConfigOption>;
@@ -195,6 +196,7 @@ const COMPOUND_EFFORTS = [
   ['off', 'Off'], ['minimal', 'Minimal'], ['low', 'Low'], ['medium', 'Medium'],
   ['high', 'High'], ['xhigh', 'XHigh'], ['max', 'Max'], ['ultra', 'Ultra'],
 ] as const;
+const EFFORT_ORDER = ['default', 'none', 'off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'] as const;
 const COMPOUND_EFFORT_PATTERN = new RegExp(`^(.+)-(${COMPOUND_EFFORTS.map(([id]) => id).join('|')})$`, 'iu');
 function parseCompoundModel(value: string, name: string): { model: string; label: string; effort?: string } {
   const match = COMPOUND_EFFORT_PATTERN.exec(value);
@@ -204,6 +206,14 @@ function parseCompoundModel(value: string, name: string): { model: string; label
   return { model: match[1]!, label, effort };
 }
 const recommended = (option: acp.SessionConfigOption): string | undefined => text(record(record(record(option._meta).jetbrains).air).recommendedValue, 512);
+function modelReasoningEfforts(option: acp.SessionConfigSelectOption): { values: string[]; recommended?: HarnessThinkingOptionId } | undefined {
+  const air = record(record(record(record(option._meta).jetbrains).air).reasoningEfforts);
+  const values = Array.isArray(air.values) ? air.values.filter((value): value is string => typeof value === 'string' && value.length > 0) : [];
+  if (!values.length) return undefined;
+  const preferred = text(air.recommended, 128);
+  const parsed = preferred && values.includes(preferred) ? harnessThinkingOptionIdSchema.safeParse(preferred) : undefined;
+  return { values, ...(parsed?.success ? { recommended: parsed.data } : {}) };
+}
 type SelectOption = acp.SessionConfigOption & { type: 'select' };
 const isSelect = (option: acp.SessionConfigOption): option is SelectOption => option.type === 'select';
 const selectOptions = (option: acp.SessionConfigOption): acp.SessionConfigSelectOption[] =>
@@ -241,6 +251,7 @@ export function catalogsOf(opened: Opened, additional: HarnessModelCatalog = { m
     return parsed.effort !== undefined && !rawModelValues.has(id) && rawModelValues.has(parsed.model);
   });
   const efforts = new Map<string, Set<string>>();
+  const recommendedEfforts = new Map<string, HarnessThinkingOptionId>();
   const seenNativeEfforts = new Set<string>();
   for (const entry of available) {
     const modelId = String(record(entry).modelId ?? '');
@@ -255,22 +266,40 @@ export function catalogsOf(opened: Opened, additional: HarnessModelCatalog = { m
       }
     }
   }
+  let hasAirEfforts = false;
+  for (const option of rawModels) {
+    const info = modelReasoningEfforts(option);
+    if (!info) continue;
+    hasAirEfforts = true;
+    efforts.set(option.value, new Set(info.values));
+    if (info.recommended) recommendedEfforts.set(option.value, info.recommended);
+  }
   const parsedModels = splitModelEfforts && !thinking && !nativeSplit ? rawModels.map(option => ({ option, ...parseCompoundModel(option.value, option.name) })) : [];
   const useCompound = parsedModels.some(entry => entry.effort !== undefined);
   let compoundModels: CompoundModels | undefined;
+  const currentThinkingOptions = thinking ? new Set(selectOptions(thinking).map(option => option.value)) : undefined;
   let thinkingOptions = thinking ? selectOptions(thinking).map(option => ({ id: harnessThinkingOptionIdSchema.parse(option.value), label: option.name }))
     : nativeSplit ? COMPOUND_EFFORTS.filter(([id]) => seenNativeEfforts.has(id)).map(([id, label]) => ({ id: harnessThinkingOptionIdSchema.parse(id), label })) : [];
-  // Codex advertises only the current model's efforts in thought_level.
-  // Other models expose their own choices as model[effort] variants.
-  if (thinking && !splitModelEfforts) {
+  // ACP v2 (Codex/Claude) advertises only the current model's efforts in thought_level;
+  // other models expose theirs via AIR _meta.jetbrains.air.reasoningEfforts (v1 Codex uses model[effort] variants).
+  if (!splitModelEfforts && efforts.size > 0) {
     const known = new Set(thinkingOptions.map(option => option.id));
+    let added = false;
     for (const value of rawModelValues) {
       for (const effort of efforts.get(value) ?? []) {
         const id = harnessThinkingOptionIdSchema.safeParse(effort);
         if (!id.success || known.has(id.data)) continue;
         known.add(id.data);
         thinkingOptions.push({ id: id.data, label: effort.charAt(0).toUpperCase() + effort.slice(1) });
+        added = true;
       }
+    }
+    if (added) {
+      const rank = (id: string) => {
+        const index = EFFORT_ORDER.indexOf(id as (typeof EFFORT_ORDER)[number]);
+        return index >= 0 ? index : EFFORT_ORDER.length;
+      };
+      thinkingOptions.sort((left, right) => rank(left.id) - rank(right.id));
     }
   }
   let models: HarnessModelCatalog['models'];
@@ -315,7 +344,9 @@ export function catalogsOf(opened: Opened, additional: HarnessModelCatalog = { m
     models = rawModels.map(option => ({
       ref: modelRef(modelId(option.value)), label: option.name, ...(text(option.description, 256) ? { resolvedModelLabel: text(option.description, 256)! } : {}),
       ...(efforts.has(option.value) ? { supportedThinkingOptionIds: thinkingOptions.filter(entry => efforts.get(option.value)!.has(entry.id)).map(entry => entry.id) }
+        : hasAirEfforts && option.value !== 'default' ? { supportedThinkingOptionIds: option.value === model?.currentValue && currentThinkingOptions ? thinkingOptions.filter(entry => currentThinkingOptions.has(entry.id)).map(entry => entry.id) : [] }
         : additional.thinkingOptions.length ? { supportedThinkingOptionIds: thinkingOptions.map(entry => entry.id) } : {}),
+      ...(recommendedEfforts.has(option.value) ? { defaultThinkingOptionId: recommendedEfforts.get(option.value)! } : {}),
     }));
     defaultModel = model ? modelId(recommended(model) ?? model.currentValue) : undefined;
     currentModel = model ? modelId(model.currentValue) : undefined;
@@ -334,7 +365,7 @@ export function catalogsOf(opened: Opened, additional: HarnessModelCatalog = { m
           ...(text(entry.description, 256) ? { description: text(entry.description, 256)! } : {}) })) } : {}) })) },
     rawModeIds, ...(availableModes && currentMode ? { currentMode, permissionModes: { modes: availableModes, defaultModeId: currentMode } } : {}),
     ...(model ? { modelConfigId: model.id, currentRawModel: model.currentValue, ...(currentModel ? { currentModel } : {}) } : {}),
-    ...(thinking ? { thinkingConfigId: thinking.id } : {}), ...(currentThinking ? { currentThinking } : {}),
+    ...(thinking ? { thinkingConfigId: thinking.id, currentThinkingOptions } : {}), ...(currentThinking ? { currentThinking } : {}),
     ...(compoundModels ? { compoundModels } : {}),
     ...(mode ? { modeConfigId: mode.id } : {}), configOptions: new Map(auxiliary.map(option => [option.id, option])),
   };
@@ -1200,7 +1231,7 @@ class AcpSession implements HarnessSession {
         throw new Error('该模型不在 WorkBuddy 当前目录中，请重新选择模型。');
       }
       if (requestedModel && this.#catalogs.modelConfigId && requestedModel !== this.#catalogs.currentModel && !(input.model?.id.startsWith('dsh~') && (profile.kind ?? profile.harnessId) === 'codex')) await this.#setConfig(this.#catalogs.modelConfigId, requestedModel);
-      if (!external && requestedThinking && this.#catalogs.thinkingConfigId && requestedThinking !== this.#catalogs.currentThinking && this.#catalogs.catalog.thinkingOptions.some(option => option.id === requestedThinking)) await this.#setConfig(this.#catalogs.thinkingConfigId, requestedThinking);
+      if (!external && requestedThinking && this.#catalogs.thinkingConfigId && requestedThinking !== this.#catalogs.currentThinking && this.#catalogs.currentThinkingOptions?.has(requestedThinking)) await this.#setConfig(this.#catalogs.thinkingConfigId, requestedThinking);
     }
     const mode = input.permissionModeId ? profile.legacyPermissionModes?.[input.permissionModeId] ?? input.permissionModeId : undefined;
     // agy-acp persists a new session binding on set_config_option, even before its first prompt.
@@ -1388,7 +1419,7 @@ class AcpSession implements HarnessSession {
             return { ok: true, value: { completed: true } };
           }
           if (!this.#catalogs.thinkingConfigId) return failed('unsupported', 'Harness does not select thinking levels');
-          if (!this.#catalogs.catalog.thinkingOptions.some(option => option.id === command.thinkingOptionId)) return failed('invalidRequest', 'Unknown thinking level');
+          if (!this.#catalogs.currentThinkingOptions?.has(command.thinkingOptionId)) return failed('invalidRequest', 'Unknown thinking level');
           await this.#setConfig(this.#catalogs.thinkingConfigId, command.thinkingOptionId);
           return { ok: true, value: { completed: true } };
         }

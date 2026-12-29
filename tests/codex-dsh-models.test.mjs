@@ -517,3 +517,127 @@ test('Codex 当前模型只有六档时，6.3 Astra 仍可选持续工作', () =
   assert.deepEqual(catalog.thinkingOptions.map(option => option.id), [...levels, 'persistent']);
   assert.equal(currentThinking, 'medium');
 });
+
+test('ACP v2 通过模型选项 AIR reasoningEfforts 补齐各模型档位、顺序、推荐值与无推理模型', () => {
+  const levels62 = ['medium', 'high', 'xhigh', 'max', 'ultra'];
+  const levels63 = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'];
+  const airEfforts = (values, recommended) => ({ jetbrains: { air: { version: 1, reasoningEfforts: { values, recommended } } } });
+  const { catalog, currentThinking } = catalogsOf({
+    configOptions: [
+      {
+        id: 'model', category: 'model', type: 'select', currentValue: 'gpt-6.2-astra',
+        options: [
+          { value: 'gpt-6.2-astra', name: '6.2 Astra', _meta: airEfforts(levels62, 'medium') },
+          { value: 'gpt-6.3-astra', name: '6.3 Astra', _meta: airEfforts(levels63, 'high') },
+          { value: 'gpt-no-effort', name: 'No Effort' },
+        ],
+      },
+      {
+        id: 'reasoning_effort', category: 'thought_level', type: 'select', currentValue: 'medium',
+        options: levels62.map(value => ({ value, name: value.charAt(0).toUpperCase() + value.slice(1) })),
+      },
+    ],
+  });
+  assert.deepEqual(catalog.thinkingOptions.map(option => option.id), levels63);
+  assert.deepEqual(catalog.models[0].supportedThinkingOptionIds, levels62);
+  assert.equal(catalog.models[0].defaultThinkingOptionId, 'medium');
+  assert.deepEqual(catalog.models[1].supportedThinkingOptionIds, levels63);
+  assert.equal(catalog.models[1].defaultThinkingOptionId, 'high');
+  assert.deepEqual(catalog.models[2].supportedThinkingOptionIds, []);
+  assert.equal(catalog.models[2].defaultThinkingOptionId, undefined);
+  assert.equal(currentThinking, 'medium');
+});
+
+test('当前模型不支持推理强度时，其他模型仍通过 AIR reasoningEfforts 暴露档位', () => {
+  const { catalog } = catalogsOf({
+    configOptions: [
+      {
+        id: 'model', category: 'model', type: 'select', currentValue: 'haiku',
+        options: [
+          { value: 'haiku', name: 'Haiku' },
+          { value: 'sonnet', name: 'Sonnet', _meta: { jetbrains: { air: { version: 1, reasoningEfforts: { values: ['low', 'medium', 'high'], recommended: 'medium' } } } } },
+        ],
+      },
+    ],
+  });
+  assert.deepEqual(catalog.thinkingOptions.map(option => option.id), ['low', 'medium', 'high']);
+  assert.deepEqual(catalog.models[0].supportedThinkingOptionIds, []);
+  assert.deepEqual(catalog.models[1].supportedThinkingOptionIds, ['low', 'medium', 'high']);
+  assert.equal(catalog.models[1].defaultThinkingOptionId, 'medium');
+});
+
+test('ACP v2 仅向当前模型发送其支持的推理档位，切到 6.3 Astra 后可选持续工作', async () => {
+  const peer = `
+import { createInterface } from 'node:readline';
+const send = message => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\\n');
+const levels62 = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
+const levels63 = [...levels62, 'persistent'];
+const effortsOf = { 'gpt-6.2-astra': levels62, 'gpt-6.3-astra': levels63 };
+let model = 'gpt-6.2-astra', effort = 'medium';
+const options = () => [
+  {
+    configId: 'model', name: 'Model', category: 'model', type: 'select', currentValue: model,
+    options: [
+      { value: 'gpt-6.2-astra', name: '6.2 Astra', _meta: { jetbrains: { air: { version: 1, reasoningEfforts: { values: levels62, recommended: 'medium' } } } } },
+      { value: 'gpt-6.3-astra', name: '6.3 Astra', _meta: { jetbrains: { air: { version: 1, reasoningEfforts: { values: levels63, recommended: 'medium' } } } } },
+    ],
+  },
+  {
+    configId: 'reasoning_effort', name: 'Reasoning effort', category: 'thought_level', type: 'select', currentValue: effort,
+    options: effortsOf[model].map(value => ({ value, name: value })),
+  },
+];
+createInterface({ input: process.stdin }).on('line', line => {
+  const { id, method, params } = JSON.parse(line);
+  if (method === 'initialize') return send({ id, result: { protocolVersion: 2, info: { name: 'codex-v2-peer', version: '1' }, capabilities: {}, authMethods: [] } });
+  if (method === 'session/new') return send({ id, result: { sessionId: 'v2-effort-1', configOptions: options(), availableCommands: [] } });
+  if (method === 'session/close') return send({ id, result: {} });
+  if (method === 'session/set_config_option') {
+    if (params.configId === 'model') {
+      if (!effortsOf[params.value]) return send({ id, error: { code: -32602, message: 'unknown model' } });
+      model = params.value;
+      if (!effortsOf[model].includes(effort)) effort = 'medium';
+      return send({ id, result: { configOptions: options() } });
+    }
+    if (params.configId === 'reasoning_effort') {
+      if (!effortsOf[model].includes(params.value)) return send({ id, error: { code: -32602, message: 'unsupported effort' } });
+      effort = params.value;
+      return send({ id, result: { configOptions: options() } });
+    }
+  }
+});
+`;
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-codex-v2-effort-'));
+  const adapter = new AcpAdapter({
+    profile: { harnessId: 'codex', kind: 'codex', protocolVersion: 2, spawn: env => ({ command: process.execPath, args: ['--input-type=module', '-e', peer], env }) },
+    environment: process.env,
+  });
+  try {
+    const inspected = await adapter.inspect({ cwd: dir });
+    assert.equal(inspected.status, 'ready');
+    assert.deepEqual(inspected.catalog.models.find(m => m.ref.id === 'gpt-6.3-astra')?.supportedThinkingOptionIds, ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent']);
+    assert.deepEqual(inspected.catalog.models.find(m => m.ref.id === 'gpt-6.2-astra')?.supportedThinkingOptionIds, ['low', 'medium', 'high', 'xhigh', 'max', 'ultra']);
+
+    // 打开 6.2 会话时若带入 6.3 独有的 persistent，不应向 6.2 发送该档位而导致打开失败
+    const opened = await adapter.open({ kind: 'create', cwd: dir, model: { id: 'gpt-6.2-astra' }, thinkingOptionId: 'persistent' });
+    assert.equal(opened.ok, true, opened.ok ? '' : opened.error.message);
+    const session = opened.value;
+    assert.equal(session.initialState.effectiveThinkingOptionId, 'medium');
+
+    // 在 6.2 上直接选择 persistent 应被拒绝
+    const rejected = await session.execute({ type: 'thinking.select', thinkingOptionId: 'persistent' });
+    assert.equal(rejected.ok, false);
+    assert.equal(rejected.error.code, 'invalidRequest');
+
+    // 切到 6.3 后可以选择 persistent
+    const switched = await session.execute({ type: 'model.select', model: { id: 'gpt-6.3-astra' } });
+    assert.equal(switched.ok, true);
+    const picked = await session.execute({ type: 'thinking.select', thinkingOptionId: 'persistent' });
+    assert.equal(picked.ok, true);
+    assert.equal(session.inspect().catalog.thinkingOptions.some(option => option.id === 'persistent'), true);
+    await session.close();
+  } finally {
+    await adapter.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
