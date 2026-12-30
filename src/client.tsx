@@ -1149,7 +1149,8 @@ export function HarnessContext({ sessionId, useSessions, usage, subscribe, t }: 
   const [reload, setReload] = useState(0);
   useEffect(() => subscribe?.(() => setReload(n => n + 1)), [subscribe]);
   const view = usePolled(() => usage(sessionId), running ? 5_000 : 30_000, [sessionId, running, reload], [sessionId]);
-  return <ContextRing usage={view ?? undefined} t={t} />;
+  // Keep the dock marked even while usage is loading or has been cleared.
+  return <span className="hp-context" style={{ display: 'contents' }}><ContextRing usage={view ?? undefined} t={t} /></span>;
 }
 
 function SessionRecovery({ sessionId, recover, running, onChange }: {
@@ -2678,6 +2679,7 @@ const styles = `
 .hp-track{fill:none;stroke:var(--hp-usage-color);stroke-opacity:.2;stroke-width:2}
 .hp-fill{fill:none;stroke:var(--hp-usage-color);stroke-width:2;stroke-linecap:round}
 ${nativeContextColors}
+[data-composer-dock]:has(.hp-context)>span[style*="--dsh-context-"]{display:none}
 .hp-panel{position:absolute;bottom:calc(100% + 8px);z-index:100;box-sizing:border-box;width:264px;padding:12px;border:0;border-radius:12px;background:var(--dsw-specific-menu);--dsw-elevation-stroke-color:var(--dsw-alias-border-l1);box-shadow:var(--dsw-elevation-prominent);font-size:12px;line-height:20px;font-weight:400;color:var(--dsw-alias-label-secondary);text-align:left;white-space:normal;cursor:default;-webkit-backdrop-filter:var(--dsw-menu-backdrop-filter);backdrop-filter:var(--dsw-menu-backdrop-filter)}
 .hp-panel-head{display:flex;align-items:center;gap:6px}
 .hp-directory-trigger{display:inline-flex;align-items:center;gap:5px;min-height:28px;padding:3px 7px;border:0;border-radius:6px;background:transparent;color:var(--dsw-alias-label-tertiary);font:inherit;font-size:12px;white-space:nowrap;cursor:pointer}

@@ -669,3 +669,40 @@ test('WorkBuddy 独立授权仅在点击后启动，等待期间禁用，成功�
   assert.equal(await page.evaluate(() => window.calls), 1);
  } finally { await browser.close(); }
 });
+
+test('外部会话只显示插件上下文，切回 DSH 恢复原生读数', async () => {
+ const script = await clientBundle(), browser = await chromium.launch({ headless: true });
+ try {
+  const page = await browser.newPage({ viewport: { width: 380, height: 72 } });
+  await page.setContent(`<style>
+   :root{--dsw-alias-label-tertiary:#ccc;--dsw-alias-state-success-primary:#22c55e;--dsw-alias-state-error-primary:#ef4444}
+   body{background:#161618;color:#ccc;font:13px sans-serif;margin:0}
+   [data-composer-dock]{display:flex;align-items:center;justify-content:center;gap:18px;height:72px}
+  </style><div data-composer-dock><span>157 tok/s</span><span>缓存命中 98%</span><div id="root" style="display:contents"></div>
+   <span style="anchor-name: --dsh-context-test"><button class="hp-ring" aria-label="上下文已用 100%"><svg width="14" height="14"><circle cx="7" cy="7" r="5.5" class="hp-fill"/></svg>100%</button></span>
+  </div>`);
+  await page.addScriptTag({ content: script });
+  await page.evaluate(() => {
+   const { createElement, createRoot, HarnessContext, styles, zh } = window.HarnessProvider;
+   document.head.append(Object.assign(document.createElement('style'), { textContent: styles }));
+   const root = createRoot(document.getElementById('root'));
+   window.showContext = used => root.render(used === undefined ? null : createElement(HarnessContext, {
+    key: String(used), sessionId: 's1', useSessions: () => false, t: key => zh[key],
+    usage: async () => used === null ? null : { contextUsedTokens: used, contextWindowTokens: 100, totalTokens: null },
+   }));
+   window.showContext(64);
+  });
+  const visible = page.getByRole('button', { name: /^上下文已用/ });
+  await page.getByText('64%').waitFor();
+  assert.deepEqual(await visible.allTextContents(), ['64%']);
+  assert.ok(await page.getByText('缓存命中 98%').isVisible());
+  await page.screenshot({ path: '.cache/context-external.png' });
+  await page.evaluate(() => window.showContext(null));
+  await page.getByText('64%').waitFor({ state: 'detached' });
+  assert.equal(await visible.count(), 0);
+  await page.evaluate(() => window.showContext());
+  await page.getByText('100%').waitFor({ timeout: 2000 });
+  assert.deepEqual(await visible.allTextContents(), ['100%']);
+  await page.screenshot({ path: '.cache/context-native.png' });
+ } finally { await browser.close(); }
+});
