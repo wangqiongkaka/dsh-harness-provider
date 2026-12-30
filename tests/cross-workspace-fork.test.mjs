@@ -275,6 +275,21 @@ test('后端 harness.fork 支持跨工作区、仅带本轮上下文、切换 Ha
     assert.equal(locked.carry.throughSeq, 8);
     await assert.rejects(service.fork({ sessionId: side.sessionId, atSeq: 7 }), /只读/);
 
+    // 首轮仍在回复时，从选段发起的旁聊只在副本中结束继承的轮次。
+    const streaming = makeFakeAgent('streaming', wsAPath, sourceEvents.slice(0, 3));
+    streaming.status = 'running';
+    wsA.sessionIds.push(streaming.id);
+    agents.set(streaming.id, streaming);
+    const liveSide = await service.fork({ sessionId: streaming.id, sideChat: true, harness: 'codex' });
+    const liveBinding = await service.bindings.readDelegated(liveSide.sessionId);
+    assert.equal(liveBinding.permission, 'read-only');
+    assert.equal(liveBinding.carry.throughSeq, 3);
+    const copy = agents.get(liveSide.sessionId).session.snapshotEvents();
+    assert.match(branchTranscript(copy, 3, 40000, liveBinding.carry), /第一轮问题.*第一轮回答/s);
+    assert.ok(copy.some(e => e.type === 'turn/end'));
+    assert.equal(streaming.status, 'running');
+    assert.equal(streaming.session.snapshotEvents().length, 3);
+
     // 交接到 Codex（seq 4 之前由编辑后的交接内容代替）后又跑了一轮：旁聊带到所选位置，并保留交接内容
     await service.bindings.write({
       version: 1, sessionId: 'src-1', harness: 'codex', cwd: wsAPath, locked: true,

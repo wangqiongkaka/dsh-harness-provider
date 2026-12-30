@@ -18,7 +18,8 @@ import type {} from '@deepseek-ai/dsh-client-ui-sidebar-right/client';
 import type {} from '@deepseek-ai/dsh-client-ui-input-trigger/client';
 import type { ClientSessionContext, InputTriggerCandidate, InputTriggerPick, PickOutcome, SubmitEnvelope } from '@deepseek-ai/dsh-client-ui-input-trigger/client';
 import type {} from '@deepseek-ai/dsh-client-ui-commands/client';
-import type { PropsRuntime, PropsLocale, InjectFace } from '@deepseek-ai/dsh-client-ui-slots';
+import type { ConversationViewsProps } from '@deepseek-ai/dsh-client-ui-conversation/client';
+import type { PropsRenderFactories, PropsRenderSlots, PropsRuntime, PropsLocale, InjectFace } from '@deepseek-ai/dsh-client-ui-slots';
 import type { ChatNodeViewProps } from '@deepseek-ai/dsh-client-ui-chat/client';
 import type { Settings } from './settings.js';
 import type { UiWorkspace } from '@deepseek-ai/dsh-client-ui-workspace/client';
@@ -180,6 +181,7 @@ const zh = {
   reportTitle: '轮次报告与用量', reportNone: '暂无可用的轮次记录', reportUnknown: '未记录', testsLabel: '验证命令', reviewTitle: '多模型只读评审', reviewStart: '用上方问题发起双评审', reviewHint: '分别创建 Codex 和 Claude Code 只读旁聊。汇总时另开一次 Codex 旁聊。', tooLong: '内容过长：{n} / {max} 字符', reviewRefresh: '刷新结果', reviewSum: '汇总共识与分歧', allModels: '全部模型', reportFiles: '期间文件变化', reportTurn: '第 {n} 轮', reportOK: '完成', reportFailed: '失败', reportRunning: '进行中', reportStop: '中断',
   transfer: '交接预览', transferNow: '确认交接', overlap: '文件范围重叠', notifyOwner: '通知 {name}', notifyTeam: '将提醒放进草稿', transferHint: '可编辑交接内容。目标将使用新的原生上下文，权限按目标设置。', summary: '任务摘要',
   resumeOnce: '本次恢复后继续', cancelResume: '取消续跑', resetTime: '额度预计恢复，重启后计划失效', quoteHint: '选中文字后打开，或在此粘贴要引用的内容',
+  sideLabel: '旁聊', sideAsk: '侧边提问', sideMismatch: '此旁聊不属于当前会话或已不可用。', sideUnavailable: '请先安装并启用 Codex 或 Claude Code。', sideNotReady: '旁聊尚未就绪，请重试。',
   sideChat: '只读旁聊', sideChatHint: '共享当前目录，只读分析，不会修改主会话。', quoteSelection: '引用选段', quoteParent: '带回主会话', quoteFailed: '无法插入，请保留选段并重试', toolsMenu: '会话工具',
   forkDialogScope: '上下文范围', forkDialogScopeAll: '全部上下文', forkDialogScopeTurn: '仅当前轮次',
   forkDialogScopeAllHint: '带入至此轮的全部上下文（与默认分支行为一致）',
@@ -281,6 +283,7 @@ const en: Record<keyof typeof zh,string> = {
   reportTitle: 'Turn reports and usage', reportNone: 'No recorded turns', reportUnknown: 'Unavailable', testsLabel: 'Checks', reviewTitle: 'Independent read-only review', reviewStart: 'Ask both reviewers', reviewHint: 'Starts separate Codex and Claude Code read-only chats. Summarizing uses an additional Codex chat.', tooLong: 'Too long: {n} / {max} characters', reviewRefresh: 'Refresh', reviewSum: 'Summarize agreements and differences', allModels: 'All models', reportFiles: 'File changes during turn', reportTurn: 'Turn {n}', reportOK: 'Completed', reportFailed: 'Failed', reportRunning: 'Running', reportStop: 'Interrupted',
   transfer: 'Preview handoff', transferNow: 'Hand off', overlap: 'Overlapping files', notifyOwner: 'Notify {name}', notifyTeam: 'Quote warning', transferHint: 'Edit the handoff. The new session uses the target permissions.', summary: 'Task summary',
   resumeOnce: 'Continue once after reset', cancelResume: 'Cancel continuation', resetTime: 'Quota reset. Restart cancels the plan', quoteHint: 'Select text before opening, or paste an excerpt here',
+  sideLabel: 'Side chat', sideAsk: 'Ask on the side', sideMismatch: 'This side chat is unavailable or belongs to a different conversation.', sideUnavailable: 'Install and enable Codex or Claude Code first.', sideNotReady: 'Side chat is not ready yet. Try again.',
   sideChat: 'Read-only side chat', sideChatHint: 'Read-only analysis in this directory. Leaves the original chat unchanged.', quoteSelection: 'Quote selection', quoteParent: 'Quote in main chat', quoteFailed: 'Could not insert. Keep the selection and retry.', toolsMenu: 'Session tools',
   forkDialogScope:'Context scope', forkDialogScopeAll:'All context', forkDialogScopeTurn:'This turn only',
   forkDialogScopeAllHint:'Carries all conversation context up through this turn (default behavior)',
@@ -312,7 +315,7 @@ type RenameResult = { ok: true } | { ok: false; error: { message: string } };
 // The host releases a session's unsent composer images the moment its last reference goes (a sidebar switch to
 // another session). This label marks the reference the plugin holds while a draft still has attachments.
 declare module '@deepseek-ai/dsh-api-session-controller/client' {
-  interface SessionReferenceSourceMap { harnessDraftAttachments: unknown }
+  interface SessionReferenceSourceMap { harnessDraftAttachments: unknown; harnessSide: unknown }
 }
 /** The one thing this plugin needs from the workspace service: which sessions are archived. */
 type WorkspaceArchiveList = { list: { getSnapshot(): { archivedSessionIds: readonly SessionId[] }; subscribe(listener: () => void): () => void } };
@@ -1358,6 +1361,197 @@ export type DispatchConfirmInjected = {
   loadModels(harness: State['harness']): Promise<Models>;
   answer(payload: DispatchAnswer): Promise<{ accepted: boolean }>;
 };
+
+declare module '@deepseek-ai/dsh-client-ui-slots/client' {
+  interface SlotMap {
+    'conversation.chat.selection-actions': { kind: 'list'; scope: 'session'; owner: {
+      readText(): string | null; clearSelection(): void; dismiss(): void;
+    } };
+    'harness.side-conversation': { kind: 'single'; scope: 'session' };
+  }
+}
+
+function SideChatView({ renderSlot }: ConversationViewsProps) {
+  return <>{renderSlot('conversation.session', { view: 'chat' })}</>;
+}
+
+function SideConversation({ renderFactorySlot }: PropsRenderFactories) {
+  return renderFactorySlot('conversation.content', {
+    variant: 'embedded', phase: 'active', hero: false, onWorkspaceSelected: async () => {},
+  }, { slots: { views: SideChatView } });
+}
+
+function registerSideQuestions(ctx: Context) {
+  if (!ctx.sidebarRightTabs?.register || !ctx.sidebarRight?.openResourceIn || !ctx.remote.harness?.fork) return;
+  const id = 'harness-side-question';
+  const prefix = 'dsh-resource://harness-side/session/';
+  const t = ctx.locale.bind('harness');
+  type Question = { sessionId: SessionId; text: string; child?: SessionId; quoted?: boolean };
+  let ask: ((question: Question) => void) | undefined;
+
+  function Action({ sessionId, readText, clearSelection, dismiss, useSessions, t }:
+    PropsRuntime<'conversation.chat.selection-actions'> & PropsLocale<'harness'>) {
+    const origin = useSessions(list => list.byId[sessionId]?.origin);
+    const button = useRef<HTMLButtonElement>(null);
+    const eligible = origin !== 'side' && origin !== 'subagent';
+    function start() {
+      const text = readText();
+      if (!text?.trim()) { dismiss(); return; }
+      if (!ask) return;
+      ask({ sessionId, text });
+      clearSelection();
+      dismiss();
+    }
+    useEffect(() => {
+      const element = button.current;
+      if (!element) return;
+      if (element.closest('[data-sidebar-chat]')) { element.hidden = true; return; }
+      const key = (event: KeyboardEvent) => {
+        if (event.defaultPrevented || event.repeat || event.isComposing || event.altKey || event.shiftKey
+          || !(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== 'e'
+          || (event.target instanceof Element && event.target.closest('input,textarea'))
+          || !readText()?.trim()) return;
+        event.preventDefault();
+        event.stopPropagation();
+        start();
+      };
+      element.ownerDocument.addEventListener('keydown', key, true);
+      return () => element.ownerDocument.removeEventListener('keydown', key, true);
+    }, [sessionId, eligible, readText, clearSelection, dismiss]);
+    if (!eligible) return null;
+    const mac = /Mac|iPhone|iPad/.test(navigator.platform);
+    return <button ref={button} type="button" className="hp-side-action" aria-label={t('sideAsk')}
+      aria-keyshortcuts={mac ? 'Meta+E' : 'Control+E'} title={t('sideChatHint')}
+      onPointerDown={event => event.preventDefault()} onClick={start}>
+      {t('sideAsk')} <kbd aria-hidden="true">{mac ? '⌘E' : 'Ctrl+E'}</kbd>
+    </button>;
+  }
+
+  function Prompt({ t }: PropsLocale<'harness'>) {
+    const [question, setQuestion] = useState<Question>();
+    const [choices, setChoices] = useState<string[]>([]);
+    const [error, setError] = useState('');
+    const [busy, setBusy] = useState(false);
+    const pending = useRef(false);
+    useEffect(() => {
+      ask = next => {
+        if (pending.current) return;
+        setQuestion(next);
+        setChoices([]);
+        void open(next);
+      };
+      return () => { ask = undefined; };
+    }, []);
+    async function open(next: Question, harness?: string) {
+      if (pending.current) return;
+      pending.current = true;
+      setBusy(true);
+      setError('');
+      try {
+        const { sessionId } = next;
+        if (!next.child) {
+          if (!harness) {
+            const state = await value(ctx.remote.harness.state({ sessionId }));
+            const options = ['codex', 'claude-code'].filter(key => (state.availableHarnesses ?? [state.harness]).includes(key));
+            if (!options.includes(state.harness)) {
+              setChoices(options);
+              if (!options.length) setError(t('sideUnavailable'));
+              return;
+            }
+            harness = state.harness;
+          }
+          const child = await value(ctx.remote.harness.fork!({ sessionId, harness, sideChat: true }));
+          next.child = child.sessionId as SessionId;
+        }
+        // The fork response can arrive before the session-list announcement.
+        for (let i = 0; i < 100 && !ctx.sessions.list.getSnapshot().byId[next.child]; i++)
+          await new Promise(resolve => setTimeout(resolve, 50));
+        if (!ask) return;
+        if (!ctx.sessions.list.getSnapshot().byId[next.child]) throw new Error(t('sideNotReady'));
+        const ref = ctx.sessions.retain(next.child, { source: 'harnessSide', facets: { conversation: true }, connection: false });
+        try {
+          if (!next.quoted) {
+            if (!ctx.conversation.input.for(ref.binding.ctx).insertQuote(next.text)) throw new Error(t('quoteFailed'));
+            next.quoted = true;
+          }
+          ctx.sidebarRight.openResourceIn(sessionId, prefix + encodeURIComponent(next.child), { kind: id });
+        } finally { ref.release(); }
+        setQuestion(undefined);
+      } catch (cause) {
+        setError(cause instanceof Error ? cause.message : String(cause));
+      } finally { pending.current = false; setBusy(false); }
+    }
+    if (!question) return null;
+    return <div className="hp-dispatch-backdrop" onKeyDown={event => {
+      if (!busy && event.key === 'Escape') setQuestion(undefined);
+    }}>
+      <div className="hp-dispatch-modal" role="dialog" aria-modal="true" aria-label={t('sideAsk')}>
+        <div className="hp-dispatch-head"><strong>{t('sideAsk')}</strong>
+          <button type="button" className="hp-rewind-close" aria-label={t('editCancel')} disabled={busy} onClick={() => setQuestion(undefined)}>×</button>
+        </div>
+        {busy ? <span role="status">{t('loading')}</span> : <>
+          <span className="hp-rewind-hint">{t('sideChatHint')}</span>
+          {error && <div role="alert">{error}</div>}
+          <div className="hp-dispatch-harnesses">
+            {choices.length && !question.child ? choices.map((key, index) =>
+              <button type="button" autoFocus={!index} className="hp-dispatch-pill" key={key} onClick={() => void open(question, key)}>{harnessLabel(key, t)}</button>)
+              : <button type="button" autoFocus className="hp-dispatch-pill" onClick={() => void open(question)}>{t('retry')}</button>}
+          </div>
+        </>}
+      </div>
+    </div>;
+  }
+
+  function Tab({ sessionId, useTabInfo, SessionProvider, renderSlot, t }:
+    PropsRuntime<'sidebar.right.pane.tab'> & PropsRenderSlots<'harness.side-conversation'> & PropsLocale<'harness'>) {
+    const { tab } = useTabInfo();
+    const [session, setSession] = useState<SessionReference>();
+    const [error, setError] = useState('');
+    useEffect(() => {
+      setSession(undefined);
+      setError('');
+      let active = true;
+      let ref: SessionReference | undefined;
+      async function load() {
+        const child = decodeURIComponent(tab.contentId.slice(prefix.length)) as SessionId;
+        const marks = await value(ctx.remote.harness.harnesses({ sessionIds: [child] }));
+        if (!active) return;
+        if (marks[child]?.sideParent !== sessionId) throw new Error(t('sideMismatch'));
+        ref = ctx.sessions.retain(child, { source: 'harnessSide', facets: { conversation: true } });
+        ctx.uiConversation.binding(ref.binding).setInheritedHistoryFolded(true);
+        setSession(ref);
+      }
+      void load().catch(cause => { if (active) setError(cause instanceof Error ? cause.message : String(cause)); });
+      return () => {
+        active = false;
+        if (ref) {
+          ctx.uiConversation.binding(ref.binding).setInheritedHistoryFolded(false);
+          ref.release();
+        }
+      };
+    }, [sessionId, tab.contentId]);
+    return <div className="hp-side-chat" data-sidebar-chat="">
+      {session ? <SessionProvider session={session}>{renderSlot('harness.side-conversation', {})}</SessionProvider>
+        : <p role={error ? 'alert' : 'status'}>{error || t('loading')}</p>}
+    </div>;
+  }
+
+  ctx.effect(() => ctx.sidebarRightTabs.register({ id, kind: id, title: () => t('sideChat'),
+    patterns: [prefix + '**'], canOpen: address => address.startsWith(prefix) && address.length > prefix.length }), 'harness: side tab');
+  ctx.effect(() => ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register({
+    name: 'sidebar.right.pane.tab', key: id, locale: 'harness',
+    children: { 'harness.side-conversation': { kind: 'single', scope: 'session' } },
+  }, Tab)), 'harness: side panel');
+  ctx.effect(() => ctx.slots.inject('harness.side-conversation', () => ctx.slots.register({
+    name: 'harness.side-conversation',
+  }, SideConversation)), 'harness: side conversation');
+  ctx.effect(() => ctx.slots.inject('shell.overlay', () => ctx.slots.register({
+    name: 'shell.overlay', id, locale: 'harness',
+  }, Prompt)), 'harness: side question picker');
+  ctx.effect(() => ctx.slots.inject('conversation.chat.selection-actions', () => ctx.slots.register({
+    name: 'conversation.chat.selection-actions', id, order: 90, locale: 'harness',
+  }, Action)), 'harness: ask on selection');
+}
 
 export type ForkDialogRequest = {
   sessionId: string;
@@ -2411,6 +2605,12 @@ ${hostContextRing(90, 100)}{--hp-usage-color:var(--dsw-alias-state-error-primary
 :is(${hostContextRing()})>svg>circle:first-child{stroke:var(--hp-usage-color);stroke-opacity:.2}
 :is(${hostContextRing()})>svg>circle:last-child{stroke:var(--hp-usage-color)}`;
 const styles = `
+[role="treeitem"][data-hp-side]>span:first-child{order:-1}
+[role="treeitem"][data-hp-side]::before{content:attr(data-hp-side);flex:none;margin-inline-start:var(--dsh-sidebar-label-gap,6px);padding:1px 4px;border-radius:4px;background:var(--dsw-alias-interactive-bg-hover);font-size:11px;line-height:16px;color:var(--dsw-alias-label-secondary)}
+.hp-side-action{padding:5px 10px;border:0;background:transparent;color:var(--dsw-alias-label-primary);font:var(--dsw-font-xs-13);white-space:nowrap;cursor:pointer}
+.hp-side-action:hover,.hp-side-action:focus-visible{background:var(--dsw-alias-button-floating-hover)}
+.hp-side-action kbd{margin-inline-start:3px;color:var(--dsw-alias-label-secondary);font:inherit}
+.hp-side-chat{display:flex;flex-direction:column;width:100%;height:100%;min-width:0;min-height:0;isolation:isolate;background:var(--dsw-alias-bg-base)}
 .hp-root{display:flex;align-items:center;gap:12px;min-width:0;font-size:13px;line-height:20px;color:var(--dsw-alias-label-primary)}
 .hp-anchor{position:relative;display:inline-flex;min-width:0}
 .hp-chip{display:inline-flex;align-items:center;gap:4px;min-width:0;max-width:220px;height:28px;padding:0 4px 0 8px;border:none;border-radius:24px;background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:13px;line-height:20px;font-weight:500;font-variant-numeric:tabular-nums;white-space:nowrap;cursor:pointer}
@@ -3652,7 +3852,7 @@ export async function apply(ctx: Context): Promise<void> {
     const known = new Map<string,State['harness']>();
     const knownVersion = new Map<string, number>();
     // Harness, delegation and running state per session id for sidebar marks; visible rows are re-read on an interval and when the session list changes.
-    const fetched = new Set<string>(), delegated = new Set<string>(), running = new Set<string>();
+    const fetched = new Set<string>(), delegated = new Set<string>(), sideChats = new Set<string>(), running = new Set<string>();
     let frame = 0, loading = false;
     const ht = ctx.locale.bind('harness');
     function paint() {
@@ -3669,6 +3869,10 @@ export async function apply(ctx: Context): Promise<void> {
         const harness=known.get(id);
         if (harness && row.dataset.hpHarness !== harness) row.dataset.hpHarness=harness;
         if (delegated.has(id) && row.dataset.hpDelegated === undefined) row.dataset.hpDelegated='';
+        if (sideChats.has(id)) {
+          const label = ht('sideLabel');
+          if (row.dataset.hpSide !== label) row.dataset.hpSide = label;
+        } else if (row.dataset.hpSide !== undefined) delete row.dataset.hpSide;
         if (summary.running === (row.dataset.hpRunning === undefined)) { if (summary.running) row.dataset.hpRunning=''; else delete row.dataset.hpRunning; }
         const closed = !summary.running && !running.has(id);
         if (harness && closed !== (row.dataset.hpClosed !== undefined)) { if (closed) row.dataset.hpClosed=''; else delete row.dataset.hpClosed; }
@@ -3681,6 +3885,7 @@ export async function apply(ctx: Context): Promise<void> {
         for (const [id,mark] of Object.entries(result)) {
           if ((knownVersion.get(id) ?? 0) !== versions.get(id)) continue;
           fetched.add(id); if (mark.delegated) delegated.add(id);
+          if (mark.sideParent) sideChats.add(id); else sideChats.delete(id);
           if (mark.running) running.add(id); else running.delete(id);
           known.set(id,mark.harness);
         }
@@ -3885,7 +4090,7 @@ export async function apply(ctx: Context): Promise<void> {
       // Processes start with a turn and are reclaimed when idle, so every visible row is re-read periodically.
       // ponytail: polls all visible rows every 5s; push process start/exit events if the sidebar grows large.
       const refresh=setInterval(()=>{fetched.clear();schedule();},5_000);
-      return ()=>{observer.disconnect();clearInterval(refresh);cancelAnimationFrame(frame);frame=0;for (const button of document.querySelectorAll('[data-hp-collapse-all]')) button.remove();for (const button of document.querySelectorAll<HTMLElement>('[data-hp-panel-tip]')) { button.removeAttribute('title'); delete button.dataset.hpPanelTip; }for (const row of document.querySelectorAll<HTMLElement>('[data-hp-harness],[data-hp-delegated],[data-hp-running],[data-hp-closed]')) { delete row.dataset.hpHarness; delete row.dataset.hpDelegated; delete row.dataset.hpRunning; delete row.dataset.hpClosed; }};
+      return ()=>{observer.disconnect();clearInterval(refresh);cancelAnimationFrame(frame);frame=0;for (const button of document.querySelectorAll('[data-hp-collapse-all]')) button.remove();for (const button of document.querySelectorAll<HTMLElement>('[data-hp-panel-tip]')) { button.removeAttribute('title'); delete button.dataset.hpPanelTip; }for (const row of document.querySelectorAll<HTMLElement>('[data-hp-harness],[data-hp-delegated],[data-hp-running],[data-hp-closed]')) { delete row.dataset.hpHarness; delete row.dataset.hpDelegated; delete row.dataset.hpSide; delete row.dataset.hpRunning; delete row.dataset.hpClosed; }};
     },'harness: sidebar marks');
     const nativeQuotaReads = new Map<string, { at: number; value: Promise<Quota> }>();
     const readNativeQuota = (sessionId: string, provider: string) => {
@@ -4105,6 +4310,7 @@ export async function apply(ctx: Context): Promise<void> {
       inject: () => cleanup }, SubagentCleanupFooter as never)), 'harness: subagent cleanup footer');
   });
   // Optional: a DSH build without the right sidebar simply has no subagents tab.
+  ctx.inject(['sessions', 'conversation', 'uiConversation', 'sidebarRight', 'sidebarRightTabs', 'remote.harness'], registerSideQuestions);
   ctx.inject(['sidebarRightTabs', 'remote.harness'], scope => {
     const id = 'dsh-harness-provider/subagents', t = ctx.locale.bind('harness');
     const face = (sessionId: string) => ({ sessionId, load: () => value(scope.remote.harness.subagents({ sessionId })) });

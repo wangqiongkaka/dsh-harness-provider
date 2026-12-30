@@ -153,14 +153,14 @@ test('sidebar marks active turns as breathing, completed sessions as static, and
  const require=createRequire(resolve('node_modules/@deepseek-ai/dsh-client-ui-skill/package.json'));
  const bundle=await build({stdin:{contents:await readFile('src/client.tsx','utf8'),resolveDir:resolve('src'),loader:'tsx'},bundle:true,write:false,platform:'node',format:'cjs',jsx:'automatic',external:['react','react/jsx-runtime','react-dom','@deepseek-ai/dsh-client-ui-primitives']});
  const module={exports:{}},row={dataset:{},'__reactFiber$x':{memoizedProps:{node:{id:'s'}}}},styles=[];
- let refresh,processRunning=true;
+ let refresh,processRunning=true,sideParent;
  runInNewContext(bundle.outputFiles[0].text,{module,exports:module.exports,require,
   document:{createElement:()=>({setAttribute(){},remove(){}}),head:{append(style){styles.push(style.textContent);}},body:{},querySelectorAll:selector=>selector.includes('treeitem')?[row]:[]},
   MutationObserver:class{observe(){}disconnect(){}},requestAnimationFrame:fn=>{queueMicrotask(fn);return 1;},cancelAnimationFrame(){},
   setInterval:fn=>{refresh=fn;return 1;},clearInterval(){}});
  const summary={id:'s',retainedBy:{},running:false};
  const snapshot={ids:['s'],byId:{s:summary}};
- const remote={harness:{harnesses:async()=>({ok:true,value:{s:{harness:'opencode',delegated:true,running:processRunning}}})}};
+ const remote={harness:{harnesses:async()=>({ok:true,value:{s:{harness:'opencode',delegated:true,running:processRunning,sideParent}}})}};
  const slots={inject(){},entries:()=>[],subscribe:()=>()=>{},register(){return ()=>{};}};
  await module.exports.apply({remote:{...remote,async $mount(){return ()=>{};}},locale:{register(){return ()=>{};},bind:()=>key=>key},effect(fn){fn();},
   inject(keys,apply){if(keys.includes('sessions')&&!keys.includes('inputTriggers'))apply({sessions:{list:{getSnapshot:()=>snapshot,subscribe:()=>()=>{}}},slots,remote,on(){},effect(fn){fn();}});}});
@@ -222,6 +222,10 @@ test('sidebar marks active turns as breathing, completed sessions as static, and
  summary.running=false;
  processRunning=true;refresh();await settle();
  assert.deepEqual({...row.dataset},{hpHarness:'opencode',hpDelegated:''});
+ sideParent='main';refresh();await settle();
+ assert.equal(row.dataset.hpSide,'sideLabel');
+ sideParent=undefined;refresh();await settle();
+ assert.equal(row.dataset.hpSide,undefined);
 });
 
 test('workspace header gains a collapse-all button that folds every expanded project', async () => {

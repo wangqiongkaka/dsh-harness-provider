@@ -1559,7 +1559,7 @@ export class HarnessService extends TypertRemoteService {
         if (!path) throw new Error('目标工作区目录不可用');
         child = await this.createSeededFork(agent, turnEvents, turnEvents.length - 1, targetWorkspace ?? { path }, false);
       } else if ((crossWorkspace || (sideChat && agent.status === 'running')) && targetWorkspace) {
-        child = await this.createSeededFork(agent, events, atSeq, targetWorkspace, true);
+        child = await this.createSeededFork(agent, events, sideChat ? effectiveAtSeq : atSeq, targetWorkspace, true);
       } else {
         child = await nativeFork({ sessionId: SessionId(sessionId), ...(atSeq !== undefined ? { atSeq } : {}) });
       }
