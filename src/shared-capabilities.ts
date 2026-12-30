@@ -27,11 +27,17 @@ export function sharingFor(settings: Settings, binding: Binding, kind: BuiltinEx
   if (shareMcpTools || shareSkills) return { shareMcpTools, shareSkills };
 }
 
-export function sharingInstructions(sharing: Sharing): string {
+function serverHint(servers: readonly string[]) {
+  if (!servers.length) return '';
+  const shown = servers.slice(0, 20).join('、');
+  return `当前 DSH 可共享的 MCP 服务：${shown}${servers.length > 20 ? ` 等 ${servers.length} 个` : ''}。`;
+}
+
+export function sharingInstructions(sharing: Sharing, mcpServers: readonly string[] = []): string {
   return [
     '\n\n[DSH 共享能力]',
     'dsh-bridge 共享能力会随用户设置变化，以当前工具目录为准。若工具延迟加载，先用当前 Harness 的工具搜索查找该服务或完整工具名。不要调用已移除的工具。',
-    sharing.shareMcpTools && '优先使用当前 Harness 的原生 MCP。仅在确认原生工具不存在时才通过 dsh-bridge 查找和调用。原生调用失败或被拒绝时，不自动改用桥接。用 dsh_search_mcp_tools 按关键词搜索，唯一命中已含 inputSchema，无需重复取参。已知完整工具名但缺少参数定义时，直接用 dsh_get_mcp_tool_schema 获取。用 dsh_call_mcp_tool 传入完整工具名 name 和 arguments。调用 load_tools 后重新搜索。需要浏览目录时用 dsh_list_mcp_tools。',
+    sharing.shareMcpTools && `优先使用当前 Harness 的原生 MCP。仅在确认原生工具不存在时才通过 dsh-bridge 查找和调用。原生调用失败或被拒绝时，不自动改用桥接。用 dsh_search_mcp_tools 按关键词搜索，唯一命中已含 inputSchema，无需重复取参。已知完整工具名但缺少参数定义时，直接用 dsh_get_mcp_tool_schema 获取（按需工具会自动加载）。用 dsh_call_mcp_tool 传入完整工具名 name 和 arguments。调用 load_tools 后重新搜索。需要浏览目录时用 dsh_list_mcp_tools。${serverHint(mcpServers)}`,
     sharing.shareSkills && '任务匹配技能或以 /技能名 开头时，优先使用同名原生技能。用 dsh_search_skills 按关键词查找 DSH 技能，只返回摘要。已知技能名时直接用 dsh_load_skill 加载正文。需要浏览目录时用 dsh_list_skills。配套文本用 dsh_read_skill_resource 按相对路径读取。命令和脚本仍须通过当前 Harness 的授权工具执行。',
     '工具或技能不可用时如实告知，不要读取账号凭据或尝试绕过审批。',
     '[/DSH 共享能力]',
@@ -68,6 +74,11 @@ const entries = [
 
 const message = (text: string, isError = false) => ({ content: [{ type: 'text', text }], ...(isError ? { isError } : {}) });
 const denied = () => message('当前会话未开放该能力或调用已结束。', true);
+const nativeToolDenied = () => message('当前会话未开放该桥接工具：当前 Harness 已提供同名原生工具，请直接使用原生工具。', true);
+const nativeSkillDenied = () => message('当前会话未开放该桥接技能：当前 Harness 已提供同名原生技能，请直接使用原生技能。', true);
+const excludedServerDenied = () => message('当前会话未开放该服务：该 MCP 服务已在共享设置中排除。', true);
+const toolNotFound = (name: string) => message(`未找到可用的 DSH MCP 工具 "${name}"；请用 dsh_search_mcp_tools 重新搜索，或确认对应按需加载服务已连接。`, true);
+const NATIVE_CACHE_MS = 3_000;
 // Match dsh-mcp-client's publicToolName, including its suffix for lossy names.
 function publicToolName(server: string, tool: string) {
   const name = `mcp__${server}__${tool}`;
@@ -83,9 +94,66 @@ function loaderServer(tool: ToolDefinition) {
   return server && tool.name === publicToolName(server, 'load_tools') ? server : undefined;
 }
 
+function isExcludedMcp(toolOrName: ToolDefinition | string, excluded: readonly string[]) {
+  if (!excluded.length) return false;
+  if (typeof toolOrName !== 'string') {
+    const server = loaderServer(toolOrName);
+    if (server && excluded.includes(server)) return true;
+  }
+  const name = typeof toolOrName === 'string' ? toolOrName : toolOrName.name;
+  return excluded.some(server => {
+    const prefix = `mcp__${server.replace(/[^A-Za-z0-9_-]/g, '_')}__`;
+    return prefix.length <= 51
+      ? name.startsWith(prefix)
+      : name.startsWith(prefix.slice(0, 51)) && /_[0-9a-f]{12}$/.test(name);
+  });
+}
+
+function sharedMcpServerNames(tools: readonly ToolDefinition[], excluded: readonly string[]) {
+  const servers = new Set<string>();
+  for (const tool of tools) {
+    if (!mcpName.safeParse(tool.name).success || isExcludedMcp(tool, excluded)) continue;
+    const server = loaderServer(tool) ?? /^mcp__(.+?)__.+$/.exec(tool.name)?.[1];
+    if (server) servers.add(server);
+  }
+  return [...servers].sort();
+}
+
+export async function sharedMcpServers(ctx: Context, agent: Agent, settings: SettingsSource, signal: AbortSignal): Promise<string[]> {
+  try {
+    const tools = await resolveHostTools(ctx, agent, signal);
+    try { return sharedMcpServerNames(tools.list(), settings().excludedSharedMcpServers ?? []); }
+    finally { tools.dispose(); }
+  } catch {
+    return [];
+  }
+}
+
+function guidanceText(tool: ToolDefinition) {
+  const { name, guidance } = tool;
+  return typeof guidance?.text === 'function' ? guidance.text([name]) : guidance?.text;
+}
+
+function findOnDemandTarget(tools: readonly ToolDefinition[], name: string, excluded: readonly string[], native: NativeTools) {
+  for (const loader of tools) {
+    if (isExcludedMcp(loader, excluded)) continue;
+    const server = loaderServer(loader);
+    if (!server) continue;
+    const hint = guidanceText(loader);
+    if (!hint) continue;
+    const blocked = native.get(server);
+    for (const line of hint.split('\n')) {
+      if (!line.startsWith('- ')) continue;
+      const raw = line.slice(2).split(': ', 1)[0]!;
+      if (!raw || blocked?.has(raw)) continue;
+      if (publicToolName(server, raw) === name) return { loader, raw };
+    }
+  }
+}
+
 function describeTool(tool: ToolDefinition, native: NativeTools) {
-  const { name, description, guidance } = tool;
-  let hint = typeof guidance?.text === 'function' ? guidance.text([name]) : guidance?.text;
+  const { name, description } = tool;
+  let hint = guidanceText(tool);
   const server = loaderServer(tool);
   const duplicates = server && native.get(server);
   // DSH's loader lists raw names as "- name: summary" or "- name".
@@ -156,31 +224,47 @@ async function resourcePath(agent: Agent, value: unknown, path: string) {
 /** A fixed MCP catalog also works with clients that only list tools at startup. Resolve the host's catalog on every call. */
 export function sharedHandler(ctx: Context, agent: Agent, granted: Sharing, settings: SettingsSource,
   kind: BuiltinExternalHarness | undefined,
-  turn: () => { session: HarnessSession; signal: AbortSignal } | undefined) {
+  turn: () => { session: HarnessSession; signal: AbortSignal; turnId?: string } | undefined) {
   const pending = new Map<string | number, AbortController>();
-  // This handler belongs to one native process. Share concurrent reads but retry on the next call.
+  // This handler belongs to one native process. Cache settled native inventory briefly per turn; retry unsettled or failed reads.
   let native: NativeTools = new Map();
   const duplicates = new Set<string>();
   let nativeSkills = new Set<string>();
   let refreshing: Promise<void> | undefined;
+  let refreshedAt = -Infinity;
+  let refreshedTurn: string | undefined;
   function remember(servers: unknown[]) {
     const next: NativeTools = new Map();
+    let settled = true;
     for (const entry of servers) {
       const parsed = nativeServer.safeParse(entry);
       if (!parsed.success || parsed.data.name === 'dsh-bridge') continue;
       const { name, tools } = parsed.data;
+      if (tools === undefined) settled = false;
       const known = tools ? new Set(tools.filter(Boolean)) : native.get(name);
       if (known?.size) next.set(name, known);
     }
     native = next;
     duplicates.clear();
     for (const [server, names] of native) for (const name of names) duplicates.add(publicToolName(server, name));
+    return settled;
   }
-  async function refresh(session: HarnessSession) {
+  async function refresh(session: HarnessSession, turnId?: string) {
     const servers = await session.listNativeMcpTools?.();
-    remember(nativeInventory.parse(servers));
+    if (remember(nativeInventory.parse(servers))) {
+      refreshedAt = Date.now();
+      refreshedTurn = turnId;
+    } else {
+      refreshedAt = -Infinity;
+    }
   }
   const enabled = (group: keyof Sharing) => granted[group] && settings()[group];
+  const describeEntry = (entry: (typeof entries)[number]) => {
+    if (entry.name !== 'dsh_search_mcp_tools') return entry.description;
+    const hostTools = agent.ctx.get('tools')?.getAll(agent) ?? [];
+    const hint = serverHint(sharedMcpServerNames(hostTools, settings().excludedSharedMcpServers ?? []));
+    return hint ? `${entry.description} ${hint}` : entry.description;
+  };
   const available = () => entries.filter(entry => enabled(entry.group));
   return async (input: unknown, disconnected: AbortSignal) => {
     const { id, method, params = {} } = request.parse(input);
@@ -192,11 +276,11 @@ export function sharedHandler(ctx: Context, agent: Agent, granted: Sharing, sett
     if (method === 'initialize') return reply({
       protocolVersion: ['2025-11-25', '2025-06-18'].includes(String(params.protocolVersion)) ? params.protocolVersion : '2025-03-26',
       capabilities: { tools: {} }, serverInfo: { name: 'dsh-bridge', version: '1.0.0' },
-      instructions: available().map(item => `${item.name} — ${item.description}`).join('\n'),
+      instructions: available().map(item => `${item.name} — ${describeEntry(item)}`).join('\n'),
     });
     if (method === 'ping') return reply({});
-    if (method === 'tools/list') return reply({ tools: available().map(({ name, description, schema }) =>
-      ({ name, description, inputSchema: z.toJSONSchema(schema, { target: 'draft-7' }) })) });
+    if (method === 'tools/list') return reply({ tools: available().map(entry =>
+      ({ name: entry.name, description: describeEntry(entry), inputSchema: z.toJSONSchema(entry.schema, { target: 'draft-7' }) })) });
     if (method !== 'tools/call') return { jsonrpc: '2.0', id, error: { code: -32601, message: '未知 MCP 方法' } };
     const entry = entries.find(item => item.name === params.name);
     const active = turn();
@@ -212,24 +296,30 @@ export function sharedHandler(ctx: Context, agent: Agent, granted: Sharing, sett
           try { nativeSkills = nativeSkillNames(kind, await active.session.listSkills()); }
           catch { /* Keep the last confirmed names for this process. */ }
         }
-        if (signal.aborted || !enabled(entry.group) || ('name' in args.data && nativeSkills.has(args.data.name))) return reply(denied());
-      } else if (active.session.listNativeMcpTools) {
-        await (refreshing ??= refresh(active.session).catch(() => { /* Keep the last confirmed inventory. */ })
-          .finally(() => { refreshing = undefined; }));
         if (signal.aborted || !enabled(entry.group)) return reply(denied());
+        if ('name' in args.data && nativeSkills.has(args.data.name)) return reply(nativeSkillDenied());
+      } else if (active.session.listNativeMcpTools) {
+        const cacheFresh = active.turnId !== undefined && active.turnId === refreshedTurn && Date.now() - refreshedAt < NATIVE_CACHE_MS;
+        if (!cacheFresh) {
+          await (refreshing ??= refresh(active.session, active.turnId).catch(() => { refreshedAt = -Infinity; /* Keep the last confirmed inventory. */ })
+            .finally(() => { refreshing = undefined; }));
+          if (signal.aborted || !enabled(entry.group)) return reply(denied());
+        }
       } else if (params._meta) {
         const meta = nativeMeta.safeParse(params._meta);
         if (meta.success) remember(meta.data['dsh/nativeMcpTools']);
       }
-      const tools = await resolveHostTools(ctx, agent, signal);
+      let tools = await resolveHostTools(ctx, agent, signal);
       try {
         if (!enabled(entry.group) || signal.aborted) return reply(denied());
-        // shortcut: prefix match can collide when one serverName is `<other>__<suffix>`; switch to server metadata once dsh-tools exposes it.
         const excluded: string[] = settings().excludedSharedMcpServers ?? [];
-        const allowedMcp = (name: string) => !duplicates.has(name) && !excluded.some(server => name.startsWith(`mcp__${server}__`));
+        const allowedMcp = (toolOrName: ToolDefinition | string) => {
+          const name = typeof toolOrName === 'string' ? toolOrName : toolOrName.name;
+          return !duplicates.has(name) && !isExcludedMcp(toolOrName, excluded);
+        };
         const filters = 'query' in args.data ? { query: args.data.query, offset: args.data.offset, limit: args.data.limit } : undefined;
         if (entry.name === 'dsh_list_mcp_tools' || entry.name === 'dsh_search_mcp_tools') {
-          const list = tools.list().filter(tool => mcpName.safeParse(tool.name).success && allowedMcp(tool.name));
+          const list = tools.list().filter(tool => mcpName.safeParse(tool.name).success && allowedMcp(tool));
           return reply(message(JSON.stringify(catalog(list.map(tool => describeTool(tool, native)), filters))));
         }
         if (entry.group === 'shareSkills' && !tools.get('skill')) return reply(denied());
@@ -249,16 +339,30 @@ export function sharedHandler(ctx: Context, agent: Agent, granted: Sharing, sett
         if (!('name' in args.data)) return reply(denied());
         const { name } = args.data;
         if (entry.name === 'dsh_get_mcp_tool_schema' || entry.name === 'dsh_call_mcp_tool') {
-          const tool = allowedMcp(name) && tools.get(name);
-          if (!tool) return reply(denied());
+          if (duplicates.has(name)) return reply(nativeToolDenied());
+          if (isExcludedMcp(name, excluded)) return reply(excludedServerDenied());
+          let tool = tools.get(name);
+          if (!tool) {
+            const target = findOnDemandTarget(tools.list(), name, excluded, native);
+            if (target) {
+              const loaded = await tools.execute(target.loader.name, { tools: [target.raw] }, 'bridge');
+              if (loaded.isError) return reply(await mcpResult(ctx, loaded, signal));
+              if (!enabled(entry.group) || signal.aborted) return reply(denied());
+              tools.dispose();
+              tools = await resolveHostTools(ctx, agent, signal);
+              tool = tools.get(name);
+            }
+          }
+          if (!tool) return reply(toolNotFound(name));
+          if (isExcludedMcp(tool, excluded)) return reply(excludedServerDenied());
           const server = loaderServer(tool);
           if (entry.name === 'dsh_get_mcp_tool_schema' || server) {
             const detail = describeTool(tool, native);
-            if (!detail) return reply(denied());
+            if (!detail) return reply(nativeToolDenied());
             if (entry.name === 'dsh_get_mcp_tool_schema') return reply(message(JSON.stringify(detail)));
           }
           const values: Record<string, unknown> = 'arguments' in args.data ? args.data.arguments ?? {} : {};
-          if (server && Array.isArray(values.tools) && values.tools.some(raw => native.get(server)?.has(raw))) return reply(denied());
+          if (server && Array.isArray(values.tools) && values.tools.some(raw => native.get(server)?.has(raw))) return reply(nativeToolDenied());
           const result = await tools.execute(name, values, 'bridge');
           return reply(await mcpResult(ctx, result, signal));
         }

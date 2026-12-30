@@ -764,7 +764,10 @@ test('当前轮切换目录不会被完成事件写回，下一轮从新目录�
 test('普通会话共享 DSH 工具和技能：按会话授权、动态发现、宿主审批、资源边界和关闭撤权', { timeout: 20000 }, async () => {
   const root = await mkdtemp(join(tmpdir(), 'dsh-shared-')), ctx = new Context();
   const settings = { ...defaultSettings(), shareMcpTools: true, shareSkills: true };
-  let inventory, nativeSkills;
+  let inventory, nativeSkills, inventoryReads = 0, clockOffset = 0;
+  const realNow = Date.now;
+  Date.now = () => realNow() + clockOffset;
+  const expireInventory = () => { clockOffset += 4_000; };
   const opened = [], native = {
     turns: 0,
     async listSkills() {
@@ -772,6 +775,7 @@ test('普通会话共享 DSH 工具和技能：按会话授权、动态发现、
       return nativeSkills.map(name => ({ name, description: '原生技能', modelInvocable: true }));
     },
     async listNativeMcpTools() {
+      inventoryReads++;
       if (!inventory) throw new Error('目录暂不可用');
       return inventory;
     },
@@ -846,6 +850,7 @@ test('普通会话共享 DSH 工具和技能：按会话授权、动态发现、
       assert.match(input.instructions, /dsh_list_skills/);
       assert.match(input.instructions, /优先使用同名原生技能.*dsh_search_skills.*摘要.*已知.*直接.*dsh_load_skill/);
       assert.match(input.instructions, /dsh-bridge/);
+      assert.match(input.instructions, /当前 DSH 可共享的 MCP 服务：demo/, '应在系统说明中提供轻量服务名线索');
       assert.doesNotMatch(input.instructions, /技能正文|专用路径/);
       assert.match(first.url, /^http:\/\/127\.0\.0\.1:\d+\/mcp/);
       assert.notEqual(first.headers[0].value, 'Bearer ' + input.environment.DSH_DELEGATE_TOKEN);
@@ -857,7 +862,9 @@ test('普通会话共享 DSH 工具和技能：按会话授权、动态发现、
       const listed = JSON.stringify(await call(first, 'dsh_list_mcp_tools'));
       assert.match(listed, /echo: 按需项目/);
       assert.doesNotMatch(listed, /harness_models|file_path|inputSchema/);
-      assert.deepEqual(await names(first), ['dsh_call_mcp_tool', 'dsh_get_mcp_tool_schema', 'dsh_list_mcp_tools', 'dsh_list_skills', 'dsh_load_skill', 'dsh_read_skill_resource', 'dsh_search_mcp_tools', 'dsh_search_skills']);
+      const mcpToolsList = (await rpc(first, 'tools/list')).tools;
+      assert.deepEqual(mcpToolsList.map(t => t.name).sort(), ['dsh_call_mcp_tool', 'dsh_get_mcp_tool_schema', 'dsh_list_mcp_tools', 'dsh_list_skills', 'dsh_load_skill', 'dsh_read_skill_resource', 'dsh_search_mcp_tools', 'dsh_search_skills']);
+      assert.match(mcpToolsList.find(t => t.name === 'dsh_search_mcp_tools').description, /demo/, '搜索元工具描述应附带当前可用服务名线索');
       const search = async (query, options) => JSON.parse((await call(first, 'dsh_search_mcp_tools', { query, ...options })).content[0].text);
       const schema = name => call(first, 'dsh_get_mcp_tool_schema', { name });
       const definition = async name => JSON.parse((await schema(name)).content[0].text);
@@ -880,17 +887,52 @@ test('普通会话共享 DSH 工具和技能：按会话授权、动态发现、
       for (const args of [{ query: '  ' }, { query: 'echo', limit: 0 }, { query: 'echo', offset: -1 }])
         assert.equal((await call(first, 'dsh_search_mcp_tools', args)).isError, true);
       assert.equal((await schema('read')).isError, true);
-      assert.equal((await schema('mcp__demo__echo')).isError, true);
+      const missingSchema = await schema('mcp__demo__missing');
+      assert.equal(missingSchema.isError, true);
+      assert.match(missingSchema.content[0].text, /未找到.*dsh_search_mcp_tools/, '不存在的工具应明确提示未找到及重新搜索');
       const run = (name, args = {}) => call(first, 'dsh_call_mcp_tool', { name, arguments: args });
       assert.equal((await run('read', { file_path: 'other.txt' })).isError, true);
       assert.equal((await run('mcp__demo__denied')).isError, true);
       assert.equal((await run('mcp__demo__missing')).isError, true);
       assert.deepEqual((await run('mcp__demo__masked')).content, [{ type: 'text', text: '已脱敏' }, { type: 'image', mimeType: image.mediaType, data: image.data }]);
       assert.equal(calls.length, 0);
+      // Verify auto-loading of on-demand tools on both schema lookup and direct call (e.g. after cold resume).
+      let unloadLazy, lazyLoadCount = 0;
+      const removeLazyLoader = register('mcp__lazy__load_tools', { tools: { type: 'array', items: { type: 'string' }, required: true } }, args => {
+        lazyLoadCount++;
+        if (args.tools.includes('ping') && !unloadLazy) {
+          unloadLazy = register('mcp__lazy__ping', { msg: { type: 'string', required: true } }, p => 'pong:' + p.msg);
+        }
+        return '已加载';
+      }, {
+        section: 'mcp:lazy:tools', order: 'MCP_SERVERS',
+        text: () => '### On-demand tools from MCP server lazy\n\n- ping: 延迟探测',
+      });
+      const lazySchema = await definition('mcp__lazy__ping');
+      assert.equal(lazySchema.name, 'mcp__lazy__ping', '取参时应自动触发按需加载并返回完整定义');
+      assert.equal(lazySchema.inputSchema.properties.msg.type, 'string');
+      assert.equal(lazyLoadCount, 1);
+      unloadLazy?.(); unloadLazy = undefined;
+      const lazyRun = await run('mcp__lazy__ping', { msg: 'ok' });
+      assert.equal(lazyRun.isError, undefined, '冷恢复卸载后直接调用应自动重新加载并执行');
+      assert.equal(lazyRun.content[0].text, 'pong:ok');
+      assert.equal(lazyLoadCount, 2);
+      unloadLazy?.(); unloadLazy = undefined;
+      inventory = [{ name: 'lazy', tools: ['ping'] }];
+      expireInventory();
+      const blockedLazy = await run('mcp__lazy__ping', { msg: 'native' });
+      assert.equal(blockedLazy.isError, true, '原生已有同名工具时不得自动按需加载');
+      assert.match(blockedLazy.content[0].text, /原生工具/);
+      assert.equal(lazyLoadCount, 2);
+      removeLazyLoader();
+      calls.length = 0;
       const withdraw = register('mcp__demo__echo', { text: { type: 'string', required: true } }, args => args.text);
       const other = register('mcp__demo2__echo', {}, () => 'other');
       inventory = [{ name: 'demo', tools: ['echo'] }];
+      expireInventory();
+      const readsBefore = inventoryReads;
       const deduped = JSON.stringify(await call(first, 'dsh_list_mcp_tools'));
+      assert.equal(inventoryReads, readsBefore + 1);
       assert.doesNotMatch(deduped, /mcp__demo__echo/);
       assert.match(deduped, /mcp__demo__masked/);
       assert.match(deduped, /mcp__demo2__echo/);
@@ -898,43 +940,69 @@ test('普通会话共享 DSH 工具和技能：按会话授权、动态发现、
       assert.deepEqual(await search('echo'), [await definition('mcp__demo2__echo')], '去重后唯一命中应直接返回定义');
       assert.doesNotMatch(JSON.stringify(await schema('mcp__demo__load_tools')), /echo: 按需项目/);
       assert.equal((await run('mcp__demo__load_tools', { tools: ['echo'] })).isError, true);
-      assert.equal((await schema('mcp__demo__echo')).isError, true);
+      const nativeBlocked = await schema('mcp__demo__echo');
+      assert.equal(nativeBlocked.isError, true);
+      assert.match(nativeBlocked.content[0].text, /原生工具/, '原生同名工具被拦截应提示使用原生工具');
+      assert.equal(inventoryReads, readsBefore + 1, '同一轮短时间内全部服务已就绪时应命中原生清单缓存，避免重复 RPC');
       inventory = [{ name: 'demo', tools: ['echo', 'reports', 'other'] }];
+      expireInventory();
       assert.deepEqual(await search('load_tools'), [], '全部待加载工具均为原生工具时应隐藏空加载入口');
       assert.doesNotMatch(JSON.stringify(await call(first, 'dsh_list_mcp_tools')), /mcp__demo__load_tools/);
       assert.equal((await schema('mcp__demo__load_tools')).isError, true);
       inventory = [{ name: 'demo' }];
+      expireInventory();
+      const readsUnsettled = inventoryReads;
       assert.equal((await schema('mcp__demo__echo')).isError, true, '服务暂时未就绪时保留最近一次成功清单');
+      assert.equal(inventoryReads, readsUnsettled + 1);
       inventory = undefined;
       assert.equal((await run('mcp__demo__echo', { text: '原生调用失败不能改用桥接' })).isError, true);
+      assert.equal(inventoryReads, readsUnsettled + 2, '上次存在未就绪服务时下次调用应立即重试而不命中短缓存');
       assert.equal(calls.length, 0);
       inventory = [];
-      assert.equal((await search('mcp__demo__echo')).length, 1);
+      assert.equal((await search('mcp__demo__echo')).length, 1, '上次刷新失败后下次调用应立即重试');
       const long = 'mcp__logs__search_more_than_fifty_characters_in_a_s_d90658035a7c';
       const removeLong = register(long, {}, () => '不应运行');
       inventory = [{ name: 'logs', tools: ['search_more_than_fifty_characters_in_a_single_mcp_tool_name_for_deduplication'] }];
+      expireInventory();
       assert.deepEqual(await search(long), []);
       removeLong();
       const dottedLoader = 'mcp__logs_prod__load_tools_' + createHash('sha256').update('logs.prod\0load_tools').digest('hex').slice(0, 12);
+      const dottedTool = 'mcp__logs_prod__tail_' + createHash('sha256').update('logs.prod\0tail').digest('hex').slice(0, 12);
       const removeDottedLoader = register(dottedLoader, { tools: { type: 'array', items: { type: 'string' }, required: true } }, () => '已加载', {
         section: 'mcp:logs.prod:tools', order: 'MCP_SERVERS',
         text: () => '### On-demand tools from MCP server logs.prod\n\n- find.logs: 查找生产日志\n- tail: 实时追踪',
       });
+      const removeDottedTool = register(dottedTool, {}, () => '不应运行');
       inventory = [{ name: 'logs.prod', tools: ['find.logs'] }];
+      expireInventory();
       assert.doesNotMatch(JSON.stringify(await schema(dottedLoader)), /find\.logs: 查找生产日志/, '含特殊字符服务名的加载器应过滤原生同名项');
       assert.equal((await run(dottedLoader, { tools: ['find.logs'] })).isError, true, '含特殊字符服务名的加载器应拒绝加载原生同名项');
       inventory = [{ name: 'logs.prod', tools: ['find.logs', 'tail'] }];
+      expireInventory();
       assert.equal((await schema(dottedLoader)).isError, true, '含特殊字符服务名全部待加载项均为原生时应隐藏加载器');
+      inventory = [];
+      expireInventory();
+      settings.excludedSharedMcpServers = ['logs.prod'];
+      const excludedDotted = await schema(dottedTool);
+      assert.equal(excludedDotted.isError, true, '含特殊字符服务名应被 excludedSharedMcpServers 排除');
+      assert.match(excludedDotted.content[0].text, /排除/);
+      assert.equal((await schema(dottedLoader)).isError, true);
+      delete settings.excludedSharedMcpServers;
+      removeDottedTool();
       removeDottedLoader();
       inventory = [{ name: '', tools: ['bad'] }, { name: 'demo', tools: ['', 'echo'] }];
+      expireInventory();
       assert.equal((await schema('mcp__demo__echo')).isError, true, '单条空名异常条目不应阻断其他正常服务去重');
       inventory = [];
+      expireInventory();
       settings.excludedSharedMcpServers = ['demo'];
       const filtered = JSON.stringify(await call(first, 'dsh_list_mcp_tools'));
       assert.doesNotMatch(filtered, /mcp__demo__/);
       assert.match(filtered, /mcp__demo2__echo/);
       assert.deepEqual((await search('echo')).map(t => t.name), ['mcp__demo2__echo']);
-      assert.equal((await schema('mcp__demo__echo')).isError, true);
+      const excludedDemo = await schema('mcp__demo__echo');
+      assert.equal(excludedDemo.isError, true);
+      assert.match(excludedDemo.content[0].text, /排除/, '被排除的服务应明确提示已在设置中排除');
       assert.equal((await run('mcp__demo__echo', { text: 'blocked' })).isError, true);
       assert.equal(calls.length, 0);
       delete settings.excludedSharedMcpServers;
@@ -993,7 +1061,9 @@ test('普通会话共享 DSH 工具和技能：按会话授权、动态发现、
       removeVariants.forEach(remove => remove());
       assert.doesNotMatch(JSON.stringify(await call(first, 'dsh_list_skills')), /技能摘要/, '桥接目录应排除当前原生技能');
       assert.deepEqual(await searchSkills('故障'), [], '按说明搜索也不能发现原生同名技能');
-      assert.equal((await call(first, 'dsh_load_skill', { name: 'demo' })).isError, true);
+      const nativeSkillLoad = await call(first, 'dsh_load_skill', { name: 'demo' });
+      assert.equal(nativeSkillLoad.isError, true);
+      assert.match(nativeSkillLoad.content[0].text, /原生技能/, '原生同名技能被拦截应提示使用原生技能');
       assert.equal((await call(first, 'dsh_read_skill_resource', { name: 'demo', path: 'guide.md' })).isError, true);
       nativeSkills = undefined;
       assert.equal((await call(first, 'dsh_load_skill', { name: 'demo' })).isError, true, '清单暂不可用时保留已知重名项');
@@ -1012,6 +1082,7 @@ test('普通会话共享 DSH 工具和技能：按会话授权、动态发现、
       remote = undefined;
       assert.equal(calls.filter(([, name]) => name === 'read').length, 1);
       inventory = [{ name: 'demo', tools: ['masked'] }];
+      expireInventory();
       assert.deepEqual(await search('masked'), []);
       inventory = undefined;
       settings.shareMcpTools = false;
@@ -1084,7 +1155,7 @@ test('普通会话共享 DSH 工具和技能：按会话授权、动态发现、
     });
     await h.bindings.write({ ...await h.bindings.read(id), permission: 'read-only' });
     await prompt(async input => assert.equal(input.sharedMcpServer, undefined));
-  } finally { await ctx.fiber.dispose(); await rm(root, { recursive: true, force: true }); }
+  } finally { Date.now = realNow; await ctx.fiber.dispose(); await rm(root, { recursive: true, force: true }); }
 });
 
 test('受控工单的系统说明、环境和工具在冷恢复时重建，不进入用户正文', {timeout:10000}, async()=>{
