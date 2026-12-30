@@ -31,7 +31,13 @@ function createMcpClient(server) {
       ? { jsonrpc: '2.0', method, ...(params !== undefined ? { params } : {}) }
       : { jsonrpc: '2.0', id: nextId++, method, ...(params !== undefined ? { params } : {}) };
     const headers = { ...baseHeaders, ...(sessionId ? { 'mcp-session-id': sessionId } : {}) };
-    const res = await fetch(server.url, { method: 'POST', headers, body: JSON.stringify(body), signal });
+    let payload = JSON.stringify(body);
+    // Keep calls within DelegationBridge's body limit. Omitted inventory preserves the last successful read.
+    if (params?._meta && Buffer.byteLength(payload) > 256_000) {
+      delete params._meta;
+      payload = JSON.stringify(body);
+    }
+    const res = await fetch(server.url, { method: 'POST', headers, body: payload, signal });
     const sid = res.headers.get('mcp-session-id');
     if (sid) sessionId = sid;
     if (notification) return null;
@@ -49,10 +55,24 @@ function createMcpClient(server) {
       const listed = await send('tools/list', {});
       return Array.isArray(listed?.tools) ? listed.tools : [];
     },
-    callTool(name, args, signal) {
-      return send('tools/call', { name, arguments: args ?? {} }, { signal });
+    callTool(name, args, signal, native) {
+      return send('tools/call', { name, arguments: args ?? {}, ...(native && { _meta: { 'dsh/nativeMcpTools': native } }) }, { signal });
     },
   };
+}
+
+// Pi normalizes the callable name. Only its namespace alias and label preserve both original names.
+function nativeTools({ callable, getNamespace }) {
+  if (!callable || typeof getNamespace !== 'function') return;
+  const servers = new Map();
+  for (const { name, label } of callable) {
+    if (!name.startsWith('mcp__')) continue;
+    const server = getNamespace(name)?.aliases?.[0];
+    if (!server || !label?.startsWith(server + '/')) continue;
+    if (!servers.has(server)) servers.set(server, []);
+    servers.get(server).push(label.slice(server.length + 1));
+  }
+  return Array.from(servers, ([name, tools]) => ({ name, tools }));
 }
 
 export default async function mcpBridge(pi) {
@@ -73,14 +93,18 @@ export default async function mcpBridge(pi) {
       if (!tool || typeof tool.name !== 'string' || !tool.name) continue;
       const description = typeof tool.description === 'string' && tool.description ? tool.description : `${server.name}: ${tool.name}`;
       const parameters = tool.inputSchema && typeof tool.inputSchema === 'object' ? tool.inputSchema : { type: 'object', properties: {} };
+      let native;
       pi.registerTool({
         name: tool.name,
         label: tool.name,
         description,
         promptSnippet: description.split('\n')[0].slice(0, 180),
         parameters,
+        ...(server.name === 'dsh-bridge' && tool.name.includes('_mcp_') && {
+          prepareLoadout(loadout) { native = nativeTools(loadout); },
+        }),
         async execute(_toolCallId, params, signal) {
-          const result = await client.callTool(tool.name, params, signal);
+          const result = await client.callTool(tool.name, params, signal, native);
           const content = Array.isArray(result?.content) && result.content.length
             ? result.content.map(part => part && part.type === 'text' && typeof part.text === 'string'
               ? { type: 'text', text: part.text }

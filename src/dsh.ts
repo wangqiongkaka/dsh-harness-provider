@@ -48,7 +48,7 @@ import { fetchNativeQuota, fetchReclaudeSeat, nativeQuotaRoute, parseAccountBala
 import { findDuccLoginCredentials, findDuccCredentials, findDucxCredentials, fetchOneApiQuota, fetchOneApiModelMetadata, parseOneApiModelMetadata, type OneApiCredentials, type OneApiModelMetadata } from './oneapi-quota.js';
 import { agentoneTenant, isAgentoneCommand, reclaudeOrgId, resolveClaudeExecutable, resolveConfigDir } from './claude-sdk.js';
 import { address, contribution, quotaRequest, selectRequest, modelPick, modelRequest, modelsRequest, dispatchModelsRequest, thinkingRequest, permissionRequest, configRequest, linkRequest, directoriesRequest, secretAnswerRequest, answerDispatchRequest, pendingDispatchSchema, recoveryRequest, harnessesRequest, editRequest, SETTINGS_ENTRY, updateSettingsRequest } from './remote.js';
-import { sharingFor } from './shared-capabilities.js';
+import { nativeSkillNames, sharingFor } from './shared-capabilities.js';
 import { DelegationBridge, renameRequest, directoryRequest } from './delegation.js';
 import { completionProjection } from './completion-projection.js';
 import { TEAMMATE_REQUEST_PREFIX, TEAMMATE_TOOL, runTeamTool, teamEnabled, teamRequest, teammateRequest } from './team.js';
@@ -586,10 +586,10 @@ export class HarnessService extends TypertRemoteService {
           signal.throwIfAborted();
           const visible = skills.filter(skill => !HARNESS_COMMANDS.has(skill.name));
           if (sharingFor(this.settings(), binding, this.kindOf(binding.harness), 'subagent' in state && state.subagent)?.shareSkills) {
-            const names = new Set([...HARNESS_COMMANDS, ...visible.map(skill => skill.name)]);
+            const names = nativeSkillNames(binding.harness, visible);
             const shared = await original(request, signal);
             signal.throwIfAborted();
-            visible.push(...shared.skills.filter(skill => skill.modelInvocable && !names.has(skill.name)));
+            visible.push(...shared.skills.filter(skill => skill.modelInvocable && !HARNESS_COMMANDS.has(skill.name) && !names.has(skill.name)));
           }
           return { skills: visible };
         });

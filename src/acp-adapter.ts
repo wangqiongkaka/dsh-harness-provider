@@ -1058,6 +1058,7 @@ class AcpSession implements HarnessSession {
   capabilities: HarnessSessionCapabilities;
   readonly initialUsage: HostUsage | null;
   readonly steer?: (input: HostInput[]) => Promise<HarnessResult<{ accepted: true }>>;
+  readonly listNativeMcpTools?: HarnessSession['listNativeMcpTools'];
   readonly #channel = new HarnessOutputChannel<HarnessOutput>();
   readonly outputs = this.#channel.outputs;
   readonly #transcript: Transcript;
@@ -1114,6 +1115,10 @@ class AcpSession implements HarnessSession {
     if (options.input.discussion && (options.profile.kind === 'workbuddy' || options.profile.kind === 'devin')) this.#lockedMode = options.input.permissionModeId;
     this.#commands = commands;
     this.capabilities = capabilitiesOf(process_.initialized.agentCapabilities, catalogs, options.profile);
+    const kind = options.profile.kind ?? options.profile.harnessId;
+    if (process_.protocolVersion === 2 && (kind === 'codex' || kind === 'claude-code')) {
+      this.listNativeMcpTools = () => request(process_, '_dsh/mcp_tools', { sessionId }, 2_000);
+    }
     if (process_.protocolVersion === 2 || record(record(process_.initialized._meta).steering).supported === true) this.steer = input => this.#steer(input);
     this.#titlePending = options.input.kind === 'create' && !!options.profile.titleCommand;
     this.#state = {

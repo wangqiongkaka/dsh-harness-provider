@@ -264,6 +264,8 @@ export interface HarnessSession {
   refreshUsage?(): Promise<void>;
   /** The agent's current slash-menu entries when it publishes them per session. */
   listSkills?(): Promise<HarnessSkill[]>;
+  /** Raw MCP server and tool names from this live session. An omitted tool list is temporarily unavailable. */
+  listNativeMcpTools?(): Promise<Array<{ name: string; tools?: string[] }>>;
   /** The current directory pushed by this session, without opening a probe process. */
   inspect?(): Extract<HarnessInspection, { status: 'ready' }>;
   readSnapshot?(): Promise<HarnessResult<{ turns: HostTurnSnapshot[]; state: HarnessSessionState }>>;
