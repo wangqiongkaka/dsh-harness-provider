@@ -341,7 +341,7 @@ export class DshRunner {
       const linkedNote = linked.length ? `\n\n[DSH 关联项目]\n本会话除工作目录外还关联了以下项目，可按当前权限直接访问其目录：\n${linked.map(workspace => `- ${workspace.title}：${workspace.path}`).join('\n')}\n[/DSH 关联项目]` : '';
       const access = !managed && !discussion && delegation ? await delegation.environment(agent.id) : undefined;
       let session: HarnessSession;
-      const shared = sharing && access ? delegation!.share(access.DSH_DELEGATE_ENDPOINT!, sharedHandler(this.ctx, agent, sharing, this.settings, () => {
+      const shared = sharing && access ? delegation!.share(access.DSH_DELEGATE_ENDPOINT!, sharedHandler(this.ctx, agent, sharing, this.settings, kind, () => {
         const current = this.live.get(agent.id);
         return current && current.session === session && current.turnId && current.sharedTurn && !current.ended
           ? { session, signal: current.sharedTurn } : undefined;

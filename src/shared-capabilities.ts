@@ -16,8 +16,8 @@ import { workingDirectory } from './working-directory.js';
 type Sharing = Pick<Settings, 'shareMcpTools' | 'shareSkills'>;
 
 /** Pi publishes /skill:name. Only strip its invocation prefix for comparison with DSH names. */
-export function nativeSkillNames(harness: string, skills: readonly HarnessSkill[]) {
-  return new Set(skills.map(({ name }) => harness === 'pi' ? name.replace(/^skill:/, '') : name));
+export function nativeSkillNames(kind: BuiltinExternalHarness | undefined, skills: readonly HarnessSkill[]) {
+  return new Set(skills.map(({ name }) => kind === 'pi' ? name.replace(/^skill:/, '') : name));
 }
 
 export function sharingFor(settings: Settings, binding: Binding, kind: BuiltinExternalHarness | undefined, subagent = false): Sharing | undefined {
@@ -43,7 +43,8 @@ const skill = z.strictObject({ name: z.string().min(1) });
 const resource = skill.extend({ path: z.string().min(1), offset: z.number().int().positive().optional(), limit: z.number().int().positive().optional() });
 const mcpName = z.string().startsWith('mcp__').min(6);
 const lookup = z.strictObject({ name: mcpName });
-const nativeInventory = z.array(z.object({ name: z.string().min(1), tools: z.array(z.string().min(1)).optional() }));
+const nativeServer = z.object({ name: z.string().min(1), tools: z.array(z.string()).optional() });
+const nativeInventory = z.array(z.unknown());
 const nativeMeta = z.object({ 'dsh/nativeMcpTools': nativeInventory });
 const invoke = lookup.extend({ arguments: z.record(z.string(), z.unknown()).optional() });
 const defaultSearchLimit = 5;
@@ -78,8 +79,8 @@ function publicToolName(server: string, tool: string) {
 type NativeTools = Map<string, Set<string>>;
 
 function loaderServer(tool: ToolDefinition) {
-  const server = /^mcp:([A-Za-z0-9_-]+):tools$/.exec(tool.guidance?.section ?? '')?.[1];
-  return server && tool.name === `mcp__${server}__load_tools` ? server : undefined;
+  const server = /^mcp:(.+):tools$/.exec(tool.guidance?.section ?? '')?.[1];
+  return server && tool.name === publicToolName(server, 'load_tools') ? server : undefined;
 }
 
 function describeTool(tool: ToolDefinition, native: NativeTools) {
@@ -113,7 +114,7 @@ function catalog(items: CatalogItem[], filters?: z.infer<typeof search>) {
     const rest = terms.filter(term => !key.includes(term));
     const text = [detail.description, 'inputSchema' in detail ? detail.guidance : detail.whenToUse].join(' ').toLowerCase();
     if (!rest.every(term => text.includes(term))) return [];
-    const rank = key === terms[0] ? -1 : rest.length;
+    const rank = key === terms.join(' ') ? -2 : terms.includes(key) ? -1 : rest.length;
     return [{ detail, rest, rank }];
   });
   const start = filters?.offset ?? 0;
@@ -154,6 +155,7 @@ async function resourcePath(agent: Agent, value: unknown, path: string) {
 
 /** A fixed MCP catalog also works with clients that only list tools at startup. Resolve the host's catalog on every call. */
 export function sharedHandler(ctx: Context, agent: Agent, granted: Sharing, settings: SettingsSource,
+  kind: BuiltinExternalHarness | undefined,
   turn: () => { session: HarnessSession; signal: AbortSignal } | undefined) {
   const pending = new Map<string | number, AbortController>();
   // This handler belongs to one native process. Share concurrent reads but retry on the next call.
@@ -161,11 +163,13 @@ export function sharedHandler(ctx: Context, agent: Agent, granted: Sharing, sett
   const duplicates = new Set<string>();
   let nativeSkills = new Set<string>();
   let refreshing: Promise<void> | undefined;
-  function remember(servers: z.infer<typeof nativeInventory>) {
+  function remember(servers: unknown[]) {
     const next: NativeTools = new Map();
-    for (const { name, tools } of servers) {
-      if (name === 'dsh-bridge') continue;
-      const known = tools ? new Set(tools) : native.get(name);
+    for (const entry of servers) {
+      const parsed = nativeServer.safeParse(entry);
+      if (!parsed.success || parsed.data.name === 'dsh-bridge') continue;
+      const { name, tools } = parsed.data;
+      const known = tools ? new Set(tools.filter(Boolean)) : native.get(name);
       if (known?.size) next.set(name, known);
     }
     native = next;
@@ -205,7 +209,7 @@ export function sharedHandler(ctx: Context, agent: Agent, granted: Sharing, sett
     try {
       if (entry.group === 'shareSkills') {
         if (active.session.listSkills) {
-          try { nativeSkills = nativeSkillNames(active.session.harnessId, await active.session.listSkills()); }
+          try { nativeSkills = nativeSkillNames(kind, await active.session.listSkills()); }
           catch { /* Keep the last confirmed names for this process. */ }
         }
         if (signal.aborted || !enabled(entry.group) || ('name' in args.data && nativeSkills.has(args.data.name))) return reply(denied());

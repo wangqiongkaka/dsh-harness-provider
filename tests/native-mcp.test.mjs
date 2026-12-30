@@ -17,7 +17,12 @@ async function nativeCli() {
     const { id, method, params, type, request, request_id } = JSON.parse(line);
     if (type === 'control_request') {
       const response = request.subtype === 'mcp_status'
-        ? { mcpServers: [{ name: 'logs', status: 'connected', tools: [tool] }, { name: 'waiting', status: 'pending' }] }
+        ? { mcpServers: [
+          { name: 'logs', status: 'connected', tools: [tool] },
+          { name: 'waiting', status: 'pending' },
+          { name: 'broken', status: 'failed', tools: [tool] },
+          { name: 'off', status: 'disabled', tools: [tool] },
+        ] }
         : { commands: [], agents: [], models: [{ value: 'default', displayName: 'Default', description: '' }], account: {}, output_style: 'default', available_output_styles: [] };
       send({ type: 'control_response', response: { subtype: 'success', request_id, response } });
       continue;
@@ -32,14 +37,22 @@ async function nativeCli() {
       : method === 'thread/read' ? { thread }
       : method === 'plugin/installed' ? { marketplaces: [] }
       : method === 'mcpServerStatus/list' && params.threadId === thread.id ? params.cursor === 'next'
-        ? { data: [{ name: 'waiting', runtimeStatus: 'starting', tools: {} }], nextCursor: null }
+        ? { data: [
+          { name: 'waiting', runtimeStatus: 'starting', tools: {} },
+          { name: 'unknown', runtimeStatus: null, tools: {} },
+          { name: 'broken', runtimeStatus: 'connected', tools: { 'find.logs': tool }, toolsError: 'boom' },
+          { name: 'off', runtimeStatus: 'disabled', tools: { 'find.logs': tool } },
+        ], nextCursor: null }
         : { data: [{ name: 'logs', runtimeStatus: 'connected', tools: { 'find.logs': tool } }], nextCursor: 'next' }
       : { data: [], nextCursor: null };
     send({ id, result });
   }
 }
 
-for (const profile of [codexProfile, claudeProfile]) test(profile.name + ' 读取当前原生会话的 MCP 清单，仅传递服务和工具名称', { timeout: 20000, skip: process.platform === 'win32' }, async t => {
+for (const [profile, expected] of [
+  [codexProfile, [{ name: 'logs', tools: ['find.logs'] }, { name: 'waiting' }, { name: 'unknown' }, { name: 'broken' }, { name: 'off', tools: [] }]],
+  [claudeProfile, [{ name: 'logs', tools: ['find.logs'] }, { name: 'waiting' }, { name: 'broken' }, { name: 'off', tools: [] }]],
+]) test(profile.name + ' 读取当前原生会话的 MCP 清单，仅传递服务和工具名称', { timeout: 20000, skip: process.platform === 'win32' }, async t => {
   const home = await mkdtemp(join(tmpdir(), 'dsh-native-mcp-'));
   t.after(() => rm(home, { recursive: true, force: true }));
   const command = join(home, 'cli.mjs');
@@ -49,6 +62,6 @@ for (const profile of [codexProfile, claudeProfile]) test(profile.name + ' 读�
   t.after(() => adapter.close());
   const opened = await adapter.open({ kind: 'create', cwd: home });
   assert.equal(opened.ok, true, JSON.stringify(opened));
-  assert.deepEqual(await opened.value.listNativeMcpTools(), [{ name: 'logs', tools: ['find.logs'] }, { name: 'waiting' }]);
+  assert.deepEqual(await opened.value.listNativeMcpTools(), expected);
   await opened.value.close();
 });

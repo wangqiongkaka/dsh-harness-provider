@@ -585,8 +585,9 @@ export class HarnessService extends TypertRemoteService {
           const skills = live?.listSkills ? await live.listSkills() : await this.requireAdapter(binding.harness).listSkills({ cwd: binding.cwd });
           signal.throwIfAborted();
           const visible = skills.filter(skill => !HARNESS_COMMANDS.has(skill.name));
-          if (sharingFor(this.settings(), binding, this.kindOf(binding.harness), 'subagent' in state && state.subagent)?.shareSkills) {
-            const names = nativeSkillNames(binding.harness, visible);
+          const kind = this.kindOf(binding.harness);
+          if (sharingFor(this.settings(), binding, kind, 'subagent' in state && state.subagent)?.shareSkills) {
+            const names = nativeSkillNames(kind, visible);
             const shared = await original(request, signal);
             signal.throwIfAborted();
             visible.push(...shared.skills.filter(skill => skill.modelInvocable && !HARNESS_COMMANDS.has(skill.name) && !names.has(skill.name)));

@@ -24,9 +24,9 @@ const quietBypassNotice = {
       source = source.replace(mcpSeam, `.onRequest("_dsh/mcp_tools", sessionReadParamsParser, async ({ params }) => {
         const agent = getAgent(params);
         if (!agent.sessions.has(params.sessionId)) throw RequestError.sessionNotFound(params.sessionId);
-        const servers = await listMcpServerStatus(agent.codexAcpClient, params.sessionId);
+        const servers = await agent.runWithProcessCheck(() => listMcpServerStatus(agent.codexAcpClient, params.sessionId));
         return servers.map(({ name, runtimeStatus, tools, toolsError }) => ({
-          name, tools: runtimeStatus === "disabled" ? [] : (!runtimeStatus || runtimeStatus === "connected") && tools && !toolsError
+          name, tools: runtimeStatus === "disabled" ? [] : (runtimeStatus === undefined || runtimeStatus === "connected") && tools && !toolsError
             ? Object.values(tools).map(tool => tool.name) : undefined
         }));
       })` + mcpSeam);
@@ -145,6 +145,7 @@ const quietBypassNotice = {
       if (source.split(mcpSeam).length !== 2) throw new Error('claude-agent-acp v2 session prompt seam changed');
       source = source.replace(mcpSeam, `.onRequest("_dsh/mcp_tools", { parse: parseSessionIdRequest }, async ({ params }) => {
             const query = agent.session(params.sessionId, "_dsh/mcp_tools").liveQuery;
+            if (!query) throw agent.inactive(params.sessionId);
             const servers = await query.mcpServerStatus();
             return servers.map(({ name, status, tools }) => ({
                 name, tools: status === "disabled" ? [] : status === "connected" ? tools?.map(tool => tool.name) : undefined

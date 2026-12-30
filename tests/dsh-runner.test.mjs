@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { test } from 'node:test';
 import { mkdir, mkdtemp, realpath, rm, readFile, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -57,7 +58,7 @@ test('正文替换重建实时流，后续追加和最终记录保持一致', as
  } finally { await ctx.fiber.dispose(); }
 });
 
-function fakeAdapter(log,native) {
+function fakeAdapter(log,native,harnessId='codex') {
  const sessions=[];
  return {
   async open(input) {
@@ -65,7 +66,7 @@ function fakeAdapter(log,native) {
    const channel=new HarnessOutputChannel();
    let active;
    const session={
-    initialState:{nativeRef:{harnessId:'codex',nativeSessionId:'native-fixed',formatVersion:1},effectiveModel:{id:'b64.Zml4dHVyZVsxbV0'},resolvedModelLabel:'Fixture 1M'},
+    initialState:{nativeRef:{harnessId,nativeSessionId:'native-fixed',formatVersion:1},effectiveModel:{id:'b64.Zml4dHVyZVsxbV0'},resolvedModelLabel:'Fixture 1M'},
     // Thread-scoped counters, like Codex: the persisted usage is still the baseline after a reopen.
     initialUsage:input.usage??null,
     listSkills:native.listSkills,
@@ -824,7 +825,7 @@ test('普通会话共享 DSH 工具和技能：按会话授权、动态发现、
       finalizeContent: () => [{ type: 'text', text: '已脱敏' }, ...admitted],
     }));
     ctx.tools.guard(exec => exec.name === 'mcp__demo__denied' ? '策略拒绝' : undefined);
-    await ctx.plugin({ inject, apply(scope) { new HarnessService(scope, root, { codex: adapter }, () => settings); } });
+    await ctx.plugin({ inject, apply(scope) { new HarnessService(scope, root, { codex: adapter, pi: fakeAdapter(opened, native, 'pi') }, () => settings); } });
     await ctx.plugin(Loop, { agents: [] });
     const h = ctx.harness;
     await h.bindings.write({ version: 1, sessionId: id, harness: 'codex', cwd: root, locked: true });
@@ -914,6 +915,20 @@ test('普通会话共享 DSH 工具和技能：按会话授权、动态发现、
       inventory = [{ name: 'logs', tools: ['search_more_than_fifty_characters_in_a_single_mcp_tool_name_for_deduplication'] }];
       assert.deepEqual(await search(long), []);
       removeLong();
+      const dottedLoader = 'mcp__logs_prod__load_tools_' + createHash('sha256').update('logs.prod\0load_tools').digest('hex').slice(0, 12);
+      const removeDottedLoader = register(dottedLoader, { tools: { type: 'array', items: { type: 'string' }, required: true } }, () => '已加载', {
+        section: 'mcp:logs.prod:tools', order: 'MCP_SERVERS',
+        text: () => '### On-demand tools from MCP server logs.prod\n\n- find.logs: 查找生产日志\n- tail: 实时追踪',
+      });
+      inventory = [{ name: 'logs.prod', tools: ['find.logs'] }];
+      assert.doesNotMatch(JSON.stringify(await schema(dottedLoader)), /find\.logs: 查找生产日志/, '含特殊字符服务名的加载器应过滤原生同名项');
+      assert.equal((await run(dottedLoader, { tools: ['find.logs'] })).isError, true, '含特殊字符服务名的加载器应拒绝加载原生同名项');
+      inventory = [{ name: 'logs.prod', tools: ['find.logs', 'tail'] }];
+      assert.equal((await schema(dottedLoader)).isError, true, '含特殊字符服务名全部待加载项均为原生时应隐藏加载器');
+      removeDottedLoader();
+      inventory = [{ name: '', tools: ['bad'] }, { name: 'demo', tools: ['', 'echo'] }];
+      assert.equal((await schema('mcp__demo__echo')).isError, true, '单条空名异常条目不应阻断其他正常服务去重');
+      inventory = [];
       settings.excludedSharedMcpServers = ['demo'];
       const filtered = JSON.stringify(await call(first, 'dsh_list_mcp_tools'));
       assert.doesNotMatch(filtered, /mcp__demo__/);
@@ -967,13 +982,14 @@ test('普通会话共享 DSH 工具和技能：按会话授权、动态发现、
       assert.deepEqual(await searchSkills('demo 不匹配'), []);
       for (const args of [{ query: '  ' }, { query: 'demo', limit: 51 }, { query: 'demo', offset: -1 }])
         assert.equal((await call(first, 'dsh_search_skills', args)).isError, true);
-      const variants = ['a-demo', 'b-demo', 'c-demo', 'd-demo', 'e-demo'];
+      const variants = ['0-a-demo', 'a-demo', 'b-demo', 'c-demo', 'd-demo', 'e-demo'];
       const removeVariants = variants.map(name => ctx.skills.register({ ...skill, name }));
       const skillPage = await searchSkills('demo');
       assert.deepEqual(skillPage.map(item => item.name), ['demo', ...variants.slice(0, 4)], '精确名称优先，默认 5 项');
-      assert.deepEqual(await searchSkills('demo', { offset: 5 }), [{ ...summary, name: 'e-demo' }]);
+      assert.deepEqual(await searchSkills('demo', { offset: 5 }), [{ ...summary, name: 'd-demo' }, { ...summary, name: 'e-demo' }]);
+      assert.equal((await searchSkills('故障 a-demo'))[0].name, 'a-demo', '多词逆序搜索时精确名称仍应排第一');
       nativeSkills = ['demo'];
-      assert.deepEqual(await searchSkills('demo', { limit: 1 }), [{ ...summary, name: 'a-demo' }], '先去重再分页');
+      assert.deepEqual(await searchSkills('demo', { limit: 1 }), [{ ...summary, name: '0-a-demo' }], '先去重再分页');
       removeVariants.forEach(remove => remove());
       assert.doesNotMatch(JSON.stringify(await call(first, 'dsh_list_skills')), /技能摘要/, '桥接目录应排除当前原生技能');
       assert.deepEqual(await searchSkills('故障'), [], '按说明搜索也不能发现原生同名技能');
@@ -1059,6 +1075,13 @@ test('普通会话共享 DSH 工具和技能：按会话授权、动态发现、
     settings.shareMcpTools = false;
     await prompt(async input => { assert.equal(input.sharedMcpServer, undefined); assert.doesNotMatch(input.instructions, /dsh_list_/); });
     settings.shareSkills = settings.shareMcpTools = true;
+    nativeSkills = ['skill:demo'];
+    await h.bindings.write({ ...await h.bindings.read(id), harness: 'pi', nativeRef: undefined });
+    await prompt(async input => {
+      assert.doesNotMatch(JSON.stringify(await call(input.sharedMcpServer, 'dsh_list_skills')), /技能摘要/, 'Pi 桥接目录应按剥离 skill: 前缀后去重');
+      assert.deepEqual(JSON.parse((await call(input.sharedMcpServer, 'dsh_search_skills', { query: '故障' })).content[0].text), []);
+      assert.equal((await call(input.sharedMcpServer, 'dsh_load_skill', { name: 'demo' })).isError, true, 'Pi 桥接侧应拒绝加载原生 /skill:demo 同名技能');
+    });
     await h.bindings.write({ ...await h.bindings.read(id), permission: 'read-only' });
     await prompt(async input => assert.equal(input.sharedMcpServer, undefined));
   } finally { await ctx.fiber.dispose(); await rm(root, { recursive: true, force: true }); }
