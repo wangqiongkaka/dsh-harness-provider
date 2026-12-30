@@ -1,18 +1,24 @@
+import { createHash } from 'node:crypto';
 import { realpath } from 'node:fs/promises';
 import { isAbsolute, join, relative, sep, win32 } from 'node:path';
 import { z } from 'zod';
 import type { Context } from '@deepseek-ai/cordis';
 import type { Agent } from '@deepseek-ai/dsh-agent';
-import type { ToolExecutionResult } from '@deepseek-ai/dsh-tools';
-import type {} from '@deepseek-ai/dsh-skill';
+import type { ToolDefinition, ToolExecutionResult } from '@deepseek-ai/dsh-tools';
+import type { SkillSummary } from '@deepseek-ai/dsh-skill';
 import type {} from '@deepseek-ai/dsh-system-prompt';
 import { DISCUSSION_PERMISSION, type Binding } from './bindings.js';
-import type { BuiltinExternalHarness } from './contracts.js';
+import type { BuiltinExternalHarness, HarnessSession, HarnessSkill } from './contracts.js';
 import { resolveHostTools } from './host-tools.js';
 import type { Settings, SettingsSource } from './settings.js';
 import { workingDirectory } from './working-directory.js';
 
 type Sharing = Pick<Settings, 'shareMcpTools' | 'shareSkills'>;
+
+/** Pi publishes /skill:name. Only strip its invocation prefix for comparison with DSH names. */
+export function nativeSkillNames(harness: string, skills: readonly HarnessSkill[]) {
+  return new Set(skills.map(({ name }) => harness === 'pi' ? name.replace(/^skill:/, '') : name));
+}
 
 export function sharingFor(settings: Settings, binding: Binding, kind: BuiltinExternalHarness | undefined, subagent = false): Sharing | undefined {
   if (!kind || binding.managedBy || binding.delegation || subagent
@@ -25,8 +31,8 @@ export function sharingInstructions(sharing: Sharing): string {
   return [
     '\n\n[DSH 共享能力]',
     'dsh-bridge 共享能力会随用户设置变化，以当前工具目录为准。若工具延迟加载，先用当前 Harness 的工具搜索查找该服务或完整工具名。不要调用已移除的工具。',
-    sharing.shareMcpTools && '优先使用当前 Harness 的原生 MCP。仅在确认原生服务不存在时才通过 dsh-bridge 查找和调用。原生调用失败或被拒绝时，不自动改用桥接。用 dsh_list_mcp_tools 查看当前工具、参数和按需加载说明。用 dsh_call_mcp_tool 传入完整工具名 name 和 arguments。调用 load_tools 后重新查询目录。',
-    sharing.shareSkills && '任务匹配技能或以 /技能名 开头时，优先使用同名原生技能。用 dsh_list_skills 查找 DSH 技能，执行前用 dsh_load_skill 按名称加载。配套文本用 dsh_read_skill_resource 按相对路径读取。命令和脚本仍须通过当前 Harness 的授权工具执行。',
+    sharing.shareMcpTools && '优先使用当前 Harness 的原生 MCP。仅在确认原生工具不存在时才通过 dsh-bridge 查找和调用。原生调用失败或被拒绝时，不自动改用桥接。用 dsh_search_mcp_tools 按关键词搜索，唯一命中已含 inputSchema，无需重复取参。已知完整工具名但缺少参数定义时，直接用 dsh_get_mcp_tool_schema 获取。用 dsh_call_mcp_tool 传入完整工具名 name 和 arguments。调用 load_tools 后重新搜索。需要浏览目录时用 dsh_list_mcp_tools。',
+    sharing.shareSkills && '任务匹配技能或以 /技能名 开头时，优先使用同名原生技能。用 dsh_search_skills 按关键词查找 DSH 技能，只返回摘要。已知技能名时直接用 dsh_load_skill 加载正文。需要浏览目录时用 dsh_list_skills。配套文本用 dsh_read_skill_resource 按相对路径读取。命令和脚本仍须通过当前 Harness 的授权工具执行。',
     '工具或技能不可用时如实告知，不要读取账号凭据或尝试绕过审批。',
     '[/DSH 共享能力]',
   ].filter(Boolean).join('\n');
@@ -36,19 +42,89 @@ const empty = z.strictObject({});
 const skill = z.strictObject({ name: z.string().min(1) });
 const resource = skill.extend({ path: z.string().min(1), offset: z.number().int().positive().optional(), limit: z.number().int().positive().optional() });
 const mcpName = z.string().startsWith('mcp__').min(6);
-const invoke = z.strictObject({ name: mcpName, arguments: z.record(z.string(), z.unknown()).optional() });
+const lookup = z.strictObject({ name: mcpName });
+const nativeInventory = z.array(z.object({ name: z.string().min(1), tools: z.array(z.string().min(1)).optional() }));
+const nativeMeta = z.object({ 'dsh/nativeMcpTools': nativeInventory });
+const invoke = lookup.extend({ arguments: z.record(z.string(), z.unknown()).optional() });
+const defaultSearchLimit = 5;
+const search = z.strictObject({
+  query: z.string().trim().min(1).max(512),
+  limit: z.number().int().min(1).max(50).optional(),
+  offset: z.number().int().nonnegative().optional(),
+});
 const request = z.object({ jsonrpc: z.literal('2.0'), id: z.union([z.string(), z.number().int()]).nullish(), method: z.string(),
   params: z.record(z.string(), z.unknown()).optional() });
 const entries = [
-  { group: 'shareMcpTools', name: 'dsh_list_mcp_tools', description: '列出当前会话可用的 DSH MCP 工具、输入参数和按需加载说明。', schema: empty },
+  { group: 'shareMcpTools', name: 'dsh_list_mcp_tools', description: '列出当前会话的 DSH MCP 工具摘要，不含参数定义。优先按关键词搜索。', schema: empty },
+  { group: 'shareMcpTools', name: 'dsh_search_mcp_tools', description: `按工具名、说明和加载提示搜索。query 用空格分隔多个必含关键词。唯一命中返回含 inputSchema 的完整定义，多项只返回摘要。默认每页 ${defaultSearchLimit} 项，可用 offset 和 limit 分页。`, schema: search },
+  { group: 'shareMcpTools', name: 'dsh_get_mcp_tool_schema', description: '按完整工具名 name 获取单个 DSH MCP 工具的说明、inputSchema 和加载提示。', schema: lookup },
   { group: 'shareMcpTools', name: 'dsh_call_mcp_tool', description: '按完整工具名和参数调用 DSH MCP 工具。加载新工具后重新查询目录。', schema: invoke },
-  { group: 'shareSkills', name: 'dsh_list_skills', description: '列出当前会话中允许模型加载的 DSH 技能和简短说明。', schema: empty },
-  { group: 'shareSkills', name: 'dsh_load_skill', description: '按名称加载 DSH 技能的完整指令。', schema: skill },
+  { group: 'shareSkills', name: 'dsh_list_skills', description: '列出当前会话可加载的 DSH 技能摘要。优先按关键词搜索。', schema: empty },
+  { group: 'shareSkills', name: 'dsh_search_skills', description: `按技能名、说明和适用场景搜索。query 用空格分隔多个必含关键词。只返回摘要，默认每页 ${defaultSearchLimit} 项，可用 offset 和 limit 分页。`, schema: search },
+  { group: 'shareSkills', name: 'dsh_load_skill', description: '按名称 name 直接加载指定 DSH 技能的完整指令。', schema: skill },
   { group: 'shareSkills', name: 'dsh_read_skill_resource', description: '读取 DSH 技能本机目录中的资料。path 为相对路径，offset 从第 1 行开始。', schema: resource },
 ] as const;
 
 const message = (text: string, isError = false) => ({ content: [{ type: 'text', text }], ...(isError ? { isError } : {}) });
 const denied = () => message('当前会话未开放该能力或调用已结束。', true);
+// Match dsh-mcp-client's publicToolName, including its suffix for lossy names.
+function publicToolName(server: string, tool: string) {
+  const name = `mcp__${server}__${tool}`;
+  if (/^[A-Za-z0-9_-]{1,64}$/.test(name)) return name;
+  const digest = createHash('sha256').update(server + '\0' + tool).digest('hex').slice(0, 12);
+  return name.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 51) + '_' + digest;
+}
+
+type NativeTools = Map<string, Set<string>>;
+
+function loaderServer(tool: ToolDefinition) {
+  const server = /^mcp:([A-Za-z0-9_-]+):tools$/.exec(tool.guidance?.section ?? '')?.[1];
+  return server && tool.name === `mcp__${server}__load_tools` ? server : undefined;
+}
+
+function describeTool(tool: ToolDefinition, native: NativeTools) {
+  const { name, description, guidance } = tool;
+  let hint = typeof guidance?.text === 'function' ? guidance.text([name]) : guidance?.text;
+  const server = loaderServer(tool);
+  const duplicates = server && native.get(server);
+  // DSH's loader lists raw names as "- name: summary" or "- name".
+  if (hint && duplicates) {
+    const lines = hint.split('\n');
+    const kept = lines.filter(line => !line.startsWith('- ') || !duplicates.has(line.slice(2).split(': ', 1)[0]!));
+    if (kept.length < lines.length && !kept.some(line => line.startsWith('- '))) return;
+    hint = kept.join('\n');
+  }
+  return { name, description, guidance: hint, inputSchema: tool.parameters };
+}
+
+function brief(text: string, terms: string[]) {
+  const match = terms.length && text.split('\n').find(line => terms.some(term => line.toLowerCase().includes(term)));
+  const line = (match || text).replace(/\s+/g, ' ').trim();
+  return line.length <= 160 ? line : Array.from(line).slice(0, 160).join('') + '…';
+}
+
+type CatalogItem = ReturnType<typeof describeTool> | Pick<SkillSummary, 'name' | 'description' | 'whenToUse'>;
+
+function catalog(items: CatalogItem[], filters?: z.infer<typeof search>) {
+  const terms = filters?.query.toLowerCase().split(/\s+/) ?? [];
+  const matches = items.flatMap(detail => {
+    if (!detail) return [];
+    const key = detail.name.toLowerCase();
+    const rest = terms.filter(term => !key.includes(term));
+    const text = [detail.description, 'inputSchema' in detail ? detail.guidance : detail.whenToUse].join(' ').toLowerCase();
+    if (!rest.every(term => text.includes(term))) return [];
+    const rank = key === terms[0] ? -1 : rest.length;
+    return [{ detail, rest, rank }];
+  });
+  const start = filters?.offset ?? 0;
+  const page = filters ? matches.sort((a, b) => a.rank - b.rank).slice(start, start + (filters.limit ?? defaultSearchLimit)) : matches;
+  return page.map(({ detail, rest }) => {
+    if (!('inputSchema' in detail) || (filters && matches.length === 1)) return detail;
+    const { name, description, guidance } = detail;
+    return { name, description: brief(description, rest), guidance: guidance && brief(guidance, rest) };
+  });
+}
+
 const directory = z.object({ resourceBase: z.object({ kind: z.literal('directory'), path: z.string(), host: z.string().optional() }) });
 
 // Only the host's final model projection is shareable. Canonical values can contain data removed by a policy.
@@ -77,8 +153,29 @@ async function resourcePath(agent: Agent, value: unknown, path: string) {
 }
 
 /** A fixed MCP catalog also works with clients that only list tools at startup. Resolve the host's catalog on every call. */
-export function sharedHandler(ctx: Context, agent: Agent, granted: Sharing, settings: SettingsSource, turn: () => AbortSignal | undefined) {
+export function sharedHandler(ctx: Context, agent: Agent, granted: Sharing, settings: SettingsSource,
+  turn: () => { session: HarnessSession; signal: AbortSignal } | undefined) {
   const pending = new Map<string | number, AbortController>();
+  // This handler belongs to one native process. Share concurrent reads but retry on the next call.
+  let native: NativeTools = new Map();
+  const duplicates = new Set<string>();
+  let nativeSkills = new Set<string>();
+  let refreshing: Promise<void> | undefined;
+  function remember(servers: z.infer<typeof nativeInventory>) {
+    const next: NativeTools = new Map();
+    for (const { name, tools } of servers) {
+      if (name === 'dsh-bridge') continue;
+      const known = tools ? new Set(tools) : native.get(name);
+      if (known?.size) next.set(name, known);
+    }
+    native = next;
+    duplicates.clear();
+    for (const [server, names] of native) for (const name of names) duplicates.add(publicToolName(server, name));
+  }
+  async function refresh(session: HarnessSession) {
+    const servers = await session.listNativeMcpTools?.();
+    remember(nativeInventory.parse(servers));
+  }
   const enabled = (group: keyof Sharing) => granted[group] && settings()[group];
   const available = () => entries.filter(entry => enabled(entry.group));
   return async (input: unknown, disconnected: AbortSignal) => {
@@ -99,26 +196,40 @@ export function sharedHandler(ctx: Context, agent: Agent, granted: Sharing, sett
     if (method !== 'tools/call') return { jsonrpc: '2.0', id, error: { code: -32601, message: '未知 MCP 方法' } };
     const entry = entries.find(item => item.name === params.name);
     const active = turn();
-    if (!entry || !active || active.aborted || !enabled(entry.group)) return reply(denied());
+    if (!entry || !active || active.signal.aborted || !enabled(entry.group)) return reply(denied());
     const args = entry.schema.safeParse(params.arguments === undefined ? {} : params.arguments);
     if (!args.success || pending.has(id)) return reply(message('工具参数无效或请求编号重复。', true));
     const cancel = new AbortController();
     pending.set(id, cancel);
-    const signal = AbortSignal.any([active, disconnected, cancel.signal]);
+    const signal = AbortSignal.any([active.signal, disconnected, cancel.signal]);
     try {
+      if (entry.group === 'shareSkills') {
+        if (active.session.listSkills) {
+          try { nativeSkills = nativeSkillNames(active.session.harnessId, await active.session.listSkills()); }
+          catch { /* Keep the last confirmed names for this process. */ }
+        }
+        if (signal.aborted || !enabled(entry.group) || ('name' in args.data && nativeSkills.has(args.data.name))) return reply(denied());
+      } else if (active.session.listNativeMcpTools) {
+        await (refreshing ??= refresh(active.session).catch(() => { /* Keep the last confirmed inventory. */ })
+          .finally(() => { refreshing = undefined; }));
+        if (signal.aborted || !enabled(entry.group)) return reply(denied());
+      } else if (params._meta) {
+        const meta = nativeMeta.safeParse(params._meta);
+        if (meta.success) remember(meta.data['dsh/nativeMcpTools']);
+      }
       const tools = await resolveHostTools(ctx, agent, signal);
       try {
         if (!enabled(entry.group) || signal.aborted) return reply(denied());
         // shortcut: prefix match can collide when one serverName is `<other>__<suffix>`; switch to server metadata once dsh-tools exposes it.
-        const allowedMcp = (name: string) => !(settings().excludedSharedMcpServers ?? []).some((server: string) => name.startsWith(`mcp__${server}__`));
-        if (entry.name === 'dsh_list_mcp_tools') {
-          const list = tools.list().filter(tool => mcpName.safeParse(tool.name).success && allowedMcp(tool.name)).map(({ name, description, parameters, guidance }) => ({
-            name, description, inputSchema: parameters, guidance: typeof guidance?.text === 'function' ? guidance.text([name]) : guidance?.text,
-          }));
-          return reply(message(JSON.stringify(list)));
+        const excluded: string[] = settings().excludedSharedMcpServers ?? [];
+        const allowedMcp = (name: string) => !duplicates.has(name) && !excluded.some(server => name.startsWith(`mcp__${server}__`));
+        const filters = 'query' in args.data ? { query: args.data.query, offset: args.data.offset, limit: args.data.limit } : undefined;
+        if (entry.name === 'dsh_list_mcp_tools' || entry.name === 'dsh_search_mcp_tools') {
+          const list = tools.list().filter(tool => mcpName.safeParse(tool.name).success && allowedMcp(tool.name));
+          return reply(message(JSON.stringify(catalog(list.map(tool => describeTool(tool, native)), filters))));
         }
         if (entry.group === 'shareSkills' && !tools.get('skill')) return reply(denied());
-        if (entry.name === 'dsh_list_skills') {
+        if (entry.name === 'dsh_list_skills' || entry.name === 'dsh_search_skills') {
           const skills = agent.ctx.get('skills');
           if (!skills) return reply(denied());
           const wd = workingDirectory(agent), host = wd?.host?.(agent.session);
@@ -126,16 +237,25 @@ export function sharedHandler(ctx: Context, agent: Agent, granted: Sharing, sett
           const hostIsOnlyMachine = !!host && agent.ctx.get('execHostPolicy')?.canSwitchHosts(agent.session) === false;
           const lookup = { scope: agent, cwd, host: host?.id, hostIsOnlyMachine, signal };
           const list = await skills.list(lookup);
-          const visible = list.filter(item => item.invocation.modelInvocable && (!hostIsOnlyMachine
+          const visible = list.filter(item => item.invocation.modelInvocable && !nativeSkills.has(item.name) && (!hostIsOnlyMachine
             || !item.resourceBase || item.resourceBase.kind === 'url' || (item.resourceBase.kind === 'directory' && item.resourceBase.host === host?.id)));
-          return reply(message(JSON.stringify(visible.map(({ name, description, whenToUse }) => ({ name, description, whenToUse })))));
+          const summaries = visible.map(({ name, description, whenToUse }) => ({ name, description, whenToUse }));
+          return reply(message(JSON.stringify(filters ? catalog(summaries, filters) : summaries)));
         }
         if (!('name' in args.data)) return reply(denied());
         const { name } = args.data;
-        if (entry.name === 'dsh_call_mcp_tool') {
-          if (!allowedMcp(name) || !tools.get(name)) return reply(denied());
-          const values = 'arguments' in args.data ? args.data.arguments : undefined;
-          const result = await tools.execute(name, values ?? {}, 'bridge');
+        if (entry.name === 'dsh_get_mcp_tool_schema' || entry.name === 'dsh_call_mcp_tool') {
+          const tool = allowedMcp(name) && tools.get(name);
+          if (!tool) return reply(denied());
+          const server = loaderServer(tool);
+          if (entry.name === 'dsh_get_mcp_tool_schema' || server) {
+            const detail = describeTool(tool, native);
+            if (!detail) return reply(denied());
+            if (entry.name === 'dsh_get_mcp_tool_schema') return reply(message(JSON.stringify(detail)));
+          }
+          const values: Record<string, unknown> = 'arguments' in args.data ? args.data.arguments ?? {} : {};
+          if (server && Array.isArray(values.tools) && values.tools.some(raw => native.get(server)?.has(raw))) return reply(denied());
+          const result = await tools.execute(name, values, 'bridge');
           return reply(await mcpResult(ctx, result, signal));
         }
         const loaded = await tools.execute('skill', { name }, 'bridge');

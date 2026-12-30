@@ -343,7 +343,8 @@ export class DshRunner {
       let session: HarnessSession;
       const shared = sharing && access ? delegation!.share(access.DSH_DELEGATE_ENDPOINT!, sharedHandler(this.ctx, agent, sharing, this.settings, () => {
         const current = this.live.get(agent.id);
-        return current && current.session === session && current.turnId && !current.ended ? current.sharedTurn : undefined;
+        return current && current.session === session && current.turnId && current.sharedTurn && !current.ended
+          ? { session, signal: current.sharedTurn } : undefined;
       })) : undefined;
       const hints = { ...(managed ? { ...managed, instructions: managed.instructions + carried + linkedNote }
         : discussion ? { discussion, instructions: binding.delegation!.requestHash.startsWith(TEAMMATE_REQUEST_PREFIX)

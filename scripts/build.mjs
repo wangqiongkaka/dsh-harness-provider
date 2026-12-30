@@ -18,6 +18,18 @@ const quietBypassNotice = {
   setup(pluginBuild) {
     pluginBuild.onLoad({ filter: /codex-acp[\\/]dist[\\/]index\.js$/ }, async ({ path }) => {
       let source = discussionSandbox(await readFile(path, 'utf8'));
+      // ACP has no common inventory request. Query the running thread, never the global config or a probe process.
+      const mcpSeam = '.onRequest(methods2.agent.session.prompt,';
+      if (source.split(mcpSeam).length !== 2) throw new Error('codex-acp v2 session prompt seam changed');
+      source = source.replace(mcpSeam, `.onRequest("_dsh/mcp_tools", sessionReadParamsParser, async ({ params }) => {
+        const agent = getAgent(params);
+        if (!agent.sessions.has(params.sessionId)) throw RequestError.sessionNotFound(params.sessionId);
+        const servers = await listMcpServerStatus(agent.codexAcpClient, params.sessionId);
+        return servers.map(({ name, runtimeStatus, tools, toolsError }) => ({
+          name, tools: runtimeStatus === "disabled" ? [] : (!runtimeStatus || runtimeStatus === "connected") && tools && !toolsError
+            ? Object.values(tools).map(tool => tool.name) : undefined
+        }));
+      })` + mcpSeam);
       const modelNameSeam = 'name: formatModelDisplayName(model.displayName),';
       const currentModelSeam = 'if (currentBaseModelId !== null && !availableModels.some((model) => model.id === currentBaseModelId)) {';
       if (source.split(modelNameSeam).length !== 2 || source.split(currentModelSeam).length !== 2) throw new Error('codex-acp Comate model options seam changed');
@@ -128,7 +140,17 @@ const quietBypassNotice = {
     });
     // Ducc sets its policy from --model. Forward that startup model into v2's sessionModels().
     pluginBuild.onLoad({ filter: /claude-agent-acp[\\/]dist[\\/]v2[\\/]agent\.js$/ }, async ({ path }) => {
-      const source = await readFile(path, 'utf8');
+      let source = await readFile(path, 'utf8');
+      const mcpSeam = '.onRequest(v2.methods.agent.session.prompt,';
+      if (source.split(mcpSeam).length !== 2) throw new Error('claude-agent-acp v2 session prompt seam changed');
+      source = source.replace(mcpSeam, `.onRequest("_dsh/mcp_tools", { parse: parseSessionIdRequest }, async ({ params }) => {
+            const query = agent.session(params.sessionId, "_dsh/mcp_tools").liveQuery;
+            const servers = await query.mcpServerStatus();
+            return servers.map(({ name, status, tools }) => ({
+                name, tools: status === "disabled" ? [] : status === "connected" ? tools?.map(tool => tool.name) : undefined
+            }));
+        })
+        ` + mcpSeam);
       const launchModelSeam = 'models = await sessionModels(q, initialization.models, settings, routing.models, routing.narrowsModels, resumed, sessionId, this.logger, querySettings, cliSettings);';
       if (source.split(launchModelSeam).length !== 2) throw new Error('claude-agent-acp v2 Comate startup model call changed');
       return {
