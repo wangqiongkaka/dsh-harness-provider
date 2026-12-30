@@ -41,11 +41,12 @@ test('plugin peers accept DSH 0.3.0-rc.1 through rc.5 but reject the untested rc
   assert.ok(evaluatePluginCompatibility(manifest, {}, '0.3.0-rc.6'));
 });
 
-test('plugin peers accept DSH 0.4.0-rc.1 and its bundled dependencies only for tested releases', async () => {
+test('plugin peers accept DSH 0.4.0-rc.1 and rc.2 but reject untested releases', async () => {
   const manifest = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
   assert.equal(evaluatePluginCompatibility(manifest, {}, '0.4.0-rc.1'), undefined);
+  assert.equal(evaluatePluginCompatibility(manifest, {}, '0.4.0-rc.2'), undefined);
   assert.ok(evaluatePluginCompatibility(manifest, {}, '0.4.0-alpha.1'));
-  assert.ok(evaluatePluginCompatibility(manifest, {}, '0.4.0-rc.2'));
+  assert.ok(evaluatePluginCompatibility(manifest, {}, '0.4.0-rc.3'));
   assert.ok(manifest.peerDependencies['@deepseek-ai/cordis'].split(' || ').includes('4.3.0'));
   assert.ok(manifest.peerDependencies['@deepseek-ai/schemastery'].split(' || ').includes('3.21.0'));
 });
