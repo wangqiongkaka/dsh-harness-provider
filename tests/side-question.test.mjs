@@ -6,7 +6,7 @@ import { createRequire } from 'node:module';
 import { dirname, resolve } from 'node:path';
 import { readFile } from 'node:fs/promises';
 
-test('侧边提问只向独立只读会话插入选段，快捷键、选型和重试不重复创建', async () => {
+test('⌘L 复用当前选区的引用，侧边提问只向独立只读会话插入选段，选型和重试不重复创建', async () => {
   const require = createRequire(resolve('node_modules/@deepseek-ai/dsh-client-ui-skill/package.json'));
   const result = await build({ stdin: { contents: await readFile('src/client.tsx', 'utf8') +
     '\nexport { styles, zh, en, registerSideQuestions }; export { createRoot } from "react-dom/client"; export { createElement } from "react";',
@@ -24,10 +24,13 @@ test('侧边提问只向独立只读会话插入选段，快捷键、选型和�
     <div data-selection-action-bar><button id="quote">引用文本</button><span id="action"></span></div><div id="overlay"></div><div id="tab"></div><div id="draft" contenteditable="true">主会话草稿</div>`);
     await page.addScriptTag({ content: 'window.require = () => ({});' + result.outputFiles[0].text });
     await page.evaluate(() => {
+      Object.defineProperty(navigator, 'platform', { value:'MacIntel' });
       const { createRoot, createElement: h, registerSideQuestions, styles, zh } = HP;
       document.head.append(Object.assign(document.createElement('style'), { textContent: styles }));
       const s = window.demo = { calls: [], quotes: [], opened: [], harness: 'codex', availableHarnesses: ['codex','claude-code','pi'],
         text: '源码并生成计划文档', cleared: 0, dismissed: 0, retained: 0 };
+      s.nativeQuotes = [];
+      document.querySelector('#quote').onclick = () => s.nativeQuotes.push(s.text);
       const entries = {}, t = k => zh[k];
       const render = (name, props = {}) => {
         const [def, Component] = entries[name];
@@ -45,7 +48,9 @@ test('侧边提问只向独立只读会话插入选段，快捷键、选型和�
       };
       registerSideQuestions(ctx);
       createRoot(document.querySelector('#overlay')).render(render('shell.overlay'));
-      createRoot(document.querySelector('#action')).render(render('conversation.chat.selection-actions', {
+      const actions = createRoot(document.querySelector('#action'));
+      s.unmount = () => actions.unmount();
+      actions.render(render('conversation.chat.selection-actions', {
         sessionId:'main', useSessions: pick => pick({byId:{main:{}}}), readText: () => s.text,
         clearSelection(){ s.cleared++; }, dismiss(){ s.dismissed++; }
       }));
@@ -58,6 +63,13 @@ test('侧边提问只向独立只读会话插入选段，快捷键、选型和�
     });
     const action = page.getByRole('button', { name:'侧边提问' });
     await expect(action).toBeVisible();
+    await page.locator('#draft').focus();
+    await page.keyboard.press('Meta+Shift+l');
+    await page.keyboard.press('Meta+Control+l');
+    await page.keyboard.press('Meta+l');
+    assert.deepEqual(await page.evaluate(() => [demo.nativeQuotes, demo.calls]), [['源码并生成计划文档'], []]);
+    await expect(page.locator('#quote')).toHaveAttribute('aria-keyshortcuts', 'Meta+L');
+    assert.equal(await page.locator('#quote').evaluate(button => getComputedStyle(button, '::after').content), '"⌘L"');
     await page.screenshot({ path: '.cache/side-question-dark.png' });
     await action.click();
     await page.waitForFunction(() => demo.opened.length === 1);
@@ -71,6 +83,8 @@ test('侧边提问只向独立只读会话插入选段，快捷键、选型和�
     await expect(page.locator('#tab')).toHaveText('child1');
     await page.evaluate(() => { demo.closeTab(); demo.text = null; });
     assert.equal(await page.evaluate(() => demo.folded), false);
+    await page.keyboard.press('Meta+l');
+    assert.equal(await page.evaluate(() => demo.nativeQuotes.length), 1);
     await action.click();
     assert.equal(await page.evaluate(() => demo.calls.length), 1);
     await page.setViewportSize({width:320,height:360});
@@ -97,5 +111,9 @@ test('侧边提问只向独立只读会话插入选段，快捷键、选型和�
     await page.keyboard.press('Escape');
     await expect(page.getByRole('dialog')).toHaveCount(0);
     assert.equal(await page.evaluate(() => demo.calls.length), 2);
+    await page.evaluate(() => demo.unmount());
+    await page.keyboard.press('Meta+l');
+    assert.equal(await page.evaluate(() => demo.nativeQuotes.length), 1);
+    await expect(page.locator('#quote')).not.toHaveAttribute('aria-keyshortcuts', 'Meta+L');
   } finally { await browser.close(); }
 });

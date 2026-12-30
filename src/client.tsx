@@ -1394,6 +1394,7 @@ function registerSideQuestions(ctx: Context) {
     const origin = useSessions(list => list.byId[sessionId]?.origin);
     const button = useRef<HTMLButtonElement>(null);
     const eligible = origin !== 'side' && origin !== 'subagent';
+    const mac = /Mac|iPhone|iPad/.test(navigator.platform);
     function start() {
       const text = readText();
       if (!text?.trim()) { dismiss(); return; }
@@ -1402,24 +1403,30 @@ function registerSideQuestions(ctx: Context) {
       clearSelection();
       dismiss();
     }
-    useEffect(() => {
+    useLayoutEffect(() => {
       const element = button.current;
       if (!element) return;
-      if (element.closest('[data-sidebar-chat]')) { element.hidden = true; return; }
+      element.hidden = !eligible || !!element.closest('[data-sidebar-chat]');
+      const quote = mac ? element.closest('[data-selection-action-bar]')?.querySelector<HTMLButtonElement>(':scope > button:first-child') : null;
+      quote?.setAttribute('aria-keyshortcuts', 'Meta+L');
       const key = (event: KeyboardEvent) => {
         if (event.defaultPrevented || event.repeat || event.isComposing || event.altKey || event.shiftKey
-          || !(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== 'e'
+          || event.metaKey === event.ctrlKey
           || (event.target instanceof Element && event.target.closest('input,textarea'))
-          || !readText()?.trim()) return;
+        ) return;
+        const letter = event.key.toLowerCase();
+        const target = letter === 'l' && event.metaKey ? quote : letter === 'e' ? element : null;
+        if (!target || target.hidden || target.disabled || !readText()?.trim()) return;
         event.preventDefault();
         event.stopPropagation();
-        start();
+        target.click();
       };
       element.ownerDocument.addEventListener('keydown', key, true);
-      return () => element.ownerDocument.removeEventListener('keydown', key, true);
-    }, [sessionId, eligible, readText, clearSelection, dismiss]);
-    if (!eligible) return null;
-    const mac = /Mac|iPhone|iPad/.test(navigator.platform);
+      return () => {
+        element.ownerDocument.removeEventListener('keydown', key, true);
+        quote?.removeAttribute('aria-keyshortcuts');
+      };
+    }, [mac, eligible, readText]);
     return <button ref={button} type="button" className="hp-side-action" aria-label={t('sideAsk')}
       aria-keyshortcuts={mac ? 'Meta+E' : 'Control+E'} title={t('sideChatHint')}
       onPointerDown={event => event.preventDefault()} onClick={start}>
@@ -2609,6 +2616,7 @@ const styles = `
 [role="treeitem"][data-hp-side]::before{content:attr(data-hp-side);flex:none;margin-inline-start:var(--dsh-sidebar-label-gap,6px);padding:1px 4px;border-radius:4px;background:var(--dsw-alias-interactive-bg-hover);font-size:11px;line-height:16px;color:var(--dsw-alias-label-secondary)}
 .hp-side-action{padding:5px 10px;border:0;background:transparent;color:var(--dsw-alias-label-primary);font:var(--dsw-font-xs-13);white-space:nowrap;cursor:pointer}
 .hp-side-action:hover,.hp-side-action:focus-visible{background:var(--dsw-alias-button-floating-hover)}
+[data-selection-action-bar]>button[aria-keyshortcuts="Meta+L"]::after{content:"⌘L";margin-inline-start:6px;color:var(--dsw-alias-label-secondary)}
 .hp-side-action kbd{margin-inline-start:3px;color:var(--dsw-alias-label-secondary);font:inherit}
 .hp-side-chat{display:flex;flex-direction:column;width:100%;height:100%;min-width:0;min-height:0;isolation:isolate;background:var(--dsw-alias-bg-base)}
 .hp-root{display:flex;align-items:center;gap:12px;min-width:0;font-size:13px;line-height:20px;color:var(--dsw-alias-label-primary)}
