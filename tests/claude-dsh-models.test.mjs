@@ -129,6 +129,68 @@ test('the DSH model window reaches Claude Code as its context limit', async t =>
   assert.equal((await unknown.environment(model)).CLAUDE_CODE_MAX_CONTEXT_TOKENS, undefined);
 });
 
+test('DSH gateway keeps Claude Code ToolSearch enabled and translates deferred tools and tool_reference blocks', async t => {
+  const seen = [];
+  const gateway = bridge(async function* (options) {
+    seen.push(options);
+    yield { type: 'block-start', index: 0, blockType: 'text' };
+    yield { type: 'text-delta', index: 0, text: 'ok' };
+    yield { type: 'block-end', index: 0, block: { type: 'text', text: 'ok' } };
+    yield { type: 'finish', reason: { kind: 'stop' } };
+  });
+  t.after(() => gateway.close());
+
+  const env = await gateway.environment(model);
+  assert.equal(env.ENABLE_TOOL_SEARCH, undefined, '不应强制关闭 Claude Code 的 ToolSearch');
+
+  const toolSearch = { name: 'ToolSearch', description: 'search', input_schema: { type: 'object', properties: { query: { type: 'string' } } } };
+  const placeholder = { name: 'DeferredToolPlaceholder', description: 'never call', input_schema: { type: 'object', properties: {} }, defer_loading: true };
+  const deferredAlpha = { name: 'mcp__api__alpha', description: 'alpha tool', input_schema: { type: 'object', properties: { q: { type: 'string' } } }, defer_loading: true };
+  const deferredBeta = { name: 'mcp__api__beta', description: 'beta tool', input_schema: { type: 'object', properties: {} }, defer_loading: true };
+  const eagerBridge = { name: 'mcp__dsh-bridge__dsh_search_mcp_tools', description: 'bridge', input_schema: { type: 'object', properties: {} } };
+
+  // 1. 新版占位符模式：初始轮过滤 DeferredToolPlaceholder，保留 ToolSearch 与常驻工具
+  let res = await request(gateway, { ...message, tools: [toolSearch, eagerBridge, placeholder] });
+  assert.equal(res.status, 200);
+  await res.json();
+  assert.deepEqual(seen.at(-1).tools.map(tool => tool.name), ['ToolSearch', 'mcp__dsh-bridge__dsh_search_mcp_tools']);
+
+  // 2. 新版占位符模式：ToolSearch 返回 tool_reference 后，转换为可读文本并放行动态加入的延迟工具，仍过滤占位符
+  res = await request(gateway, {
+    ...message,
+    tools: [toolSearch, eagerBridge, placeholder, deferredAlpha],
+    messages: [
+      { role: 'user', content: '查 alpha' },
+      { role: 'assistant', content: [{ type: 'tool_use', id: 'tu_1', name: 'ToolSearch', input: { query: 'alpha' } }] },
+      { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tu_1', content: [{ type: 'tool_reference', tool_name: 'mcp__api__alpha' }] }] },
+    ],
+  });
+  assert.equal(res.status, 200);
+  await res.json();
+  assert.deepEqual(seen.at(-1).tools.map(tool => tool.name), ['ToolSearch', 'mcp__dsh-bridge__dsh_search_mcp_tools', 'mcp__api__alpha']);
+  assert.equal(seen.at(-1).messages[2].role, 'tool');
+  assert.match(seen.at(-1).messages[2].content[0].text, /mcp__api__alpha/);
+
+  // 3. 旧版全量延迟模式（无占位符）：初始轮过滤未引用的 defer_loading 工具；引用后仅放行命中的工具
+  res = await request(gateway, { ...message, tools: [toolSearch, deferredAlpha, deferredBeta] });
+  assert.equal(res.status, 200);
+  await res.json();
+  assert.deepEqual(seen.at(-1).tools.map(tool => tool.name), ['ToolSearch']);
+
+  res = await request(gateway, {
+    ...message,
+    tools: [toolSearch, deferredAlpha, deferredBeta],
+    messages: [
+      { role: 'user', content: '查 alpha' },
+      { role: 'assistant', content: [{ type: 'tool_use', id: 'tu_2', name: 'ToolSearch', input: { query: 'alpha' } }] },
+      { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tu_2', content: [{ type: 'tool_reference', tool_name: 'mcp__api__alpha' }] }] },
+    ],
+  });
+  assert.equal(res.status, 200);
+  await res.json();
+  assert.deepEqual(seen.at(-1).tools.map(tool => tool.name), ['ToolSearch', 'mcp__api__alpha']);
+});
+
 test('the loopback gateway rejects unauthenticated, unknown and unrepresentable requests', async t => {
   const gateway = bridge(async function* () { assert.fail('must not call a provider'); });
   t.after(() => gateway.close());

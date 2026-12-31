@@ -22,7 +22,7 @@ const requestSchema = z.object({
   model: z.string().min(1), max_tokens: z.number().int().positive(), stream: z.boolean().optional(),
   system: z.union([z.string(), z.array(blockSchema)]).optional(),
   messages: z.array(z.object({ role: z.enum(['user', 'assistant', 'system', 'developer']), content: z.union([z.string(), z.array(blockSchema)]) })),
-  tools: z.array(z.object({ name: z.string().min(1), type: z.string().optional(), description: z.string().optional(), input_schema: z.record(z.string(), z.unknown()).optional() }).loose()).optional(),
+  tools: z.array(z.object({ name: z.string().min(1), type: z.string().optional(), description: z.string().optional(), input_schema: z.record(z.string(), z.unknown()).optional(), defer_loading: z.boolean().optional() }).loose()).optional(),
   temperature: z.number().optional(), stop_sequences: z.array(z.string()).optional(),
   tool_choice: z.object({ type: z.string() }).loose().optional(),
 }).loose();
@@ -128,7 +128,7 @@ export class ClaudeDshModels {
       // The id above is opaque to Claude Code, which otherwise assumes 200k (claude-agent-acp acp-agent.js:79) and
       // auto-compacts there. The DSH catalog knows the real window.
       ...info.context?.contextWindow ? { CLAUDE_CODE_MAX_CONTEXT_TOKENS: String(info.context.contextWindow) } : {},
-      ENABLE_TOOL_SEARCH: 'false', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
+      CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
     };
   }
   async codexEnvironment(id: string, thinking?: string): Promise<NodeJS.ProcessEnv> {
@@ -168,12 +168,17 @@ export class ClaudeDshModels {
     })();
   }
 
-  async #content(block: Block): Promise<ContentBlock[]> {
+  async #content(block: Block, loadedTools?: Set<string>): Promise<ContentBlock[]> {
     switch (block.type) {
       case 'text': return [{ type: 'text', text: string(block.text) }];
       case 'thinking': return [{ type: 'reasoning', text: string(block.thinking) }];
       case 'redacted_thinking': return [];
       case 'tool_use': return [{ type: 'tool-call', id: ToolCallId(string(block.id)), name: string(block.name), arguments: JSON.stringify(object(block.input)) }];
+      case 'tool_reference': {
+        const name = string(block.tool_name);
+        loadedTools?.add(name);
+        return [{ type: 'text', text: `Tool loaded: ${name}` }];
+      }
       case 'image': {
         const source = object(block.source);
         if (source.type !== 'base64' || !this.attachments) throw new GatewayError(400, 'DSH 转接仅支持内嵌图片');
@@ -189,6 +194,7 @@ export class ClaudeDshModels {
     const reasoningEffort = this.#effort(info, thinking);
     if (body.tool_choice && !['auto', 'none'].includes(body.tool_choice.type)) throw new GatewayError(400, 'DSH 转接不支持强制工具选择');
     const messages: RequestMessage[] = [];
+    const loadedTools = new Set<string>();
     for (const message of body.messages) {
       let content: ContentBlock[] = [];
       const flush = () => {
@@ -204,15 +210,17 @@ export class ClaudeDshModels {
           const result = block.content === undefined ? [] : blocks(z.union([z.string(), z.array(blockSchema)]).parse(block.content));
           const toolCallId = ToolCallId(string(block.tool_use_id));
           messages.push(createMessage({ role: 'tool', toolCallId, source: { kind: 'tool', callId: toolCallId },
-            content: (await Promise.all(result.map(value => this.#content(blockSchema.parse(value))))).flat(),
+            content: (await Promise.all(result.map(value => this.#content(blockSchema.parse(value), loadedTools)))).flat(),
             ...(block.is_error === true ? { isError: true } : {}) }));
-        } else content.push(...await this.#content(block));
+        } else content.push(...await this.#content(block, loadedTools));
       }
       flush();
     }
-    const tools = (body.tools ?? []).map(tool => {
+    const hasDeferredPlaceholder = (body.tools ?? []).some(tool => tool.name === 'DeferredToolPlaceholder' && tool.defer_loading === true);
+    const tools = (body.tools ?? []).flatMap(tool => {
       if ((tool.type && tool.type !== 'custom') || !tool.input_schema) throw new GatewayError(400, `DSH 无法转换工具：${tool.name}`);
-      return { name: tool.name, description: tool.description ?? '', parameters: tool.input_schema };
+      if (tool.defer_loading === true && (tool.name === 'DeferredToolPlaceholder' || (!hasDeferredPlaceholder && !loadedTools.has(tool.name)))) return [];
+      return [{ name: tool.name, description: tool.description ?? '', parameters: tool.input_schema }];
     });
     const system = body.system === undefined ? undefined : blocks(body.system).map(block => {
       if (block.type !== 'text') throw new GatewayError(400, 'DSH 系统提示仅支持文本');
