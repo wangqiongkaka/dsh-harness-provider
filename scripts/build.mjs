@@ -138,6 +138,16 @@ const quietBypassNotice = {
       if (source.split(seam).length !== 2) throw new Error('claude-agent-acp local command replay seam changed');
       return { contents: source.replace(seam, seam + '    "/rename",\n'), loader: 'js' };
     });
+    // Load dsh-bridge's meta-tools eagerly in Claude Code instead of deferring them behind ToolSearch.
+    pluginBuild.onLoad({ filter: /claude-agent-acp[\\/]dist[\\/]mcp-servers\.js$/ }, async ({ path }) => {
+      const source = await readFile(path, 'utf8');
+      const seam = `            configs[server.name] = {\n                type: server.type,\n                url: server.url,\n                headers: server.headers\n                    ? Object.fromEntries(server.headers.map((e) => [e.name, e.value]))\n                    : undefined,\n            };`;
+      if (source.split(seam).length !== 2) throw new Error('claude-agent-acp HTTP MCP server config seam changed');
+      return {
+        contents: source.replace(seam, `            configs[server.name] = {\n                type: server.type,\n                url: server.url,\n                ...(server.name === "dsh-bridge" ? { alwaysLoad: true } : {}),\n                headers: server.headers\n                    ? Object.fromEntries(server.headers.map((e) => [e.name, e.value]))\n                    : undefined,\n            };`),
+        loader: 'js',
+      };
+    });
     // Ducc sets its policy from --model. Forward that startup model into v2's sessionModels().
     pluginBuild.onLoad({ filter: /claude-agent-acp[\\/]dist[\\/]v2[\\/]agent\.js$/ }, async ({ path }) => {
       let source = await readFile(path, 'utf8');
