@@ -14,7 +14,7 @@ export function discussionSandbox(source) {
             computer_use: false, browser_use: false, browser_use_external: false, in_app_browser: false,
             in_app_local_automation: false, image_generation: false, code_mode_host: false,
             skill_mcp_dependency_install: false, workspace_dependencies: false },
-          mcp_servers: Object.fromEntries([...names].map(name => [name, { enabled: false }])),
+          mcp_servers: Object.fromEntries([...names].map(name => [name, { ...overrides.mcp_servers?.[name], enabled: false }])),
         },
         skippedMcpServers: [],
         ...metadata,

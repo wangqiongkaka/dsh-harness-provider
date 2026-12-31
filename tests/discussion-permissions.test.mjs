@@ -84,7 +84,7 @@ test('Codex upstream read-only is restored; discussion locks every mode and inhe
  const result=await runInNewContext(`(async function(){${patched.slice(start,end)}}).call({getConfigMcpServerNames:(effective,local)=>new Set([...Object.keys(effective.config.mcp_servers),...Object.keys(local)])})`,{
   process:{env:{DSH_DISCUSSION_READ_ONLY:'1'}},
   effectiveConfig:{config:{mcp_servers:{inherited:{}}}},
-  overrides:{mcp_servers:{project:{}}},
+  overrides:{mcp_servers:{cua_repl:{command:'node',args:['cua.js'],enabled:true},project:{url:'https://example.invalid/mcp'}}},
   config2:{default_permissions:'writable-profile',features:{apps:true,multi_agent:true}},
   metadata:{additionalDirectories:[],runtimeWorkspaceRoots:['/workspace'],defaultPermissionProfileId:'writable-profile'},
   isJsonObject4:value=>typeof value==='object'&&value!==null&&!Array.isArray(value),
@@ -96,7 +96,9 @@ test('Codex upstream read-only is restored; discussion locks every mode and inhe
  assert.equal(config.sandbox_mode,'read-only');assert.equal(config.approval_policy,'on-request');
  assert.equal(config.features.apps,false);assert.equal(config.features.multi_agent,false);
  for(const feature of ['hooks','plugins','computer_use','browser_use','browser_use_external','in_app_browser','in_app_local_automation','image_generation','code_mode_host','skill_mcp_dependency_install','workspace_dependencies'])assert.equal(config.features[feature],false,feature);
- assert.equal(config.mcp_servers.inherited.enabled,false);assert.equal(config.mcp_servers.project.enabled,false);
+ assert.equal(config.mcp_servers.inherited.enabled,false);
+ assert.deepEqual({...config.mcp_servers.cua_repl},{command:'node',args:['cua.js'],enabled:false});
+ assert.deepEqual({...config.mcp_servers.project},{url:'https://example.invalid/mcp',enabled:false});
 });
 
 test('real discussion turns reject approvals, cancel questions, retain restrictions on resume and stop on unsafe modes', {timeout:10000}, async () => {
