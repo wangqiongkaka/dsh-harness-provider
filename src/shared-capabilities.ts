@@ -14,6 +14,10 @@ import type { Settings, SettingsSource } from './settings.js';
 import { workingDirectory } from './working-directory.js';
 
 type Sharing = Pick<Settings, 'shareMcpTools' | 'shareSkills'>;
+export type McpServerSummary = { name: string; tools: string[] };
+
+const MAX_HINT_CHARS = 600;
+const MAX_INLINE_TOOLS = 8;
 
 /** Pi publishes /skill:name. Only strip its invocation prefix for comparison with DSH names. */
 export function nativeSkillNames(kind: BuiltinExternalHarness | undefined, skills: readonly HarnessSkill[]) {
@@ -27,47 +31,72 @@ export function sharingFor(settings: Settings, binding: Binding, kind: BuiltinEx
   if (shareMcpTools || shareSkills) return { shareMcpTools, shareSkills };
 }
 
-function serverHint(servers: readonly string[]) {
+function serverHint(servers: readonly (string | McpServerSummary)[]) {
   if (!servers.length) return '';
-  const shown = servers.slice(0, 20).join('、');
-  return `当前 DSH 可共享的 MCP 服务：${shown}${servers.length > 20 ? ` 等 ${servers.length} 个` : ''}。`;
+  const items = servers.map(entry => typeof entry === 'string' ? { name: entry, tools: [] } : entry);
+  const format = (inline: boolean) => items.map(({ name, tools }) => {
+    if (!tools.length) return name;
+    return inline && tools.length <= MAX_INLINE_TOOLS ? `${name} (${tools.join(', ')})` : `${name} (${tools.length} 个工具)`;
+  });
+  const wrap = (parts: string[], total: number) =>
+    `当前 DSH 可共享的 MCP 服务：${parts.join('、')}${parts.length < total ? ` 等 ${total} 个服务` : ''}。`;
+  let formatted = format(true);
+  if (wrap(formatted, items.length).length <= MAX_HINT_CHARS) return wrap(formatted, items.length);
+  formatted = format(false);
+  if (wrap(formatted, items.length).length <= MAX_HINT_CHARS) return wrap(formatted, items.length);
+  const kept: string[] = [];
+  for (const part of formatted) {
+    if (kept.length > 0 && wrap([...kept, part], items.length).length > MAX_HINT_CHARS) break;
+    kept.push(part);
+  }
+  return wrap(kept, items.length);
 }
 
-export function sharingInstructions(sharing: Sharing, mcpServers: readonly string[] = []): string {
+export function sharingInstructions(sharing: Sharing, mcpServers: readonly (string | McpServerSummary)[] = []): string {
   return [
     '\n\n[DSH 共享能力]',
     'dsh-bridge 共享能力会随用户设置变化，以当前工具目录为准。若工具延迟加载，先用当前 Harness 的工具搜索查找该服务或完整工具名。不要调用已移除的工具。',
-    sharing.shareMcpTools && `优先使用当前 Harness 的原生 MCP。仅在确认原生工具不存在时才通过 dsh-bridge 查找和调用。原生调用失败或被拒绝时，不自动改用桥接。用 dsh_search_mcp_tools 按关键词搜索，唯一命中已含 inputSchema，无需重复取参。已知完整工具名但缺少参数定义时，直接用 dsh_get_mcp_tool_schema 获取（按需工具会自动加载）。用 dsh_call_mcp_tool 传入完整工具名 name 和 arguments。调用 load_tools 后重新搜索。需要浏览目录时用 dsh_list_mcp_tools。${serverHint(mcpServers)}`,
+    sharing.shareMcpTools && `优先使用当前 Harness 的原生 MCP。仅在确认原生工具不存在时才通过 dsh-bridge 查找和调用。原生调用失败或被拒绝时，不自动改用桥接。用 dsh_search_mcp_tools 按关键词搜索（工具名和描述常为英文，可用英文短词或中英混搜，如 "pod logs 日志"；可用 server 或 +必含词 限定范围），唯一命中已含 inputSchema，无需重复取参。已知完整工具名时，直接用 dsh_get_mcp_tool_schema 单条或用 names 批量获取（按需工具会自动加载）。用 dsh_call_mcp_tool 传入完整工具名 name 和 arguments。调用 load_tools 后重新搜索。需要浏览目录时用分页的 dsh_list_mcp_tools。${serverHint(mcpServers)}`,
     sharing.shareSkills && '任务匹配技能或以 /技能名 开头时，优先使用同名原生技能。用 dsh_search_skills 按关键词查找 DSH 技能，只返回摘要。已知技能名时直接用 dsh_load_skill 加载正文。需要浏览目录时用 dsh_list_skills。配套文本用 dsh_read_skill_resource 按相对路径读取。命令和脚本仍须通过当前 Harness 的授权工具执行。',
     '工具或技能不可用时如实告知，不要读取账号凭据或尝试绕过审批。',
     '[/DSH 共享能力]',
   ].filter(Boolean).join('\n');
 }
 
-const empty = z.strictObject({});
 const skill = z.strictObject({ name: z.string().min(1) });
 const resource = skill.extend({ path: z.string().min(1), offset: z.number().int().positive().optional(), limit: z.number().int().positive().optional() });
 const mcpName = z.string().startsWith('mcp__').min(6);
 const lookup = z.strictObject({ name: mcpName });
+const schemaLookup = z.strictObject({
+  name: mcpName.optional(),
+  names: z.array(mcpName).min(1).max(10).optional(),
+});
 const nativeServer = z.object({ name: z.string().min(1), tools: z.array(z.string()).optional() });
 const nativeInventory = z.array(z.unknown());
 const nativeMeta = z.object({ 'dsh/nativeMcpTools': nativeInventory });
 const invoke = lookup.extend({ arguments: z.record(z.string(), z.unknown()).optional() });
 const defaultSearchLimit = 5;
-const search = z.strictObject({
-  query: z.string().trim().min(1).max(512),
+const defaultListLimit = 20;
+const paging = z.strictObject({
   limit: z.number().int().min(1).max(50).optional(),
   offset: z.number().int().nonnegative().optional(),
+});
+const serverFilter = z.string().trim().min(1).max(128);
+const mcpList = paging.extend({ server: serverFilter.optional() });
+const skillSearch = paging.extend({ query: z.string().trim().min(1).max(512) });
+const mcpSearch = paging.extend({
+  query: z.string().trim().min(1).max(512).optional(),
+  server: serverFilter.optional(),
 });
 const request = z.object({ jsonrpc: z.literal('2.0'), id: z.union([z.string(), z.number().int()]).nullish(), method: z.string(),
   params: z.record(z.string(), z.unknown()).optional() });
 const entries = [
-  { group: 'shareMcpTools', name: 'dsh_list_mcp_tools', description: '列出当前会话的 DSH MCP 工具摘要，不含参数定义。优先按关键词搜索。', schema: empty },
-  { group: 'shareMcpTools', name: 'dsh_search_mcp_tools', description: `按工具名、说明和加载提示搜索。query 用空格分隔多个必含关键词。唯一命中返回含 inputSchema 的完整定义，多项只返回摘要。默认每页 ${defaultSearchLimit} 项，可用 offset 和 limit 分页。`, schema: search },
-  { group: 'shareMcpTools', name: 'dsh_get_mcp_tool_schema', description: '按完整工具名 name 获取单个 DSH MCP 工具的说明、inputSchema 和加载提示。', schema: lookup },
-  { group: 'shareMcpTools', name: 'dsh_call_mcp_tool', description: '按完整工具名和参数调用 DSH MCP 工具。加载新工具后重新查询目录。', schema: invoke },
-  { group: 'shareSkills', name: 'dsh_list_skills', description: '列出当前会话可加载的 DSH 技能摘要。优先按关键词搜索。', schema: empty },
-  { group: 'shareSkills', name: 'dsh_search_skills', description: `按技能名、说明和适用场景搜索。query 用空格分隔多个必含关键词。只返回摘要，默认每页 ${defaultSearchLimit} 项，可用 offset 和 limit 分页。`, schema: search },
+  { group: 'shareMcpTools', name: 'dsh_list_mcp_tools', description: `分页列出当前会话的 DSH MCP 工具摘要，不含参数定义。默认每页 ${defaultListLimit} 项，可用 server、offset、limit 筛选与翻页。优先按关键词搜索。`, schema: mcpList },
+  { group: 'shareMcpTools', name: 'dsh_search_mcp_tools', description: `按工具名、描述、参数和加载提示进行 BM25 检索。工具名和描述常为英文，可用英文短词或中英混搜（如 "pod logs 日志"）；+词为必含词，也可用 server 限定服务。唯一全命中返回含 inputSchema 的完整定义，其余只返回摘要。默认每页 ${defaultSearchLimit} 项，可用 offset 和 limit 分页。`, schema: mcpSearch },
+  { group: 'shareMcpTools', name: 'dsh_get_mcp_tool_schema', description: '按完整工具名 name 或批量 names（最多 10 个）获取 DSH MCP 工具的说明、inputSchema 和加载提示；按需工具会自动加载。', schema: schemaLookup },
+  { group: 'shareMcpTools', name: 'dsh_call_mcp_tool', description: '按完整工具名和参数调用 DSH MCP 工具；按需工具会自动加载。加载新工具后重新查询目录。', schema: invoke },
+  { group: 'shareSkills', name: 'dsh_list_skills', description: `分页列出当前会话可加载的 DSH 技能摘要。默认每页 ${defaultListLimit} 项，可用 offset 和 limit 翻页。优先按关键词搜索。`, schema: paging },
+  { group: 'shareSkills', name: 'dsh_search_skills', description: `按技能名、说明和适用场景进行 BM25 检索。支持中英文分词、+必含词和部分命中兜底。只返回摘要，默认每页 ${defaultSearchLimit} 项，可用 offset 和 limit 分页。`, schema: skillSearch },
   { group: 'shareSkills', name: 'dsh_load_skill', description: '按名称 name 直接加载指定 DSH 技能的完整指令。', schema: skill },
   { group: 'shareSkills', name: 'dsh_read_skill_resource', description: '读取 DSH 技能本机目录中的资料。path 为相对路径，offset 从第 1 行开始。', schema: resource },
 ] as const;
@@ -94,39 +123,20 @@ function loaderServer(tool: ToolDefinition) {
   return server && tool.name === publicToolName(server, 'load_tools') ? server : undefined;
 }
 
-function isExcludedMcp(toolOrName: ToolDefinition | string, excluded: readonly string[]) {
-  if (!excluded.length) return false;
+function matchesServerName(toolOrName: ToolDefinition | string, server: string) {
   if (typeof toolOrName !== 'string') {
-    const server = loaderServer(toolOrName);
-    if (server && excluded.includes(server)) return true;
+    const loader = loaderServer(toolOrName);
+    if (loader) return loader === server;
   }
   const name = typeof toolOrName === 'string' ? toolOrName : toolOrName.name;
-  return excluded.some(server => {
-    const prefix = `mcp__${server.replace(/[^A-Za-z0-9_-]/g, '_')}__`;
-    return prefix.length <= 51
-      ? name.startsWith(prefix)
-      : name.startsWith(prefix.slice(0, 51)) && /_[0-9a-f]{12}$/.test(name);
-  });
+  const prefix = `mcp__${server.replace(/[^A-Za-z0-9_-]/g, '_')}__`;
+  return prefix.length <= 51
+    ? name.startsWith(prefix)
+    : name.startsWith(prefix.slice(0, 51)) && /_[0-9a-f]{12}$/.test(name);
 }
 
-function sharedMcpServerNames(tools: readonly ToolDefinition[], excluded: readonly string[]) {
-  const servers = new Set<string>();
-  for (const tool of tools) {
-    if (!mcpName.safeParse(tool.name).success || isExcludedMcp(tool, excluded)) continue;
-    const server = loaderServer(tool) ?? /^mcp__(.+?)__.+$/.exec(tool.name)?.[1];
-    if (server) servers.add(server);
-  }
-  return [...servers].sort();
-}
-
-export async function sharedMcpServers(ctx: Context, agent: Agent, settings: SettingsSource, signal: AbortSignal): Promise<string[]> {
-  try {
-    const tools = await resolveHostTools(ctx, agent, signal);
-    try { return sharedMcpServerNames(tools.list(), settings().excludedSharedMcpServers ?? []); }
-    finally { tools.dispose(); }
-  } catch {
-    return [];
-  }
+function isExcludedMcp(toolOrName: ToolDefinition | string, excluded: readonly string[]) {
+  return excluded.some(server => matchesServerName(toolOrName, server));
 }
 
 function guidanceText(tool: ToolDefinition) {
@@ -134,18 +144,58 @@ function guidanceText(tool: ToolDefinition) {
   return typeof guidance?.text === 'function' ? guidance.text([name]) : guidance?.text;
 }
 
+function onDemandRawNames(tool: ToolDefinition) {
+  const hint = guidanceText(tool);
+  if (!hint) return [];
+  return hint.split('\n').flatMap(line => {
+    if (!line.startsWith('- ')) return [];
+    const raw = line.slice(2).split(': ', 1)[0]!;
+    return raw ? [raw] : [];
+  });
+}
+
+function sharedMcpServerSummaries(tools: readonly ToolDefinition[], excluded: readonly string[]): McpServerSummary[] {
+  const groups = new Map<string, Set<string>>();
+  for (const tool of tools) {
+    if (!mcpName.safeParse(tool.name).success || isExcludedMcp(tool, excluded)) continue;
+    const loader = loaderServer(tool);
+    if (loader) {
+      let bucket = groups.get(loader);
+      if (!bucket) { bucket = new Set(); groups.set(loader, bucket); }
+      const rawNames = onDemandRawNames(tool);
+      for (const raw of rawNames.length ? rawNames : ['load_tools']) bucket.add(raw);
+      continue;
+    }
+    const match = /^mcp__(.+?)__(.+)$/.exec(tool.name);
+    if (!match) continue;
+    const [, server, shortName] = match;
+    let bucket = groups.get(server!);
+    if (!bucket) { bucket = new Set(); groups.set(server!, bucket); }
+    bucket.add(shortName!);
+  }
+  return [...groups.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([name, set]) => ({ name, tools: [...set].sort() }));
+}
+
+export async function sharedMcpServers(ctx: Context, agent: Agent, settings: SettingsSource, signal: AbortSignal): Promise<McpServerSummary[]> {
+  try {
+    const tools = await resolveHostTools(ctx, agent, signal);
+    try { return sharedMcpServerSummaries(tools.list(), settings().excludedSharedMcpServers ?? []); }
+    finally { tools.dispose(); }
+  } catch {
+    return [];
+  }
+}
+
 function findOnDemandTarget(tools: readonly ToolDefinition[], name: string, excluded: readonly string[], native: NativeTools) {
   for (const loader of tools) {
     if (isExcludedMcp(loader, excluded)) continue;
     const server = loaderServer(loader);
     if (!server) continue;
-    const hint = guidanceText(loader);
-    if (!hint) continue;
     const blocked = native.get(server);
-    for (const line of hint.split('\n')) {
-      if (!line.startsWith('- ')) continue;
-      const raw = line.slice(2).split(': ', 1)[0]!;
-      if (!raw || blocked?.has(raw)) continue;
+    for (const raw of onDemandRawNames(loader)) {
+      if (blocked?.has(raw)) continue;
       if (publicToolName(server, raw) === name) return { loader, raw };
     }
   }
@@ -166,6 +216,32 @@ function describeTool(tool: ToolDefinition, native: NativeTools) {
   return { name, description, guidance: hint, inputSchema: tool.parameters };
 }
 
+function paramText(schema: unknown): string {
+  if (!schema || typeof schema !== 'object' || !('properties' in schema)) return '';
+  const props = (schema as { properties?: Record<string, unknown> }).properties;
+  if (!props || typeof props !== 'object') return '';
+  return Object.entries(props).map(([key, value]) =>
+    typeof (value as { description?: unknown })?.description === 'string'
+      ? `${key} ${(value as { description: string }).description}` : key,
+  ).join(' ');
+}
+
+const wordSegmenter = new Intl.Segmenter(undefined, { granularity: 'word' });
+
+/** Split CamelCase/symbols and segment non-ASCII text (such as Chinese without spaces) via Intl.Segmenter. */
+function tokenize(text: string): string[] {
+  const normalized = text
+    .normalize('NFC')
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+    .toLowerCase()
+    .replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ');
+  const words = /^[a-z0-9 ]*$/.test(normalized)
+    ? normalized.split(' ')
+    : Array.from(wordSegmenter.segment(normalized), segment => (segment.isWordLike ? segment.segment : ''));
+  return words.filter(Boolean);
+}
+
 function brief(text: string, terms: string[]) {
   const match = terms.length && text.split('\n').find(line => terms.some(term => line.toLowerCase().includes(term)));
   const line = (match || text).replace(/\s+/g, ' ').trim();
@@ -174,24 +250,94 @@ function brief(text: string, terms: string[]) {
 
 type CatalogItem = ReturnType<typeof describeTool> | Pick<SkillSummary, 'name' | 'description' | 'whenToUse'>;
 
-function catalog(items: CatalogItem[], filters?: z.infer<typeof search>) {
-  const terms = filters?.query.toLowerCase().split(/\s+/) ?? [];
-  const matches = items.flatMap(detail => {
+function catalog(items: CatalogItem[], options: { query?: string; limit: number; offset: number; expandUnique: boolean }) {
+  const docs = items.flatMap((detail, index) => {
     if (!detail) return [];
-    const key = detail.name.toLowerCase();
-    const rest = terms.filter(term => !key.includes(term));
-    const text = [detail.description, 'inputSchema' in detail ? detail.guidance : detail.whenToUse].join(' ').toLowerCase();
-    if (!rest.every(term => text.includes(term))) return [];
-    const rank = key === terms.join(' ') ? -2 : terms.includes(key) ? -1 : rest.length;
-    return [{ detail, rest, rank }];
+    const nameLower = detail.name.toLowerCase();
+    const bodyRaw = [
+      detail.description,
+      'inputSchema' in detail ? [detail.guidance, paramText(detail.inputSchema)].filter(Boolean).join(' ') : detail.whenToUse,
+    ].filter(Boolean).join(' ');
+    const fullLower = `${nameLower} ${bodyRaw.toLowerCase()}`;
+    const nameTokens = new Set(tokenize(detail.name));
+    const bodyTokens = tokenize(bodyRaw);
+    const bodyFreq = new Map<string, number>();
+    for (const token of bodyTokens) bodyFreq.set(token, (bodyFreq.get(token) ?? 0) + 1);
+    return [{ detail, index, nameLower, fullLower, nameTokens, bodyFreq, bodyLen: bodyTokens.length }];
   });
-  const start = filters?.offset ?? 0;
-  const page = filters ? matches.sort((a, b) => a.rank - b.rank).slice(start, start + (filters.limit ?? defaultSearchLimit)) : matches;
-  return page.map(({ detail, rest }) => {
-    if (!('inputSchema' in detail) || (filters && matches.length === 1)) return detail;
+
+  const rawTerms = options.query ? options.query.trim().toLowerCase().split(/\s+/).filter(Boolean) : [];
+  const required: string[] = [];
+  const optional: string[] = [];
+  for (const term of rawTerms) {
+    if (term.startsWith('+') && term.length > 1) required.push(term.slice(1));
+    else if (term.startsWith('mcp__')) required.push(term);
+    else optional.push(term);
+  }
+
+  const termMatches = (doc: (typeof docs)[number], term: string) => {
+    if (term.startsWith('mcp__')) return doc.nameLower.includes(term);
+    if (doc.fullLower.includes(term)) return true;
+    const toks = tokenize(term);
+    return toks.length > 0 && toks.every(tok => doc.nameTokens.has(tok) || doc.bodyFreq.has(tok) || doc.fullLower.includes(tok));
+  };
+
+  const filtered = required.length ? docs.filter(doc => required.every(term => termMatches(doc, term))) : docs;
+  let ranked: Array<{ detail: NonNullable<CatalogItem>; allMatched: boolean }>;
+  const highlightTerms = [...new Set([...required, ...optional].flatMap(t => [t, ...tokenize(t)]))];
+
+  if (!optional.length) {
+    ranked = filtered.map(doc => ({ detail: doc.detail, allMatched: true }));
+  } else {
+    const bm25Terms = [...new Set(optional.flatMap(tokenize))];
+    const totalDocs = filtered.length || 1;
+    const avgLen = filtered.reduce((sum, doc) => sum + doc.bodyLen, 0) / totalDocs || 1;
+    const idf = new Map<string, number>();
+    for (const tok of bm25Terms) {
+      const df = filtered.filter(doc => doc.nameTokens.has(tok) || doc.bodyFreq.has(tok) || doc.fullLower.includes(tok)).length;
+      idf.set(tok, Math.log(1 + (totalDocs - df + 0.5) / (df + 0.5)));
+    }
+    const K1 = 1.2, B = 0.75, NAME_WEIGHT = 3;
+    const phrase = optional.join(' ');
+    const scored = filtered.flatMap(doc => {
+      const matchedCount = optional.filter(term => termMatches(doc, term)).length;
+      let score = 0;
+      for (const tok of bm25Terms) {
+        const tf = doc.bodyFreq.get(tok) ?? 0;
+        const inName = doc.nameTokens.has(tok);
+        let weight = (inName ? NAME_WEIGHT : 0) + (tf > 0 ? (tf * (K1 + 1)) / (tf + K1 * (1 - B + B * doc.bodyLen / avgLen)) : 0);
+        if (weight === 0 && doc.fullLower.includes(tok)) weight = 0.5;
+        score += (idf.get(tok) ?? 0) * weight;
+      }
+      if (matchedCount === 0 && score === 0) return [];
+      const exact = doc.nameLower === phrase ? 2 : optional.includes(doc.nameLower) ? 1 : 0;
+      const nameHits = optional.filter(term => doc.nameLower.includes(term) || tokenize(term).every(tok => doc.nameTokens.has(tok))).length;
+      return [{ detail: doc.detail, index: doc.index, allMatched: matchedCount === optional.length, exact, matchedCount, nameHits, score }];
+    });
+    const fullMatches = scored.filter(item => item.allMatched);
+    const pool = fullMatches.length ? fullMatches : scored;
+    pool.sort((a, b) => b.exact - a.exact || b.matchedCount - a.matchedCount || b.nameHits - a.nameHits || b.score - a.score || a.index - b.index);
+    ranked = pool;
+  }
+
+  const page = ranked.slice(options.offset, options.offset + options.limit);
+  const itemsOut = page.map(({ detail, allMatched }) => {
+    if (!('inputSchema' in detail) || (options.expandUnique && ranked.length === 1 && allMatched)) return detail;
     const { name, description, guidance } = detail;
+    const rest = highlightTerms.filter(term => !name.toLowerCase().includes(term));
     return { name, description: brief(description, rest), guidance: guidance && brief(guidance, rest) };
   });
+  return { items: itemsOut, total: ranked.length };
+}
+
+function pagedMessage(items: unknown[], total: number, start: number, searchTool: string) {
+  const content = [{ type: 'text', text: JSON.stringify(items) }];
+  if (total > start + items.length) {
+    const next = start + items.length;
+    const range = items.length ? `第 ${start + 1}-${next} 项` : `第 ${start + 1} 项起无结果`;
+    content.push({ type: 'text', text: `共 ${total} 项，当前返回${range}，可用 offset=${next} 翻页或用 ${searchTool} 搜索。` });
+  }
+  return { content };
 }
 
 const directory = z.object({ resourceBase: z.object({ kind: z.literal('directory'), path: z.string(), host: z.string().optional() }) });
@@ -262,7 +408,7 @@ export function sharedHandler(ctx: Context, agent: Agent, granted: Sharing, sett
   const describeEntry = (entry: (typeof entries)[number]) => {
     if (entry.name !== 'dsh_search_mcp_tools') return entry.description;
     const hostTools = agent.ctx.get('tools')?.getAll(agent) ?? [];
-    const hint = serverHint(sharedMcpServerNames(hostTools, settings().excludedSharedMcpServers ?? []));
+    const hint = serverHint(sharedMcpServerSummaries(hostTools, settings().excludedSharedMcpServers ?? []));
     return hint ? `${entry.description} ${hint}` : entry.description;
   };
   const available = () => entries.filter(entry => enabled(entry.group));
@@ -287,6 +433,11 @@ export function sharedHandler(ctx: Context, agent: Agent, granted: Sharing, sett
     if (!entry || !active || active.signal.aborted || !enabled(entry.group)) return reply(denied());
     const args = entry.schema.safeParse(params.arguments === undefined ? {} : params.arguments);
     if (!args.success || pending.has(id)) return reply(message('工具参数无效或请求编号重复。', true));
+    const data = args.data as { name?: string; names?: string[]; query?: string; server?: string; limit?: number; offset?: number; arguments?: Record<string, unknown>; path?: string };
+    if ((entry.name === 'dsh_get_mcp_tool_schema' && Boolean(data.name) === Boolean(data.names))
+      || (entry.name === 'dsh_search_mcp_tools' && !data.query && !data.server)) {
+      return reply(message('工具参数无效或请求编号重复。', true));
+    }
     const cancel = new AbortController();
     pending.set(id, cancel);
     const signal = AbortSignal.any([active.signal, disconnected, cancel.signal]);
@@ -297,7 +448,7 @@ export function sharedHandler(ctx: Context, agent: Agent, granted: Sharing, sett
           catch { /* Keep the last confirmed names for this process. */ }
         }
         if (signal.aborted || !enabled(entry.group)) return reply(denied());
-        if ('name' in args.data && nativeSkills.has(args.data.name)) return reply(nativeSkillDenied());
+        if (data.name && nativeSkills.has(data.name)) return reply(nativeSkillDenied());
       } else if (active.session.listNativeMcpTools) {
         const cacheFresh = active.turnId !== undefined && active.turnId === refreshedTurn && Date.now() - refreshedAt < NATIVE_CACHE_MS;
         if (!cacheFresh) {
@@ -317,10 +468,13 @@ export function sharedHandler(ctx: Context, agent: Agent, granted: Sharing, sett
           const name = typeof toolOrName === 'string' ? toolOrName : toolOrName.name;
           return !duplicates.has(name) && !isExcludedMcp(toolOrName, excluded);
         };
-        const filters = 'query' in args.data ? { query: args.data.query, offset: args.data.offset, limit: args.data.limit } : undefined;
         if (entry.name === 'dsh_list_mcp_tools' || entry.name === 'dsh_search_mcp_tools') {
-          const list = tools.list().filter(tool => mcpName.safeParse(tool.name).success && allowedMcp(tool));
-          return reply(message(JSON.stringify(catalog(list.map(tool => describeTool(tool, native)), filters))));
+          const isSearch = entry.name === 'dsh_search_mcp_tools';
+          const offset = data.offset ?? 0;
+          const limit = data.limit ?? (isSearch ? defaultSearchLimit : defaultListLimit);
+          const list = tools.list().filter(tool => mcpName.safeParse(tool.name).success && allowedMcp(tool) && (!data.server || matchesServerName(tool, data.server)));
+          const result = catalog(list.map(tool => describeTool(tool, native)), { query: data.query, limit, offset, expandUnique: isSearch });
+          return reply(pagedMessage(result.items, result.total, offset, 'dsh_search_mcp_tools'));
         }
         if (entry.group === 'shareSkills' && !tools.get('skill')) return reply(denied());
         if (entry.name === 'dsh_list_skills' || entry.name === 'dsh_search_skills') {
@@ -334,34 +488,61 @@ export function sharedHandler(ctx: Context, agent: Agent, granted: Sharing, sett
           const visible = list.filter(item => item.invocation.modelInvocable && !nativeSkills.has(item.name) && (!hostIsOnlyMachine
             || !item.resourceBase || item.resourceBase.kind === 'url' || (item.resourceBase.kind === 'directory' && item.resourceBase.host === host?.id)));
           const summaries = visible.map(({ name, description, whenToUse }) => ({ name, description, whenToUse }));
-          return reply(message(JSON.stringify(filters ? catalog(summaries, filters) : summaries)));
+          const isSearch = entry.name === 'dsh_search_skills';
+          const offset = data.offset ?? 0;
+          const limit = data.limit ?? (isSearch ? defaultSearchLimit : defaultListLimit);
+          const result = catalog(summaries, { query: data.query, limit, offset, expandUnique: false });
+          return reply(pagedMessage(result.items, result.total, offset, 'dsh_search_skills'));
         }
-        if (!('name' in args.data)) return reply(denied());
-        const { name } = args.data;
-        if (entry.name === 'dsh_get_mcp_tool_schema' || entry.name === 'dsh_call_mcp_tool') {
-          if (duplicates.has(name)) return reply(nativeToolDenied());
-          if (isExcludedMcp(name, excluded)) return reply(excludedServerDenied());
-          let tool = tools.get(name);
+        const resolveMcpTool = async (targetName: string): Promise<{ ok: true; tool: ToolDefinition; detail?: ReturnType<typeof describeTool> } | { ok: false; error: ReturnType<typeof message> | Awaited<ReturnType<typeof mcpResult>> }> => {
+          if (duplicates.has(targetName)) return { ok: false, error: nativeToolDenied() };
+          if (isExcludedMcp(targetName, excluded)) return { ok: false, error: excludedServerDenied() };
+          let tool = tools.get(targetName);
           if (!tool) {
-            const target = findOnDemandTarget(tools.list(), name, excluded, native);
+            const target = findOnDemandTarget(tools.list(), targetName, excluded, native);
             if (target) {
               const loaded = await tools.execute(target.loader.name, { tools: [target.raw] }, 'bridge');
-              if (loaded.isError) return reply(await mcpResult(ctx, loaded, signal));
-              if (!enabled(entry.group) || signal.aborted) return reply(denied());
+              if (loaded.isError) return { ok: false, error: await mcpResult(ctx, loaded, signal) };
+              if (!enabled(entry.group) || signal.aborted) return { ok: false, error: denied() };
               tools.dispose();
               tools = await resolveHostTools(ctx, agent, signal);
-              tool = tools.get(name);
+              tool = tools.get(targetName);
             }
           }
-          if (!tool) return reply(toolNotFound(name));
-          if (isExcludedMcp(tool, excluded)) return reply(excludedServerDenied());
+          if (!tool) return { ok: false, error: toolNotFound(targetName) };
+          if (isExcludedMcp(tool, excluded)) return { ok: false, error: excludedServerDenied() };
           const server = loaderServer(tool);
           if (entry.name === 'dsh_get_mcp_tool_schema' || server) {
             const detail = describeTool(tool, native);
-            if (!detail) return reply(nativeToolDenied());
-            if (entry.name === 'dsh_get_mcp_tool_schema') return reply(message(JSON.stringify(detail)));
+            if (!detail) return { ok: false, error: nativeToolDenied() };
+            return { ok: true, tool, detail };
           }
-          const values: Record<string, unknown> = 'arguments' in args.data ? args.data.arguments ?? {} : {};
+          return { ok: true, tool };
+        };
+        if (entry.name === 'dsh_get_mcp_tool_schema') {
+          if (data.names) {
+            const unique = [...new Set(data.names)];
+            const out: unknown[] = [];
+            let okCount = 0;
+            for (const itemName of unique) {
+              const resolved = await resolveMcpTool(itemName);
+              if (resolved.ok && resolved.detail) { okCount++; out.push(resolved.detail); }
+              else out.push({ name: itemName, error: resolved.ok ? toolNotFound(itemName).content[0]!.text : resolved.error.content.map(p => 'text' in p ? p.text : '').join('\n') });
+            }
+            return reply(message(JSON.stringify(out), okCount === 0));
+          }
+          if (!data.name) return reply(denied());
+          const resolved = await resolveMcpTool(data.name);
+          if (!resolved.ok || !resolved.detail) return reply(resolved.ok ? toolNotFound(data.name) : resolved.error);
+          return reply(message(JSON.stringify(resolved.detail)));
+        }
+        if (!data.name) return reply(denied());
+        const { name } = data;
+        if (entry.name === 'dsh_call_mcp_tool') {
+          const resolved = await resolveMcpTool(name);
+          if (!resolved.ok) return reply(resolved.error);
+          const server = loaderServer(resolved.tool);
+          const values: Record<string, unknown> = data.arguments ?? {};
           if (server && Array.isArray(values.tools) && values.tools.some(raw => native.get(server)?.has(raw))) return reply(nativeToolDenied());
           const result = await tools.execute(name, values, 'bridge');
           return reply(await mcpResult(ctx, result, signal));
@@ -375,11 +556,10 @@ export function sharedHandler(ctx: Context, agent: Agent, granted: Sharing, sett
           if (cli) text.push(cli.text);
           return reply(message(text.join('\n')));
         }
-        if (!('path' in args.data) || !tools.get('read')) return reply(denied());
-        const { path, offset, limit } = args.data;
-        const file = await resourcePath(agent, loaded.value, path);
+        if (!data.path || !tools.get('read')) return reply(denied());
+        const file = await resourcePath(agent, loaded.value, data.path);
         if (!file || !enabled(entry.group)) return reply(message('只能读取该技能本地目录内的相对路径。', true));
-        const result = await tools.execute('read', { file_path: file, offset, limit }, 'bridge');
+        const result = await tools.execute('read', { file_path: file, offset: data.offset, limit: data.limit }, 'bridge');
         return reply(await mcpResult(ctx, result, signal));
       } finally { tools.dispose(); }
     } catch {

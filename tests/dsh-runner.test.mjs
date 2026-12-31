@@ -850,7 +850,7 @@ test('普通会话共享 DSH 工具和技能：按会话授权、动态发现、
       assert.match(input.instructions, /dsh_list_skills/);
       assert.match(input.instructions, /优先使用同名原生技能.*dsh_search_skills.*摘要.*已知.*直接.*dsh_load_skill/);
       assert.match(input.instructions, /dsh-bridge/);
-      assert.match(input.instructions, /当前 DSH 可共享的 MCP 服务：demo/, '应在系统说明中提供轻量服务名线索');
+      assert.match(input.instructions, /当前 DSH 可共享的 MCP 服务：demo \([^)]*echo[^)]*masked[^)]*\)/, '工具较少时应在系统说明中列出紧凑工具名线索');
       assert.doesNotMatch(input.instructions, /技能正文|专用路径/);
       assert.match(first.url, /^http:\/\/127\.0\.0\.1:\d+\/mcp/);
       assert.notEqual(first.headers[0].value, 'Bearer ' + input.environment.DSH_DELEGATE_TOKEN);
@@ -884,7 +884,36 @@ test('普通会话共享 DSH 工具和技能：按会话授权、动态发现、
       assert.equal((await search('batch', { limit: 6 })).length, 6);
       assert.match((await search('reports', { offset: 6 }))[0].guidance, /reports: 查找报告/, '摘要应展示命中的待加载工具');
       removeReports.forEach(remove => remove());
-      for (const args of [{ query: '  ' }, { query: 'echo', limit: 0 }, { query: 'echo', offset: -1 }])
+      // Verify list paging cap (default 20), server filter, and folded server hint when a server has many tools.
+      const many = Array.from({ length: 25 }, (_, i) => 'mcp__bulk__item_' + String(i).padStart(2, '0'));
+      const removeMany = many.map(name => register(name, {}, () => 'ok'));
+      const bulkToolsList = (await rpc(first, 'tools/list')).tools;
+      assert.match(bulkToolsList.find(t => t.name === 'dsh_search_mcp_tools').description, /bulk \(25 个工具\)/, '单服务工具过多时线索应折叠为数量');
+      const defaultList = await call(first, 'dsh_list_mcp_tools');
+      assert.equal(JSON.parse(defaultList.content[0].text).length, 20, 'dsh_list_mcp_tools 默认最多返回 20 项');
+      assert.match(defaultList.content[1]?.text ?? '', /offset=20/, '超出默认页长时应附带翻页提示');
+      const serverList = await call(first, 'dsh_list_mcp_tools', { server: 'bulk', limit: 5, offset: 20 });
+      assert.deepEqual(JSON.parse(serverList.content[0].text).map(t => t.name), many.slice(20));
+      assert.equal(serverList.content.length, 1, '末页不再附带翻页提示');
+      assert.deepEqual(JSON.parse((await call(first, 'dsh_search_mcp_tools', { server: 'bulk', limit: 3 })).content[0].text).map(t => t.name), many.slice(0, 3), '按 server 搜索可省略 query');
+      removeMany.forEach(remove => remove());
+      // Verify CamelCase + Intl.Segmenter Chinese tokenization, param indexing, mixed CN/EN BM25 fallback, and +required terms.
+      const removeK8s = ctx.tools.register(defineTool({
+        name: 'mcp__k8s__queryPodLogs', description: 'Query container output stream',
+        parameters: { podName: { type: 'string', required: true, description: '目标容器名称' } },
+        output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: v }] },
+        execute: async () => 'logs',
+      }));
+      assert.equal((await search('目标容器名称'))[0]?.name, 'mcp__k8s__queryPodLogs', '无空格中文应经分词并命中参数描述');
+      assert.equal((await search('pod logs'))[0]?.name, 'mcp__k8s__queryPodLogs', '英文驼峰应拆词命中');
+      const mixed = await search('pod logs 日志');
+      assert.equal(mixed[0]?.name, 'mcp__k8s__queryPodLogs', '中英混搜全英文工具应经 BM25 部分命中召回');
+      assert.equal((await search('查pod日志'))[0]?.name, 'mcp__k8s__queryPodLogs', '无空格中英混搜也应经分词召回');
+      assert.equal('inputSchema' in mixed[0], false, '仅部分词兜底命中即使只有 1 条也不应盲目展开 inputSchema');
+      assert.deepEqual(await search('+pod +不存在'), [], '+必含词未命中必须过滤');
+      assert.equal((await search('+k8s pod'))[0]?.name, 'mcp__k8s__queryPodLogs');
+      removeK8s();
+      for (const args of [{ query: '  ' }, { query: 'echo', limit: 0 }, { query: 'echo', offset: -1 }, {}])
         assert.equal((await call(first, 'dsh_search_mcp_tools', args)).isError, true);
       assert.equal((await schema('read')).isError, true);
       const missingSchema = await schema('mcp__demo__missing');
@@ -918,12 +947,24 @@ test('普通会话共享 DSH 工具和技能：按会话授权、动态发现、
       assert.equal(lazyRun.content[0].text, 'pong:ok');
       assert.equal(lazyLoadCount, 2);
       unloadLazy?.(); unloadLazy = undefined;
+      const batchSchemas = await call(first, 'dsh_get_mcp_tool_schema', { names: ['mcp__lazy__ping', 'mcp__demo__masked', 'mcp__demo__missing'] });
+      assert.equal(batchSchemas.isError, undefined, '批量取参部分成功时不应整批失败');
+      const batchItems = JSON.parse(batchSchemas.content[0].text);
+      assert.equal(batchItems.length, 3);
+      assert.equal(batchItems[0].name, 'mcp__lazy__ping');
+      assert.equal(batchItems[0].inputSchema.properties.msg.type, 'string', '批量取参也应自动触发按需加载');
+      assert.equal(batchItems[1].name, 'mcp__demo__masked');
+      assert.equal(batchItems[2].name, 'mcp__demo__missing');
+      assert.match(batchItems[2].error, /未找到/);
+      assert.equal((await call(first, 'dsh_get_mcp_tool_schema', { names: ['mcp__demo__missing'] })).isError, true, '批量取参全部失败时应返回错误');
+      assert.equal((await call(first, 'dsh_get_mcp_tool_schema', { name: 'mcp__demo__masked', names: ['mcp__demo__masked'] })).isError, true, 'name 与 names 不能同时传入');
+      unloadLazy?.(); unloadLazy = undefined;
       inventory = [{ name: 'lazy', tools: ['ping'] }];
       expireInventory();
       const blockedLazy = await run('mcp__lazy__ping', { msg: 'native' });
       assert.equal(blockedLazy.isError, true, '原生已有同名工具时不得自动按需加载');
       assert.match(blockedLazy.content[0].text, /原生工具/);
-      assert.equal(lazyLoadCount, 2);
+      assert.equal(lazyLoadCount, 3);
       removeLazyLoader();
       calls.length = 0;
       const withdraw = register('mcp__demo__echo', { text: { type: 'string', required: true } }, args => args.text);
@@ -1045,9 +1086,20 @@ test('普通会话共享 DSH 工具和技能：按会话授权、动态发现、
       const searchSkills = async (query, options) => JSON.parse((await call(first, 'dsh_search_skills', { query, ...options })).content[0].text);
       const summary = { name: 'demo', description: '技能摘要', whenToUse: '排查服务故障' };
       assert.deepEqual(await searchSkills('  DeMo 摘要  故障 '), [summary], '单项命中仅返回公开摘要');
-      assert.deepEqual(await searchSkills('技能正文'), []);
+      assert.deepEqual(await searchSkills('服务故障排查'), [summary], '技能搜索也支持无空格中文分词');
+      assert.deepEqual(await searchSkills('正文'), [], '技能正文不应进入搜索索引');
+      assert.deepEqual(await searchSkills('+技能 +正文'), []);
       assert.deepEqual(await searchSkills('private'), []);
-      assert.deepEqual(await searchSkills('demo 不匹配'), []);
+      assert.deepEqual(await searchSkills('完全不匹配'), []);
+      assert.deepEqual(await searchSkills('+demo +不匹配'), [], '技能搜索也支持 +必含词硬过滤');
+      assert.deepEqual(await searchSkills('demo 不匹配'), [summary], '普通词部分命中时应经 BM25 兜底召回');
+      const manySkills = Array.from({ length: 22 }, (_, i) => 'bulk-skill-' + String(i).padStart(2, '0'));
+      const removeManySkills = manySkills.map(name => ctx.skills.register({ ...skill, name }));
+      const pagedSkills = await call(first, 'dsh_list_skills');
+      assert.equal(JSON.parse(pagedSkills.content[0].text).length, 20, 'dsh_list_skills 默认最多返回 20 项');
+      assert.match(pagedSkills.content[1]?.text ?? '', /offset=20/);
+      assert.equal(JSON.parse((await call(first, 'dsh_list_skills', { offset: 20 })).content[0].text).length, 3);
+      removeManySkills.forEach(remove => remove());
       for (const args of [{ query: '  ' }, { query: 'demo', limit: 51 }, { query: 'demo', offset: -1 }])
         assert.equal((await call(first, 'dsh_search_skills', args)).isError, true);
       const variants = ['0-a-demo', 'a-demo', 'b-demo', 'c-demo', 'd-demo', 'e-demo'];
