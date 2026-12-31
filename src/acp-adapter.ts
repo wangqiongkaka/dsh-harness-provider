@@ -1187,7 +1187,9 @@ class AcpSession implements HarnessSession {
       const meta = profile.sessionMeta?.(input.kind, input.instructions, input.discussion, modelEnvironment, input.model && modelValue(input.model));
       // Both agents take the standard field on new, load and fork; omitted when empty so the request stays as before.
       const roots = input.additionalDirectories?.length ? { additionalDirectories: input.additionalDirectories } : {};
-      const sessionMcp = launchMcp ? [] : servers;
+      const sessionMcp = launchMcp ? [] : kind === 'workbuddy'
+        ? servers.map(server => server.name === 'dsh-bridge' ? { ...server, _meta: { defer_loading: false } } : server)
+        : servers;
       let opened: Opened;
       if (input.kind === 'create') {
         const created = await request<acp.NewSessionResponse>(process_, 'session/new', { cwd: input.cwd, mcpServers: sessionMcp, ...roots, ...(meta ? { _meta: meta } : {}) });

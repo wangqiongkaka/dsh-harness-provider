@@ -100,3 +100,49 @@ test('claudeProfile 仅为 dsh-bridge 传递 alwaysLoad: true，避免被 ToolSe
   assert.equal('alwaysLoad' in (captured.other ?? {}), false);
   await opened.value.close();
 });
+
+test('workbuddy 仅为 dsh-bridge 附加 _meta.defer_loading: false，避免被 ToolSearch 二次延迟', { timeout: 20000, skip: process.platform === 'win32' }, async t => {
+  const home = await mkdtemp(join(tmpdir(), 'dsh-wb-defer-'));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const capturedPath = join(home, 'session-mcp.json');
+  const script = join(home, 'acp-stub.mjs');
+  await writeFile(script, [
+    'import { writeFileSync } from "node:fs";',
+    'import { createInterface } from "node:readline";',
+    'const send = m => process.stdout.write(JSON.stringify(m) + "\\n");',
+    'for await (const line of createInterface({ input: process.stdin })) {',
+    '  const { id, method, params } = JSON.parse(line);',
+    '  if (id === undefined) continue;',
+    '  if (method === "initialize") send({ jsonrpc: "2.0", id, result: { protocolVersion: 1, agentCapabilities: { mcpCapabilities: { http: true } } } });',
+    '  else if (method === "session/new") {',
+    '    writeFileSync(process.env.CAPTURE_SESSION_MCP, JSON.stringify(params.mcpServers));',
+    '    send({ jsonrpc: "2.0", id, result: { sessionId: "wb-1" } });',
+    '  } else send({ jsonrpc: "2.0", id, result: {} });',
+    '}',
+  ].join('\n'));
+  const mcpServers = [
+    { type: 'http', name: 'dsh-bridge', url: 'http://127.0.0.1:1/mcp', headers: [{ name: 'Authorization', value: 'Bearer tok' }] },
+    { type: 'http', name: 'other', url: 'http://127.0.0.1:2/mcp', headers: [] },
+  ];
+  const runFor = async kind => {
+    const adapter = new AcpAdapter({
+      profile: {
+        harnessId: kind, kind,
+        isInstalled: () => true,
+        spawn: env => ({ command: process.execPath, args: [script], env: { ...env, CAPTURE_SESSION_MCP: capturedPath } }),
+      },
+      environment: process.env,
+    });
+    t.after(() => adapter.close());
+    const opened = await adapter.open({ kind: 'create', cwd: home, mcpServers });
+    assert.equal(opened.ok, true, JSON.stringify(opened));
+    const got = JSON.parse(await readFile(capturedPath, 'utf8'));
+    await opened.value.close();
+    return got;
+  };
+  const wb = await runFor('workbuddy');
+  assert.deepEqual(wb.find(s => s.name === 'dsh-bridge')?._meta, { defer_loading: false });
+  assert.equal('_meta' in wb.find(s => s.name === 'other'), false);
+  const devin = await runFor('devin');
+  assert.equal('_meta' in devin.find(s => s.name === 'dsh-bridge'), false);
+});
