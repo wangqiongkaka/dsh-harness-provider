@@ -699,6 +699,52 @@ test('a cancel the native agent never honours still ends the turn and closes the
   } finally { await adapter.close(); await f.close(); }
 });
 
+test('WorkBuddy 在参数完整时记录工具调用，缺少完成标记时使用终态前的最新参数', { timeout: 15000 }, async () => {
+  const f = await fixture(), ctx = new Context(), path = join(f.root, 'updates.json');
+  const profile = { ...f.profile, harnessId: 'workbuddy', kind: 'workbuddy' };
+  const adapter = new AcpAdapter({ profile, environment: { PEER_UPDATES: path } });
+  const bindings = new Bindings(join(f.root, 'bindings'));
+  try {
+    const search = { limit: 10, query: '监控 cpu' }, schema = { names: ['queryNodeCPUUsage', 'queryPodCpuUsage'] };
+    const content = text => [{ type: 'content', content: { type: 'text', text } }];
+    const completeInput = rawInput => ({ rawInput, _meta: { 'codebuddy.ai/toolArgumentsComplete': true } });
+    const start = (toolCallId, title) => ({ sessionUpdate: 'tool_call', toolCallId, title, kind: 'other', status: 'in_progress', rawInput: {} });
+    const update = (toolCallId, fields) => ({ sessionUpdate: 'tool_call_update', toolCallId, ...fields });
+    await writeFile(path, JSON.stringify([
+      start('search', 'mcp__dsh_bridge__dsh_search_mcp_tools'),
+      update('search', { rawInput: { limit: 10 }, content: content('{"limit":10,') }),
+      start('schema', 'mcp__dsh_bridge__dsh_get_mcp_tool_schema'),
+      update('schema', { rawInput: { names: [''] } }),
+      update('search', completeInput(search)),
+      start('list', 'mcp__dsh_bridge__dsh_list_mcp_tools'),
+      update('list', completeInput({})),
+      update('schema', { rawInput: schema }),
+      // The tool without a marker finishes first, with its output arriving before a status-only completion.
+      update('schema', { content: content('未找到工具') }),
+      update('schema', { status: 'failed' }),
+      update('search', { status: 'completed', content: content('搜索结果') }),
+      update('list', { status: 'completed', content: content('工具目录') }),
+    ]));
+    for (const plugin of [Llm, Sessions, Projections, Prompt, Tools, Agents]) await ctx.plugin(plugin);
+    const runner = new DshRunner(ctx, bindings, { workbuddy: adapter });
+    ctx.on('agent/pre-step', async payload => { await runner.run(payload, await bindings.read(payload.agent.id)); return { kind: 'enter', messages: [] }; });
+    await ctx.plugin(Loop, { agents: [] });
+    const { agent } = await ctx.agents.create({ agentOptions: { provider: 'fixture', model: 'fixture' }, sessionId: 'workbuddy-tools', meta: { cwd: f.root } });
+    await bindings.write({ version: 1, sessionId: agent.id, harness: 'workbuddy', cwd: f.root, locked: true });
+    agent.followup(createUserMessage({ content: [{ type: 'text', text: 'wire' }], source: { kind: 'user' } }));
+    await agent.whenIdle();
+    const log = agent.session.snapshotEvents();
+    const expected = [['search', search], ['list', {}], ['schema', schema]];
+    assert.deepEqual(log.filter(e => e.type === 'tool/call').map(({ data }) => [data.callId, JSON.parse(data.arguments)]), expected);
+    const blocks = log.filter(e => e.type === 'assistant/message').flatMap(e => e.data.message.content);
+    assert.deepEqual(blocks.filter(b => b.type === 'tool-call').map(b => [b.id, JSON.parse(b.arguments)]), expected);
+    assert.deepEqual(log.filter(e => e.type === 'tool/result').map(({ data }) =>
+      [data.message.toolCallId, data.meta.harnessItem.arguments, data.meta.outcome.status, data.message.content[0].text]), [
+      ['search', search, 'succeeded', '搜索结果'], ['list', {}, 'succeeded', '工具目录'], ['schema', schema, 'failed', '未找到工具'],
+    ]);
+  } finally { await ctx.fiber.dispose(); await adapter.close(); await f.close(); }
+});
+
 test('DSH Stop clears a wedged Codex tool and the next message resumes the session', { timeout: 10000 }, async () => {
   const f = await fixture(), ctx = new Context();
   const adapter = new AcpAdapter({ profile: { ...f.profile, limits: () => ({ cancelTimeoutMs: 200 }) }, environment: {} });

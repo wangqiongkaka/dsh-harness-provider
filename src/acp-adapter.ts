@@ -2069,11 +2069,22 @@ class AcpSession implements HarnessSession {
             edits.forEach((diff, index) => this.#emitDone(active, diffItem(`${toolCallId}#${index}`, diff), outcome));
             return;
           }
-          // Claude streams Bash input one field at a time; wait for its required description before creating the DSH row.
-          if (merged.name === 'Bash' && commandOf(merged.rawInput)
-            && !text(record(merged.rawInput).description, 200) && !ended) return;
-          // A terminal call's title becomes its command only once it runs (pi-acp titles it "bash" while its input streams).
-          if (!hasInput(merged.rawInput) && !ended && !(merged.kind === 'execute' && merged.status === 'in_progress' && terminalCall(merged))) return;
+          if ((this.#profile.kind ?? this.harnessId) === 'workbuddy') {
+            // DSH persists the first row's arguments. WorkBuddy marks complete input, including {}.
+            if (!ended && merged._meta?.['codebuddy.ai/toolArgumentsComplete'] !== true) {
+              // WorkBuddy echoes each input fragment as text alongside its partial rawInput.
+              if (hasInput(update.rawInput) && update.content) delete merged.content;
+              return;
+            }
+            // A status-only completion without a marker must keep any earlier output.
+            if (ended) update = { ...update, content: merged.content ?? undefined, rawOutput: merged.rawOutput };
+          } else {
+            // Claude streams Bash input one field at a time; wait for its required description before creating the DSH row.
+            if (merged.name === 'Bash' && commandOf(merged.rawInput)
+              && !text(record(merged.rawInput).description, 200) && !ended) return;
+            // A terminal call's title becomes its command only once it runs (pi-acp titles it "bash" while its input streams).
+            if (!hasInput(merged.rawInput) && !ended && !(merged.kind === 'execute' && merged.status === 'in_progress' && terminalCall(merged))) return;
+          }
           if (!merged.title && !merged.name) return;
           item = toolItem({ ...merged, title: merged.title ?? merged.name ?? 'tool' });
           active.tools.set(update.toolCallId, item);
