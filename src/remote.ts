@@ -159,6 +159,7 @@ export const forkRequest = address.extend({
   scope: forkScopeSchema.optional(),
   harness: selection.optional(),
 });
+export const forkContextRequest = forkRequest.pick({ sessionId: true, atSeq: true, scope: true }).required();
 export const forkResultSchema = z.object({ sessionId: z.string() });
 export const continuationRequest = address.extend({ action: z.enum(['read', 'schedule', 'cancel']) });
 export const continuationState = z.object({ at: z.number(), scheduled: z.boolean() }).nullable();
@@ -223,7 +224,7 @@ export const descriptors: InvocationDescriptor[] = [
   ['models', modelsRequest, modelsSchema], ['dispatchModels', dispatchModelsRequest, modelsSchema], ['selectModel', modelRequest, stateSchema],
   ['selectThinking', thinkingRequest, stateSchema], ['selectPermission', permissionRequest, stateSchema], ['selectConfig', configRequest, stateSchema], ['linkProjects', linkRequest, stateSchema], ['directories', directoriesRequest, directoriesSchema],
   ['usage', address, usageSchema], ['harnesses', harnessesRequest, harnessesSchema], ['completions', harnessesRequest, completionsSchema], ['quota', quotaRequest, quotaSchema],
-  ['workspaces', workspacesRequest, workspacesSchema], ['fork', forkRequest, forkResultSchema],
+  ['workspaces', workspacesRequest, workspacesSchema], ['fork', forkRequest, forkResultSchema], ['forkContext', forkContextRequest, z.string()],
   ['workflow', workflowRequest, z.array(flowRow)],
   ['reports', address, z.array(reportSchema)], ['peerReview', reviewRequest, z.array(reviewerSchema)],
   ['handoff', address, handoffSchema], ['overlaps', address, overlapSchema],

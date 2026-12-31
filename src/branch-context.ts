@@ -4,22 +4,28 @@
  */
 import type { SessionEvent } from '@deepseek-ai/dsh-session';
 
+export function rewindBoundary(event: SessionEvent): number | undefined {
+  if (event.type !== 'user/message' || event.data.source.kind !== 'dsh-harness-provider'
+    || !['对话已回滚', '对话已恢复', '消息已编辑', '文件与对话已恢复'].includes(event.data.source.summary)) return undefined;
+  // Older notices have no boundary; dropping the earlier record avoids reviving an undone request.
+  return event.data.source.rewindFromSeq ?? 0;
+}
+
 /**
  * The events in `[fromSeq, throughSeq)` as quoted historical data, keeping the most recent `limit` characters of the
  * record; empty when nothing before the boundary is worth carrying.
  */
 export function branchRecord(events: readonly SessionEvent[], throughSeq: number, limit: number, options?: { fromSeq?: number; reason?: 'branch' | 'switch'; handoff?: string; handoffThrough?: number }): string {
-  const minSeq = options?.fromSeq ?? 0;
+  // An edited handoff replaces the prefix, including when the target is an existing draft.
+  const minSeq = Math.max(options?.fromSeq ?? 0, options?.handoff !== undefined ? options.handoffThrough ?? throughSeq : 0);
   let entries: Array<{ seq: number; text: string }> = [];
   let replying = false;
   for (const event of events) {
     if (event.seq < minSeq) continue;
     if (event.seq >= throughSeq) break;
-    if (event.type === 'user/message' && event.data.source.kind === 'dsh-harness-provider'
-      && ['对话已回滚', '对话已恢复', '消息已编辑', '文件与对话已恢复'].includes(event.data.source.summary)) {
-      const fromSeq = event.data.source.rewindFromSeq;
-      // Older notices have no boundary; dropping the earlier record avoids reviving an undone request.
-      entries = typeof fromSeq === 'number' ? entries.filter(entry => entry.seq < fromSeq) : [];
+    const fromSeq = rewindBoundary(event);
+    if (fromSeq !== undefined) {
+      entries = entries.filter(entry => entry.seq < fromSeq);
       replying = false;
       continue;
     }
@@ -38,19 +44,15 @@ export function branchRecord(events: readonly SessionEvent[], throughSeq: number
       }
     }
   }
-  if (!entries.length) return '';
   let record = entries.map(entry => entry.text).join('\n\n');
   const dropped = record.length - limit;
   if (dropped > 0) record = `（较早的 ${dropped} 个字符已省略）\n…${record.slice(dropped)}`;
-  return record;
+  return [options?.handoff, record].filter(Boolean).join('\n\n');
 }
 
-/** An edited handoff stands in for the records before `handoffThrough`; what came after it is carried as recorded. */
 export function branchTranscript(...args: Parameters<typeof branchRecord>): string {
-  const [events, throughSeq, limit, options] = args;
-  const record = options?.handoff !== undefined
-    ? [options.handoff, branchRecord(events, throughSeq, limit, { ...options, fromSeq: Math.max(options.handoffThrough ?? throughSeq, options.fromSeq ?? 0) })].filter(Boolean).join('\n\n')
-    : branchRecord(...args);
+  const options = args[3];
+  const record = branchRecord(...args);
   if (!record) return '';
   const tag = options?.reason === 'switch' ? '切换 Harness 前的对话记录' : '分支前的对话记录';
   return `\n\n[${tag}，由宿主提供]

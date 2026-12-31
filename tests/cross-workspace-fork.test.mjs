@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { execFileSync } from 'node:child_process';
+import { promisify } from 'node:util';
+import { delegationInstructions } from '../dist/delegation.js';
+import { execFile, execFileSync } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -87,6 +89,23 @@ test('后端 harness.fork 支持跨工作区、仅带本轮上下文、切换 Ha
 
   const ctx = new Context();
   ctx.provide('typert', { register: () => () => {} });
+  const records = [], observed = [];
+  let disposed = 0;
+  const user = (text, kind = 'user') => ({ type: 'user/message', data: { source: { kind }, content: [{ type: 'text', text }] } });
+  const answer = text => ({ type: 'assistant/message', data: { message: { content: [
+    { type: 'reasoning', text: '内部推理' }, { type: 'tool-call', name: '工具' }, { type: 'text', text },
+  ] } } });
+  ctx.provide('sessionQuery', {
+    async listSessions() { return records; },
+    async observeSession(id) {
+      observed.push(id);
+      return { inheritedEventCount: 2, [Symbol.dispose]() { disposed++; },
+        events: [user('继承'), answer('继承'), user('通知', 'dsh-harness-provider'), user('问题'),
+          answer('回答'), user('旧问题'), answer('旧回答'),
+          { type: 'user/message', data: { source: { kind: 'dsh-harness-provider', form: 'notice', summary: '消息已编辑', rewindFromSeq: 5 } } },
+          { type: 'tool/result' }, user('追问'), answer('补充')].map((event, seq) => ({ ...event, seq })) };
+    },
+  });
   ctx.provide('workspaceRegistry', { list: () => [wsA, wsB] });
   ctx.provide('sessions', { flush: async () => {} });
   ctx.provide('workingDirectory', {
@@ -156,6 +175,13 @@ test('后端 harness.fork 支持跨工作区、仅带本轮上下文、切换 Ha
       nativeRef: { harnessId: 'codex', nativeSessionId: 'native-1', formatVersion: 1 },
       turns: [{ turn: 1, key: 'k1' }, { turn: 2, key: 'k2' }],
     });
+
+    const context = (atSeq, scope) => service.forkContext({ sessionId: 'src-1', atSeq, scope });
+    assert.equal(await context(3, 'all'), '用户：\n第一轮问题\n\n助手：\n第一轮回答');
+    assert.equal(await context(7, 'turn'), '用户：\n第二轮问题\n\n助手：\n第二轮回答');
+    assert.match(await context(7, 'all'), /第一轮回答[\s\S]+第二轮回答/);
+    await assert.rejects(context(99, 'all'), /轮次/);
+    assert.equal(agents.size, 1);
 
     // 1. 跨工作区 + 全部上下文 + 切换 Harness (codex -> claude-code)
     const cross = await service.fork({
@@ -275,6 +301,26 @@ test('后端 harness.fork 支持跨工作区、仅带本轮上下文、切换 Ha
     assert.equal(locked.carry.throughSeq, 8);
     await assert.rejects(service.fork({ sessionId: side.sessionId, atSeq: 7 }), /只读/);
 
+    // 通过会话命令查询直属旁聊，排除另一主会话创建的旁聊。
+    const env = await service.delegation.environment('src-1');
+    const cli = async input => JSON.parse((await promisify(execFile)(process.execPath,
+      [resolve('dist/delegate-cli.mjs'), 'side-chats', JSON.stringify(input)], { env: { ...process.env, ...env } })).stdout);
+    assert.deepEqual(await cli({}), []);
+    for (const id of [side.sessionId, discussion.sessionId, 'src-1', 'other']) {
+      records.push({ header: { id, isSeeded: true, createdAt: records.length } });
+    }
+    assert.deepEqual((await cli({})).map(item => item.id), [side.sessionId]);
+    for (const input of [{ id: discussion.sessionId }, { id: 'src-1' }, { id: 'other' }, { id: side.sessionId, sessionId: 'other' }])
+      await assert.rejects(cli(input), error => Boolean(JSON.parse(error.stdout).error));
+    assert.deepEqual(observed, []);
+    assert.deepEqual(await cli({ id: side.sessionId }), [
+      { role: 'user', text: '问题' }, { role: 'assistant', text: '回答' },
+      { role: 'user', text: '追问' }, { role: 'assistant', text: '补充' },
+    ]);
+    assert.deepEqual(observed, [side.sessionId]);
+    assert.equal(disposed, 1);
+    assert.match(delegationInstructions(), /仅当用户明确要求.*旁聊.*side-chats/);
+
     // 首轮仍在回复时，从选段发起的旁聊只在副本中结束继承的轮次。
     const streaming = makeFakeAgent('streaming', wsAPath, sourceEvents.slice(0, 3));
     streaming.status = 'running';
@@ -297,8 +343,12 @@ test('后端 harness.fork 支持跨工作区、仅带本轮上下文、切换 Ha
       carry: { handoff: '交接摘要', reason: 'switch', throughSeq: 4 },
       turns: [{ turn: 2, key: 'k2' }],
     });
+    assert.equal(await context(7, 'all'), '交接摘要\n\n用户：\n第二轮问题\n\n助手：\n第二轮回答');
+    assert.match(await context(2, 'all'), /第一轮问题/);
     const handedSide = await service.bindings.readDelegated((await service.fork({ sessionId: 'src-1', atSeq: 7, sideChat: true, harness: 'claude-code' })).sessionId);
     assert.deepEqual(handedSide.carry, { throughSeq: 8, handoff: '交接摘要', handoffThrough: 4 });
+    records.push({ header: { id: handedSide.sessionId, isSeeded: true, createdAt: 10 } });
+    assert.deepEqual((await cli({})).map(item => item.id), [side.sessionId, handedSide.sessionId]);
     const handedRecord = branchTranscript(sourceEvents, handedSide.carry.throughSeq, 40000, handedSide.carry);
     assert.match(handedRecord, /交接摘要/);
     assert.match(handedRecord, /第二轮回答/);
@@ -368,6 +418,7 @@ test('真实宿主全栈（SQLite 持久化 + WorkspaceRegistry + AgentLoop + �
     await ctx.plugin(SessionStore);
     await ctx.plugin(SessionProjectionRegistry);
     await ctx.plugin(sqlitePersistence, { root: join(rootDir, 'sessions') });
+    await ctx.plugin((await import('@deepseek-ai/dsh-session-query')).default);
     await ctx.plugin(AgentRegistry);
     await ctx.plugin(AgentLoop, {});
     await ctx.plugin(WorkspaceRegistry, {});
@@ -448,6 +499,14 @@ test('真实宿主全栈（SQLite 持久化 + WorkspaceRegistry + AgentLoop + �
     assert.deepEqual(targets.filter(item => item.mainPath).map(item => [item.id, item.mainPath]), [[linked.id, wsADir]]);
     assert.ok(targets.some(item => item.id === ordinary.id && !item.mainPath));
 
+    const side = await service.fork({ sessionId: srcId, atSeq: 11, scope: 'turn', sideChat: true, harness: 'codex' });
+    assert.deepEqual((await service.sideChats(srcId, {})).map(item => item.id), [side.sessionId]);
+    assert.deepEqual(await service.sideChats(srcId, { id: side.sessionId }), []);
+    const sideSession = ctx.agents.get(side.sessionId).session;
+    sideSession.append('user/message', createUserMessage({ content: [{ type: 'text', text: '旁聊问题' }], source: { kind: 'user' } }), { surfaceOp: 'append' });
+    await ctx.sessions.flush(sideSession);
+    assert.deepEqual(await service.sideChats(srcId, { id: side.sessionId }), [{ role: 'user', text: '旁聊问题' }]);
+
     const resCodex = await service.fork({ sessionId: srcId, atSeq: 11, workspaceId: wsB.id, scope: 'turn', harness: 'codex' });
     assert.ok(wsB.sessionIds.includes(resCodex.sessionId));
     assert.ok(!wsA.sessionIds.includes(resCodex.sessionId));
@@ -486,6 +545,27 @@ test('前端 ForkDialogOverlay 与 wrapTurnTailRenderers 交互正常并产出�
       contents: await readFile('src/client.tsx', 'utf8') + `
 import { createRoot } from 'react-dom/client';
 window.forkCalls = [];
+window.draft = '已有草稿';
+window.releases = 0;
+const host = {
+  sessions: {
+    list: { getSnapshot: () => ({ byId: {
+      'src-1': { displayTitle: '本会话' }, other: { displayTitle: '接口迁移方案' },
+      long: { displayTitle: 'Review the migration plan and verify compatibility with existing production integrations' },
+      archived: { displayTitle: '已归档' }, child: { displayTitle: '子任务', origin: 'subagent' },
+    } }) },
+    retain: id => ({ binding: { id }, release: () => window.releases++ }),
+  },
+  get: name => name === 'sessions' ? host.sessions : name === 'uiWorkspace' ? { openSession: id => window.openedSessions.push(id) } : name === 'workspaces' ? { list: { getSnapshot: () => ({
+    items: [{ workspaceId: 'ws-polish', sessionIds: ['long'] }, { workspaceId: 'ws-provider', sessionIds: ['src-1','other','archived','child'] }],
+    archivedSessionIds: window.removed ? ['archived','other'] : ['archived'],
+  }) } } : { input: { requestDraftInitialization(binding, options) {
+    window.append = { id: binding.id, ...options };
+    if (window.blocked) return 'blocked';
+    window.draft += options.prompt;
+    return 'applied';
+  } } },
+};
 window.openedSessions = [];
 let emit, latest = null;
 const subscribe = fn => { emit = fn; if (latest !== null) fn(latest); return () => { emit = null; }; };
@@ -564,6 +644,11 @@ function App() {
         ...item, current: item.id === 'ws-ignore',
         title: item.id === 'ws-ignore' ? 'A long custom workspace name to test wrapping-123456789abc' : item.title,
       })) : workspaces}
+      targets={(workspaceId, source) => forkTargets(host, workspaceId, source)}
+      appendDraft={async (workspaceId, id, request) => {
+        window.request = request;
+        appendForkDraft(host, workspaceId, id, request.sessionId, '第二轮问答');
+      }}
       fork={async payload => { (window as any).forkCalls.push(payload); return { sessionId: 'child-99' }; }}
       openSession={id => (window as any).openedSessions.push(id)}
       t={t as any}
@@ -658,9 +743,38 @@ createRoot(root).render(<App />);
 
     // Click wrapped host branch button -> opens ForkDialogOverlay
     await page.locator('#host-branch-btn').click();
-    const dialog = page.getByRole('dialog', { name: '在新对话中分支' });
+    const dialog = page.getByRole('dialog', { name: '会话分支' });
     await expect(dialog).toBeVisible();
 
+    const session = dialog.getByRole('button', { name: '目标会话' });
+    await expect(session).toContainText('新建会话');
+    await session.click();
+    assert.deepEqual(await page.getByRole('menuitemradio').locator('.hp-option-name').allTextContents(), ['新建会话', '接口迁移方案']);
+    await page.getByRole('menuitemradio', { name: '接口迁移方案' }).click();
+    await expect(dialog.getByText('选择 Harness')).toHaveCount(0);
+    await dialog.getByRole('button', { name: '仅当前轮次' }).click();
+    await dialog.screenshot({ path: '.cache/acceptance/fork-existing.png' });
+    const append = dialog.getByRole('button', { name: '追加到草稿' });
+    await page.evaluate(() => { window.blocked = true; });
+    await append.click();
+    await expect(dialog.getByRole('alert')).toBeVisible();
+    assert.equal(await page.evaluate(() => window.draft), '已有草稿');
+    await page.evaluate(() => { window.blocked = false; });
+    await append.click();
+    await expect(dialog).toBeHidden();
+    assert.deepEqual(await page.evaluate(() => [window.request, window.append, window.draft, window.releases, window.openedSessions, window.forkCalls]),
+      [{ sessionId: 'src-1', atSeq: 7, scope: 'turn' }, { id: 'other', prompt: '第二轮问答', whenDraftExists: 'append' }, '已有草稿第二轮问答', 2, ['other'], []]);
+    await page.evaluate(() => { window.openedSessions = []; });
+    await page.locator('#host-branch-btn').click();
+    await expect(session).toContainText('新建会话');
+    await dialog.screenshot({ path: '.cache/acceptance/fork-new.png' });
+
+    await session.click();
+    await page.getByRole('menuitemradio', { name: '接口迁移方案' }).click();
+    await dialog.getByRole('checkbox').check();
+    await expect(session).toHaveCount(0);
+    await dialog.getByRole('checkbox').uncheck();
+    await expect(session).toContainText('新建会话');
     // Verify defaults: custom dropdown (no native <select>), current workspace, all context, current harness (Codex)
     await expect(dialog.locator('select')).toHaveCount(0);
     const wsTrigger = dialog.getByRole('button', { name: '目标工作区' });
@@ -696,6 +810,14 @@ createRoot(root).render(<App />);
     await expect(wsMenu).toBeHidden();
     await expect(dialog).toBeVisible();
 
+    await session.click();
+    await page.getByRole('menuitemradio', { name: '接口迁移方案' }).click();
+    await page.evaluate(() => { window.removed = true; });
+    await append.click();
+    await expect(dialog.getByRole('alert')).toBeVisible();
+    assert.equal(await page.evaluate(() => window.releases), 2);
+    await expect(session).toContainText('接口迁移方案');
+    await page.evaluate(() => { window.removed = false; });
     // Switch to another workspace via custom menu, single-turn context, and Claude Code
     await wsTrigger.click();
     await expect(wsMenu).toBeVisible();
@@ -703,6 +825,7 @@ createRoot(root).render(<App />);
     await polish.hover();
     await page.screenshot({ path: '.cache/acceptance/fork-workspaces-mobile.png' });
     await polish.click();
+    await expect(session).toContainText('新建会话');
     await expect(wsMenu).toBeHidden();
     await expect(wsTrigger).toContainText('dsh-superagent / polish-panel-display');
     await expect(dialog.getByText('~/AIProjects/dsh-superagent-worktrees/polish-panel-display-abc8ee27abdd')).toBeVisible();
@@ -737,7 +860,7 @@ createRoot(root).render(<App />);
 
     // Current linked checkout, custom title, English and a narrow light surface.
     await page.evaluate(() => { window.english = true; });
-    await page.addStyleTag({ content: 'body { --dsw-specific-menu:#fff;--dsw-specific-input-major:#f4f4f6;--dsw-alias-label-primary:#18181c;--dsw-alias-label-secondary:#575760;--dsw-alias-label-tertiary:#676771;--dsw-alias-border-l2:#d6d6de;--dsw-alias-interactive-bg-hover:#eeeef2 }' });
+    await page.addStyleTag({ content: 'body { --dsw-specific-bubble:#fff;--dsw-specific-menu:#fff;--dsw-specific-input-major:#f4f4f6;--dsw-alias-label-primary:#18181c;--dsw-alias-label-secondary:#575760;--dsw-alias-label-tertiary:#676771;--dsw-alias-border-l2:#d6d6de;--dsw-alias-interactive-bg-hover:#eeeef2 }' });
     await page.locator('#host-branch-btn').click();
     const target = page.getByRole('button', { name: 'Target workspace' });
     await expect(target).toContainText('dsh-git-sidebar / A long custom workspace name to test wrapping-123456789abc (Current)');
@@ -749,6 +872,17 @@ createRoot(root).render(<App />);
     for (const label of [target.locator('.hp-dispatch-select-label'), menu.locator('[aria-checked=true] .hp-option-name')]) {
       assert.ok(await label.evaluate(el => el.scrollWidth <= el.clientWidth), '选中名称及当前标记不应被截断');
     }
+    await menu.getByRole('menuitemradio', { name: /polish-panel-display/ }).click();
+    const mobileTarget = page.getByRole('button', { name: 'Target conversation' });
+    await mobileTarget.click();
+    await page.getByRole('menuitemradio', { name: /Review the migration plan/ }).click();
+    await expect(mobileTarget).toContainText('production integrations');
+    assert.ok(await mobileTarget.locator('.hp-dispatch-select-label').evaluate(el => el.scrollWidth <= el.clientWidth));
+    await page.getByRole('dialog').screenshot({ path: '.cache/acceptance/fork-existing-mobile.png' });
+    await page.getByRole('button', { name: 'Append to draft' }).click();
+    await expect(page.getByRole('dialog')).toBeHidden();
+    assert.deepEqual(await page.evaluate(() => [window.request.scope, window.append.id, window.openedSessions, window.forkCalls.length]),
+      ['all', 'long', ['child-99','long'], 1]);
   } finally {
     await browser.close();
   }

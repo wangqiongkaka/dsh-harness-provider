@@ -72,6 +72,7 @@ type Api = {
   select(request: {sessionId: string; harness: State['harness']; handoff?: { seq: number; text: string }}): Promise<RemoteResult<State>>;
   models(request: {sessionId: string; harness?: Exclude<State['harness'], 'dsh'>; workspaceId?: string}): Promise<RemoteResult<Models>>;
   workspaces(request: {sessionId: string; includeWorktrees?: boolean}): Promise<RemoteResult<Workspaces>>;
+  forkContext(request: ForkContext): Promise<RemoteResult<string>>;
   fork?(request: {sideChat?: boolean; sessionId: string; atSeq?: number; workspaceId?: string; scope?: 'all' | 'turn'; harness?: State['harness']}): Promise<RemoteResult<{sessionId: string}>>;
   loginWorkbuddy(request: {sessionId: string}): Promise<RemoteResult<null>>;
   selectModel(request: {sessionId: string; model: string}): Promise<RemoteResult<State>>;
@@ -172,7 +173,8 @@ const zh = {
   dispatchConfirmDefault: '使用后台默认', dispatchConfirmDefaultWith: '使用默认 · {value}', dispatchConfirmDirectory: '工作目录',
   dispatchConfirmShared: '共用当前目录', dispatchConfirmWorktree: '使用独立 worktree', dispatchConfirmWorktreeHint: '独立 worktree 隔离修改，每轮结束后询问是否合并',
   dispatchConfirmHint: '已按后台默认配置预选，可直接确认或修改后派出', dispatchConfirmSubmit: '确认派出', dispatchConfirmSubmitting: '正在派出…', dispatchConfirmLoadingModels: '正在加载该 Harness 选项…',
-  forkDialogTitle: '在新对话中分支', forkDialogWorkspace: '目标工作区', forkDialogCurrent: '当前',
+  forkDialogTitle: '会话分支', forkTarget: '目标会话', forkNew: '新建会话', forkAppend: '追加到草稿', forkAppending: '正在追加…',
+  forkAppendHint: '将所选上下文追加到目标会话的草稿，不会自动发送。', forkDialogWorkspace: '目标工作区', forkDialogCurrent: '当前',
   flow_flows: '工作流', flow_flowName: '名称', flow_flowSteps: '每行一个步骤，行首加 ? 表示执行前审批', flow_manual: '手动', flow_daily: '每天（主机时间）', flow_completed: '本会话完成', flow_testFailed: '测试命令失败', flow_flowSave: '保存工作流', flow_flowRefresh: '刷新', flow_run: '执行', flow_approve: '批准此步骤', flow_retryStep: '重试此步骤', flow_pause: '停止后续步骤', flow_resume: '恢复触发', flow_removeFlow: '移除', flow_confirmRemove: '确定移除该工作流？', flow_ready: '待执行', flow_approval: '待审批', flow_queued: '排队中', flow_paused: '已暂停', flow_done: '已完成', flow_failed: '失败，重试前请核对执行结果', flow_running: '执行中', flow_flowWarning: '沿用本会话权限，自动触发会消耗额度。暂停不打断正在执行的轮次。',
   pickElement: '点选页面元素', restrictedPage: '页面受限，可补充选区文字，或在聊天输入框粘贴截图。', copyClip: '复制局部截图', clipCopied: '已复制，可粘贴到聊天',
   excerptSource: '补充来源（如 src/app.ts:12–18 或终端命令）',
@@ -274,7 +276,8 @@ const en: Record<keyof typeof zh,string> = {
   dispatchConfirmDefault:'Use configured default', dispatchConfirmDefaultWith:'Default · {value}', dispatchConfirmDirectory:'Working directory',
   dispatchConfirmShared:'Shared directory', dispatchConfirmWorktree:'Isolated worktree', dispatchConfirmWorktreeHint:'Changes stay isolated and prompt to merge after each turn',
   dispatchConfirmHint:'Prefilled with backend defaults; confirm as is or customize before dispatching', dispatchConfirmSubmit:'Dispatch', dispatchConfirmSubmitting:'Dispatching…', dispatchConfirmLoadingModels:'Loading Harness options…',
-  forkDialogTitle:'Branch into new conversation', forkDialogWorkspace:'Target workspace', forkDialogCurrent:'Current',
+  forkDialogTitle:'Branch conversation', forkTarget:'Target conversation', forkNew:'New conversation', forkAppend:'Append to draft', forkAppending:'Appending…',
+  forkAppendHint:'Append the selected context to the target draft without sending it.', forkDialogWorkspace:'Target workspace', forkDialogCurrent:'Current',
   flow_flows: 'Workflows', flow_flowName: 'Name', flow_flowSteps: 'One step per line. Prefix with ? to require approval.', flow_manual: 'Manual', flow_daily: 'Daily (host time)', flow_completed: 'Session completed', flow_testFailed: 'Test command failed', flow_flowSave: 'Save workflow', flow_flowRefresh: 'Refresh', flow_run: 'Run', flow_approve: 'Approve step', flow_retryStep: 'Retry step', flow_pause: 'Stop next steps', flow_resume: 'Resume trigger', flow_removeFlow: 'Remove', flow_confirmRemove: 'Remove this workflow?', flow_ready: 'Ready', flow_approval: 'Approval required', flow_queued: 'Queued', flow_paused: 'Paused', flow_done: 'Done', flow_failed: 'Failed. Check results before retrying.', flow_running: 'Running', flow_flowWarning: 'Uses this session’s permissions. Automation consumes quota. Pausing does not interrupt a running turn.',
   pickElement: 'Pick page element', restrictedPage: 'Restricted page. Add selected text or paste a screenshot into chat.', copyClip: 'Copy screenshot', clipCopied: 'Copied. Paste into chat.',
   excerptSource: 'Add a source (file:lines or terminal command)',
@@ -1226,9 +1229,10 @@ function forkWorkspaceOptions(items: Workspaces, t: T): ModalSelectOption[] {
   });
 }
 /** Modal dropdown using the project's `.hp-menu` + `Option` surface, portaled above the modal so long lists never clip. */
-function ModalSelect({ value, fallbackLabel, options, label, disabled = false, onChange }: {
+function ModalSelect({ value, fallbackLabel, options, label, disabled = false, onChange, wrap }: {
   value: string;
   fallbackLabel?: string;
+  wrap?: boolean;
   options: ModalSelectOption[];
   label: string;
   disabled?: boolean;
@@ -1329,7 +1333,7 @@ function ModalSelect({ value, fallbackLabel, options, label, disabled = false, o
   };
 
   return <div className="hp-dispatch-select-wrap">
-    <button ref={triggerRef} type="button" className={workspaceMenu ? 'hp-dispatch-select hp-fork-select' : 'hp-dispatch-select'}
+    <button ref={triggerRef} type="button" className={workspaceMenu || wrap ? 'hp-dispatch-select hp-fork-select' : 'hp-dispatch-select'}
       title={selected?.workspace?.path} aria-description={workspaceMenu ? selected?.label : undefined} aria-label={label} aria-haspopup="menu" aria-expanded={open}
       disabled={disabled} onClick={() => setOpen(v => !v)}
       onKeyDown={event => {
@@ -1349,7 +1353,7 @@ function ModalSelect({ value, fallbackLabel, options, label, disabled = false, o
       {options.map(({ value: id, icon, label, hint, workspace }) => <Fragment key={id}>
         {workspace?.heading && <div className="hp-fork-heading" role="presentation"><FolderIcon />{workspace.heading}</div>}
         <Option icon={workspace ? (workspace.child ? <WorktreeIcon /> : <FolderIcon />) : icon}
-          title={workspace?.path} className={workspace && (workspace.child ? 'hp-fork-child' : 'hp-fork-project')}
+          title={workspace?.path} className={wrap ? 'hp-fork-target' : workspace && (workspace.child ? 'hp-fork-child' : 'hp-fork-project')}
           label={workspace?.name ?? label} ariaLabel={workspace?.child ? label : undefined} hint={hint} selected={id === value}
           onClick={() => { close(); if (id !== value) onChange(id); }} />
       </Fragment>)}
@@ -1566,7 +1570,42 @@ export type ForkDialogRequest = {
   atSeq: number;
   fallbackForkAt?: (seq: number) => void;
 };
+type ForkContext = Pick<ForkDialogRequest, 'sessionId' | 'atSeq'> & { scope: 'all' | 'turn' };
+
+function forkTargets(ctx: Context, workspaceId: string, source: string): ModalSelectOption[] {
+  const list = ctx.get('workspaces')?.list.getSnapshot();
+  const workspace = list?.items.find(item => item.workspaceId === workspaceId);
+  if (!list || !workspace) return [];
+  const sessions = ctx.get('sessions');
+  if (!sessions) return [];
+  const { byId } = sessions.list.getSnapshot();
+  const archived = new Set(list.archivedSessionIds);
+  return workspace.sessionIds.flatMap(id => {
+    const session = byId[id];
+    if (id === source || !session || session.blank || session.origin === 'subagent' || session.origin === 'side' || archived.has(id)) return [];
+    return [{ value: id, label: session.displayTitle }];
+  });
+}
+
+function appendForkDraft(ctx: Context, workspaceId: string, id: string, source: string, prompt: string) {
+  if (!prompt.trim()) throw new Error('所选范围没有可追加的对话内容');
+  if (!forkTargets(ctx, workspaceId, source).some(item => item.value === id)) throw new Error('目标会话已不可用，请重新选择');
+  const input = ctx.get('conversation')?.input;
+  if (!input?.requestDraftInitialization) throw new Error('当前窗口不支持追加草稿');
+  const workspace = ctx.get('uiWorkspace') as UiWorkspace | undefined;
+  const sessions = ctx.get('sessions');
+  if (!workspace || !sessions) throw new Error('当前窗口无法打开目标会话');
+  const ref = sessions.retain(id as SessionId, { source: 'workspaceOperation', facets: { conversation: true }, connection: false });
+  try {
+    if (input.requestDraftInitialization(ref.binding, { prompt, whenDraftExists: 'append' }) !== 'applied')
+      throw new Error('目标草稿暂时无法编辑，请稍后重试');
+    workspace.openSession(id as SessionId);
+  } finally { ref.release(); }
+}
+
 export type ForkDialogInjected = {
+  targets: (workspaceId: string, source: string) => ModalSelectOption[];
+  appendDraft: (workspaceId: string, id: string, request: ForkContext) => Promise<void>;
   subscribe: (listener: (request: ForkDialogRequest | null) => void) => () => void;
   close: () => void;
   loadState: (sessionId: string) => Promise<State>;
@@ -1575,11 +1614,13 @@ export type ForkDialogInjected = {
   openSession: (sessionId: string) => void;
 };
 
-export function ForkDialogOverlay({ subscribe, close, loadState, loadWorkspaces, fork, openSession, t }: PropsLocale<'harness'> & InjectFace<ForkDialogInjected>) {
+export function ForkDialogOverlay({ subscribe, close, loadState, loadWorkspaces, targets, appendDraft, fork, openSession, t }: PropsLocale<'harness'> & InjectFace<ForkDialogInjected>) {
   const [req, setReq] = useState<ForkDialogRequest | null>(null);
   const [state, setState] = useState<State | null>(null);
   const [workspaces, setWorkspaces] = useState<Workspaces>([]);
   const [workspaceId, setWorkspaceId] = useState('');
+  const [targetOptions, setTargetOptions] = useState<ModalSelectOption[]>([]);
+  const [targetId, setTargetId] = useState('');
   const [sideChat, setSideChat] = useState(false);
   const [scope, setScope] = useState<'all' | 'turn'>('all');
   const [harness, setHarness] = useState<State['harness']>('dsh');
@@ -1593,6 +1634,7 @@ export function ForkDialogOverlay({ subscribe, close, loadState, loadWorkspaces,
     setBusy(false);
     setScope('all');
     setSideChat(false);
+    setTargetId('');
     if (!next) {
       setState(null);
       setWorkspaces([]);
@@ -1614,14 +1656,16 @@ export function ForkDialogOverlay({ subscribe, close, loadState, loadWorkspaces,
       if (!live) return;
       setState(nextState);
       setWorkspaces(nextWorkspaces);
-      setWorkspaceId(nextWorkspaces.find(w => w.current)?.id ?? nextWorkspaces[0]?.id ?? '');
+      const id = nextWorkspaces.find(w => w.current)?.id ?? nextWorkspaces[0]?.id ?? '';
+      setWorkspaceId(id);
+      setTargetOptions(targets(id, req.sessionId));
       setHarness(nextState.harness);
     }, cause => {
       if (!live) return;
       setError(cause instanceof Error ? cause.message : String(cause));
     }).finally(() => { if (live) setLoading(false); });
     return () => { live = false; };
-  }, [req, loadState, loadWorkspaces]);
+  }, [req, loadState, loadWorkspaces, targets]);
 
   useEffect(() => {
     if (!req) return;
@@ -1646,7 +1690,7 @@ export function ForkDialogOverlay({ subscribe, close, loadState, loadWorkspaces,
   async function submit() {
     if (!req || busy || loading) return;
     const sameWorkspace = !workspaceId || workspaceId === currentWorkspaceId;
-    const unchanged = !sideChat && sameWorkspace && scope === 'all' && harness === currentHarness;
+    const unchanged = !targetId && !sideChat && sameWorkspace && scope === 'all' && harness === currentHarness;
     if (unchanged && req.fallbackForkAt && currentHarness === 'dsh') {
       const { atSeq, fallbackForkAt } = req;
       close();
@@ -1656,6 +1700,11 @@ export function ForkDialogOverlay({ subscribe, close, loadState, loadWorkspaces,
     setBusy(true);
     setError('');
     try {
+      if (targetId) {
+        await appendDraft(workspaceId, targetId, { sessionId: req.sessionId, atSeq: req.atSeq, scope });
+        close();
+        return;
+      }
       const result = await fork({
         sessionId: req.sessionId,
         atSeq: req.atSeq,
@@ -1683,9 +1732,12 @@ export function ForkDialogOverlay({ subscribe, close, loadState, loadWorkspaces,
       </div>
       {harnessOptions.some(item => ['codex', 'claude-code'].includes(item.id)) && <label className="hp-dispatch-label">
         <input type="checkbox" checked={sideChat} disabled={busy || loading} onChange={event => {
+          setTargetId('');
+          setError('');
           setSideChat(event.target.checked);
           if (event.target.checked) {
             setWorkspaceId(currentWorkspaceId);
+            setTargetOptions(targets(currentWorkspaceId, req.sessionId));
             if (!['codex','claude-code'].includes(harness)) setHarness(harnessOptions.find(item => ['codex','claude-code'].includes(item.id))!.id);
           }
         }} /> {t('sideChat')}
@@ -1695,9 +1747,15 @@ export function ForkDialogOverlay({ subscribe, close, loadState, loadWorkspaces,
           <span className="hp-dispatch-label">{t('forkDialogWorkspace')}</span>
           <ModalSelect label={t('forkDialogWorkspace')} disabled={busy || loading} value={workspaceId}
             options={forkWorkspaceOptions(workspaces, t)}
-            onChange={setWorkspaceId} />
+            onChange={id => { setWorkspaceId(id); setTargetOptions(targets(id, req.sessionId)); setTargetId(''); setError(''); }} />
         </div>
         {selectedWorkspace && <div className="hp-dispatch-cwd hp-fork-path" title={selectedWorkspace.path}>{shortPath(selectedWorkspace.path)}</div>}
+      </div>}
+      {!sideChat && selectedWorkspace && <div className="hp-dispatch-field">
+        <span className="hp-dispatch-label">{t('forkTarget')}</span>
+        <ModalSelect wrap label={t('forkTarget')} disabled={busy || loading} value={targetId}
+          options={[{ value: '', label: t('forkNew') }, ...targetOptions]}
+          onChange={id => { setTargetId(id); setError(''); }} />
       </div>}
       <div className="hp-dispatch-section">
         <span className="hp-dispatch-label">{t('forkDialogScope')}</span>
@@ -1707,7 +1765,7 @@ export function ForkDialogOverlay({ subscribe, close, loadState, loadWorkspaces,
         </div>
         <span className="hp-rewind-hint">{scope === 'all' ? t('forkDialogScopeAllHint') : t('forkDialogScopeTurnHint')}</span>
       </div>
-      <div className="hp-dispatch-section">
+      {!targetId && <div className="hp-dispatch-section">
         <span className="hp-dispatch-label">{t('forkDialogHarness')}</span>
         <div className="hp-dispatch-harnesses" role="group" aria-label={t('forkDialogHarness')}>
           {harnessOptions.filter(item => !sideChat || ['codex', 'claude-code'].includes(item.id)).map(item => <button key={item.id} type="button" className="hp-dispatch-pill" disabled={busy || loading}
@@ -1717,16 +1775,16 @@ export function ForkDialogOverlay({ subscribe, close, loadState, loadWorkspaces,
             {item.id === currentHarness && <span className="hp-dispatch-rec">{t('forkDialogCurrent')}</span>}
           </button>)}
         </div>
-      </div>
+      </div>}
       {loading && <div className="hp-rewind-hint" role="status"><span className="hp-spinner" style={{ marginRight: 6, verticalAlign: '-2px' }} aria-hidden />{t('forkDialogLoading')}</div>}
       {error && <p className="hp-edit-error" role="alert">{error}</p>}
       <div className="hp-dispatch-foot">
-        <span className="hp-rewind-hint">{t(sideChat ? 'sideChatHint' : 'forkDialogHint')}</span>
+        <span className="hp-rewind-hint">{t(targetId ? 'forkAppendHint' : sideChat ? 'sideChatHint' : 'forkDialogHint')}</span>
         <div className="hp-edit-bar">
           <button type="button" disabled={busy} onClick={close}>{t('editCancel')}</button>
           <button type="button" className="hp-edit-send" disabled={busy || loading} onClick={() => void submit()}>
             {busy && <span className="hp-spinner" aria-hidden />}
-            {busy ? t('forkDialogSubmitting') : t(sideChat ? 'sideChat' : 'forkDialogSubmit')}
+            {targetId ? t(busy ? 'forkAppending' : 'forkAppend') : busy ? t('forkDialogSubmitting') : t(sideChat ? 'sideChat' : 'forkDialogSubmit')}
           </button>
         </div>
       </div>
@@ -2873,7 +2931,7 @@ ${nativeContextColors}
 .hp-fork-current,.hp-fork-child .hp-option-icon,.hp-fork-child .hp-check,.hp-fork-project .hp-check{color:color-mix(in srgb,var(--dsw-alias-brand-primary,#4D6BFE) 62%,var(--dsw-alias-label-primary))}
 .hp-fork-current{font-size:11.5px;font-weight:400;white-space:nowrap}
 .hp-dispatch-select.hp-fork-select{height:auto;min-height:34px;padding-block:6px}
-.hp-fork-select .hp-dispatch-select-label,.hp-fork-child .hp-option-name,.hp-fork-project .hp-option-name{white-space:normal;overflow-wrap:anywhere}
+.hp-fork-select .hp-dispatch-select-label,.hp-fork-child .hp-option-name,.hp-fork-target .hp-option-name,.hp-fork-project .hp-option-name{white-space:normal;overflow-wrap:anywhere}
 @media(pointer:coarse){.hp-dispatch-select.hp-fork-select{min-height:44px}}
 .hp-dispatch-cwd.hp-fork-path{white-space:normal;overflow-wrap:anywhere;font-family:inherit;color:var(--dsw-alias-label-secondary)}
 .hp-dispatch-seg{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
@@ -4309,6 +4367,11 @@ export async function apply(ctx: Context): Promise<void> {
       close: () => publishForkRequest(null),
       loadState: sessionId => value(scope.remote.harness.state({ sessionId })),
       loadWorkspaces: sessionId => value(scope.remote.harness.workspaces({ sessionId, includeWorktrees: true })),
+      targets: (workspaceId, source) => forkTargets(ctx, workspaceId, source),
+      appendDraft: async (workspaceId, id, request) => {
+        const text = await value(scope.remote.harness.forkContext(request));
+        appendForkDraft(ctx, workspaceId, id, request.sessionId, text);
+      },
       fork: request => value(scope.remote.harness.fork!(request)),
       openSession: sessionId => { (ctx.get('uiWorkspace') as UiWorkspace | undefined)?.openSession(sessionId as SessionId); },
     };

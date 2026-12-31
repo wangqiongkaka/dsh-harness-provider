@@ -56,12 +56,12 @@ import { workingDirectory, workspaceDirectory } from './working-directory.js';
 import { createWorktree, ignoredFiles, isGitRepo, mainWorktreePath, mergeWorktree, reviewWorktree, removeWorktree, worktreeChanged, worktreeContent } from './worktree.js';
 import { Config, defaultSettings, normalizeCustomHarnesses, settingsOf, type SettingsSource } from './settings.js';
 import { applyRestore, previewRestore, repository, restoreDiff, restorePosition, type RestorePlan } from './checkpoints.js';
-import { branchRecord } from './branch-context.js';
+import { branchRecord, rewindBoundary } from './branch-context.js';
 import { limitReset } from './dsh-runner.js';
 import { Workflows } from './workflows.js';
 export { Workflows, nextDaily } from './workflows.js';
 export { flowTemplate } from './remote.js';
-import { overlapSchema, workflowRequest, reviewRequest, continuationRequest, confirmRewindRequest, forkRequest, workspacesRequest, removeSubagentsRequest, rewindDiffRequest, rewindRequest } from './remote.js';
+import { overlapSchema, workflowRequest, reviewRequest, continuationRequest, confirmRewindRequest, forkContextRequest, forkRequest, workspacesRequest, removeSubagentsRequest, rewindDiffRequest, rewindRequest } from './remote.js';
 
 /** Keeps an edited handoff standing in for the records it replaced, while a rebuilt carry still covers all of them. */
 function keepHandoff(previous: Binding['carry'], carry: Binding['carry']): Binding['carry'] {
@@ -240,6 +240,8 @@ function redactCustomHarnessEnv(layer: unknown): unknown {
   return copy;
 }
 
+const textOf = (blocks: readonly { type: string; text?: unknown }[]) => blocks.flatMap(block => block.type === 'text' && typeof block.text === 'string' ? [block.text] : []).join('\n');
+
 /**
  * One DSH child session as a sidebar subagent: its first prompt is the task, its messages, reasoning and tool calls the
  * entries. Timing follows the last turn, which is also what its status describes; `createdAt` is the fallback for a log
@@ -248,7 +250,6 @@ function redactCustomHarnessEnv(layer: unknown): unknown {
 export function nativeSubagent(child: { id: string; parentId: string | null; label?: string | undefined; running: boolean; createdAt?: number | undefined }, events: readonly SessionEvent[]): HarnessSubagent {
   const entries: HarnessSubagent['entries'] = [], tools = new Map<string, Extract<HarnessSubagent['entries'][number], { kind: 'tool' }>>();
   let task: string | null = null, end: string | undefined, started: number | undefined, updated: number | undefined, ended: number | undefined;
-  const textOf = (blocks: readonly { type: string; text?: unknown }[]) => blocks.flatMap(block => block.type === 'text' && typeof block.text === 'string' ? [block.text] : []).join('\n');
   for (const event of events) {
     if (typeof event.time === 'number') updated = event.time;
     if (event.type === 'user/message' && task === null) task = textOf(event.data.content).trim() || null;
@@ -392,6 +393,44 @@ export class HarnessService extends TypertRemoteService {
     });
   }
 
+  private async sideChats(source: string, input: unknown) {
+    const { id } = z.object({ id: z.string().min(1).optional() }).strict().parse(input);
+    const query = this.ctx.get('sessionQuery');
+    if (!query) throw new Error('旁聊查询服务不可用');
+    const direct = async (child: string) => {
+      const binding = await this.bindings.readDelegated(child);
+      const link = binding?.delegation;
+      return link?.discussion && link.parentSessionId === source && link.requestHash === `side:${child}` ? binding : undefined;
+    };
+    if (!id) {
+      const chats = [];
+      for (const { header } of await query.listSessions()) {
+        if (!header.isSeeded) continue;
+        const binding = await direct(header.id);
+        if (binding) chats.push({ id: header.id, harness: binding.harness, createdAt: header.createdAt });
+      }
+      return chats;
+    }
+    if (!await direct(id)) throw new Error('此旁聊不属于当前会话或已不可用');
+    const observation = await query.observeSession(SessionId(id), { projectionMode: 'none' });
+    try {
+      const messages: { seq: number; role: string; text: string }[] = [];
+      for (const event of observation.events.slice(observation.inheritedEventCount)) {
+        const boundary = rewindBoundary(event);
+        if (boundary !== undefined) {
+          while (messages.length && messages.at(-1)!.seq >= boundary) messages.pop();
+        } else if (event.type === 'user/message' && event.data.source.kind === 'user') {
+          const text = textOf(event.data.content);
+          if (text.trim()) messages.push({ seq: event.seq, role: 'user', text });
+        } else if (event.type === 'assistant/message') {
+          const text = textOf(event.data.message.content);
+          if (text.trim()) messages.push({ seq: event.seq, role: 'assistant', text });
+        }
+      }
+      return messages.map(({ role, text }) => ({ role, text }));
+    } finally { observation[Symbol.dispose](); }
+  }
+
   async renameCurrentSession(source: string, input: unknown) {
     const { title } = renameRequest.parse(input);
     if (!await this.bindings.read(source)) throw new Error('当前会话没有 Harness 绑定，无法修改标题');
@@ -443,6 +482,7 @@ export class HarnessService extends TypertRemoteService {
     this.worktrees = resolve(root, 'worktrees');
     this.bindings = new Bindings(root);
     this.delegation = new DelegationBridge((source, method, input) => method === 'team' ? this.team(source, input)
+      : method === 'side-chats' ? this.sideChats(source, input)
       : method === 'rename' ? this.renameCurrentSession(source, input) : method === 'directory' ? this.changeWorkingDirectory(source, input) : this.delegationModels(source));
     this.runner = new DshRunner(ctx, this.bindings, adapters, this.delegation, undefined, () => settings().idleCloseSeconds * 1000, () => settings().branchContextChars, (harness, status) => {
       const previous = this.accountStatuses.get(harness);
@@ -1920,6 +1960,22 @@ export class HarnessService extends TypertRemoteService {
       }
       return read();
     });
+  }
+
+  async forkContext(raw: unknown) {
+    const { sessionId, atSeq, scope } = forkContextRequest.parse(raw);
+    const binding = await this.bindings.read(sessionId);
+    if (binding?.delegation?.discussion) throw new Error('只读会话不能创建分支');
+    const events = (await this.agent(sessionId)).session.snapshotEvents();
+    if (events[atSeq]?.seq !== atSeq) throw new Error('无法定位所选轮次，请重新选择分支位置');
+    const limit = this.settings().branchContextChars;
+    if (scope === 'turn') {
+      const turn = singleTurnEvents(events, atSeq);
+      return branchRecord(turn, turn.length, limit);
+    }
+    const floor = binding ? binding.carry?.fromSeq ?? binding.clearedThroughSeq : (await this.bindings.readNativeSelection(sessionId))?.clearedThroughSeq;
+    const carry = keepHandoff(binding?.carry, { throughSeq: atSeq + 1, fromSeq: floor && floor <= atSeq ? floor : 0 });
+    return branchRecord(events, atSeq + 1, limit, carry);
   }
 
   async handoff(raw: unknown) {
