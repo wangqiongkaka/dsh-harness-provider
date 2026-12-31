@@ -15,9 +15,13 @@ import { workingDirectory } from './working-directory.js';
 
 type Sharing = Pick<Settings, 'shareMcpTools' | 'shareSkills'>;
 export type McpServerSummary = { name: string; tools: string[] };
+export type SharedSkillSummary = Pick<SkillSummary, 'name' | 'description' | 'whenToUse'>;
 
 const MAX_HINT_CHARS = 600;
 const MAX_INLINE_TOOLS = 8;
+const MAX_SKILL_HINT_CHARS = 6_000;
+const MAX_SKILL_DESC_CHARS = 250;
+const MIN_SKILL_DESC_CHARS = 60;
 
 /** Pi publishes /skill:name. Only strip its invocation prefix for comparison with DSH names. */
 export function nativeSkillNames(kind: BuiltinExternalHarness | undefined, skills: readonly HarnessSkill[]) {
@@ -52,12 +56,62 @@ function serverHint(servers: readonly (string | McpServerSummary)[]) {
   return wrap(kept, items.length);
 }
 
-export function sharingInstructions(sharing: Sharing, mcpServers: readonly (string | McpServerSummary)[] = []): string {
+function cleanText(text: string | undefined): string {
+  return (text ?? '').replace(/\s+/g, ' ').trim();
+}
+
+function truncateText(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text;
+  const chars = Array.from(text);
+  return chars.length <= maxChars ? text : chars.slice(0, Math.max(1, maxChars - 1)).join('') + '…';
+}
+
+function skillHint(skills: readonly SharedSkillSummary[]): string {
+  const items = skills.flatMap(skill => {
+    const name = cleanText(skill.name);
+    if (!name) return [];
+    const desc = cleanText(skill.description);
+    const when = cleanText(skill.whenToUse);
+    const combined = desc && when && !desc.includes(when) ? `${desc}（适用：${when}）` : desc || when;
+    return [{ name, desc: combined }];
+  });
+  if (!items.length) return '';
+  const fullHeader = '当前 DSH 可共享技能（任务匹配且无同名原生技能时，直接用 dsh_load_skill 加载正文）：';
+  const render = (cap: number) => `${fullHeader}\n${items.map(({ name, desc }) => desc ? `- ${name}: ${truncateText(desc, cap)}` : `- ${name}`).join('\n')}`;
+  const full = render(MAX_SKILL_DESC_CHARS);
+  if (full.length <= MAX_SKILL_HINT_CHARS) return full;
+
+  const withDescCount = items.filter(item => item.desc).length;
+  const fixedLen = fullHeader.length + items.reduce((sum, item) => sum + 3 + item.name.length + (item.desc ? 2 : 0), 0);
+  const perItem = withDescCount ? Math.floor((MAX_SKILL_HINT_CHARS - fixedLen) / withDescCount) : 0;
+  if (perItem >= MIN_SKILL_DESC_CHARS) {
+    const compressed = render(Math.min(MAX_SKILL_DESC_CHARS, perItem));
+    if (compressed.length <= MAX_SKILL_HINT_CHARS) return compressed;
+  }
+
+  // Keep every skill name even over budget; drop trailing descriptions first (Claude Code style).
+  const partialHeader = '当前 DSH 可共享技能（任务匹配且无同名原生技能时，直接用 dsh_load_skill 加载正文；未附说明项可用 dsh_search_skills 查详情）：';
+  let budgetLeft = MAX_SKILL_HINT_CHARS - partialHeader.length - items.reduce((sum, item) => sum + 3 + item.name.length, 0);
+  const lines = items.map(({ name, desc }) => {
+    if (desc && budgetLeft > 2) {
+      const clipped = truncateText(desc, MIN_SKILL_DESC_CHARS);
+      if (2 + clipped.length <= budgetLeft) {
+        budgetLeft -= 2 + clipped.length;
+        return `- ${name}: ${clipped}`;
+      }
+    }
+    return `- ${name}`;
+  });
+  return `${partialHeader}\n${lines.join('\n')}`;
+}
+
+export function sharingInstructions(sharing: Sharing, mcpServers: readonly (string | McpServerSummary)[] = [], skills: readonly SharedSkillSummary[] = []): string {
   return [
     '\n\n[DSH 共享能力]',
     'dsh-bridge 共享能力会随用户设置变化，以当前工具目录为准。若工具延迟加载，先用当前 Harness 的工具搜索查找该服务或完整工具名。不要调用已移除的工具。',
     sharing.shareMcpTools && `优先使用当前 Harness 的原生 MCP。仅在确认原生工具不存在时才通过 dsh-bridge 查找和调用。原生调用失败或被拒绝时，不自动改用桥接。用 dsh_search_mcp_tools 按关键词搜索（工具名和描述常为英文，可用英文短词或中英混搜，如 "pod logs 日志"；可用 server 或 +必含词 限定范围），唯一命中已含 inputSchema，无需重复取参。已知完整工具名时，直接用 dsh_get_mcp_tool_schema 单条或用 names 批量获取（按需工具会自动加载）。用 dsh_call_mcp_tool 传入完整工具名 name 和 arguments。调用 load_tools 后重新搜索。需要浏览目录时用分页的 dsh_list_mcp_tools。${serverHint(mcpServers)}`,
     sharing.shareSkills && '任务匹配技能或以 /技能名 开头时，优先使用同名原生技能。用 dsh_search_skills 按关键词查找 DSH 技能，只返回摘要。已知技能名时直接用 dsh_load_skill 加载正文。需要浏览目录时用 dsh_list_skills。配套文本用 dsh_read_skill_resource 按相对路径读取。命令和脚本仍须通过当前 Harness 的授权工具执行。',
+    sharing.shareSkills && skillHint(skills),
     '工具或技能不可用时如实告知，不要读取账号凭据或尝试绕过审批。',
     '[/DSH 共享能力]',
   ].filter(Boolean).join('\n');
@@ -182,6 +236,29 @@ export async function sharedMcpServers(ctx: Context, agent: Agent, settings: Set
   try {
     const tools = await resolveHostTools(ctx, agent, signal);
     try { return sharedMcpServerSummaries(tools.list(), settings().excludedSharedMcpServers ?? []); }
+    finally { tools.dispose(); }
+  } catch {
+    return [];
+  }
+}
+
+async function visibleSharedSkills(agent: Agent, signal: AbortSignal, nativeSkills?: ReadonlySet<string>): Promise<SharedSkillSummary[]> {
+  const skills = agent.ctx.get('skills');
+  if (!skills) return [];
+  const wd = workingDirectory(agent), host = wd?.host?.(agent.session);
+  const cwd = host?.cwd ?? wd?.get(agent.session) ?? agent.session.header.cwd;
+  const hostIsOnlyMachine = !!host && agent.ctx.get('execHostPolicy')?.canSwitchHosts(agent.session) === false;
+  const list = await skills.list({ scope: agent, cwd, host: host?.id, hostIsOnlyMachine, signal });
+  return list
+    .filter(item => item.invocation.modelInvocable && !nativeSkills?.has(item.name) && (!hostIsOnlyMachine
+      || !item.resourceBase || item.resourceBase.kind === 'url' || (item.resourceBase.kind === 'directory' && item.resourceBase.host === host?.id)))
+    .map(({ name, description, whenToUse }) => ({ name, description, whenToUse }));
+}
+
+export async function sharedSkills(ctx: Context, agent: Agent, signal: AbortSignal): Promise<SharedSkillSummary[]> {
+  try {
+    const tools = await resolveHostTools(ctx, agent, signal);
+    try { return tools.get('skill') ? await visibleSharedSkills(agent, signal) : []; }
     finally { tools.dispose(); }
   } catch {
     return [];
@@ -478,16 +555,8 @@ export function sharedHandler(ctx: Context, agent: Agent, granted: Sharing, sett
         }
         if (entry.group === 'shareSkills' && !tools.get('skill')) return reply(denied());
         if (entry.name === 'dsh_list_skills' || entry.name === 'dsh_search_skills') {
-          const skills = agent.ctx.get('skills');
-          if (!skills) return reply(denied());
-          const wd = workingDirectory(agent), host = wd?.host?.(agent.session);
-          const cwd = host?.cwd ?? wd?.get(agent.session) ?? agent.session.header.cwd;
-          const hostIsOnlyMachine = !!host && agent.ctx.get('execHostPolicy')?.canSwitchHosts(agent.session) === false;
-          const lookup = { scope: agent, cwd, host: host?.id, hostIsOnlyMachine, signal };
-          const list = await skills.list(lookup);
-          const visible = list.filter(item => item.invocation.modelInvocable && !nativeSkills.has(item.name) && (!hostIsOnlyMachine
-            || !item.resourceBase || item.resourceBase.kind === 'url' || (item.resourceBase.kind === 'directory' && item.resourceBase.host === host?.id)));
-          const summaries = visible.map(({ name, description, whenToUse }) => ({ name, description, whenToUse }));
+          if (!agent.ctx.get('skills')) return reply(denied());
+          const summaries = await visibleSharedSkills(agent, signal, nativeSkills);
           const isSearch = entry.name === 'dsh_search_skills';
           const offset = data.offset ?? 0;
           const limit = data.limit ?? (isSearch ? defaultSearchLimit : defaultListLimit);

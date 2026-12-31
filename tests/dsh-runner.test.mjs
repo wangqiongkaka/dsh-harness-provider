@@ -851,6 +851,8 @@ test('普通会话共享 DSH 工具和技能：按会话授权、动态发现、
       assert.match(input.instructions, /优先使用同名原生技能.*dsh_search_skills.*摘要.*已知.*直接.*dsh_load_skill/);
       assert.match(input.instructions, /dsh-bridge/);
       assert.match(input.instructions, /当前 DSH 可共享的 MCP 服务：demo \([^)]*echo[^)]*masked[^)]*\)/, '工具较少时应在系统说明中列出紧凑工具名线索');
+      assert.match(input.instructions, /当前 DSH 可共享技能[^\n]*\n- demo: 技能摘要（适用：排查服务故障）/, '开局应在系统说明中列出可见共享技能的轻量目录');
+      assert.doesNotMatch(input.instructions, /\bprivate\b/, 'modelInvocable=false 的技能不应进入开局目录');
       assert.doesNotMatch(input.instructions, /技能正文|专用路径/);
       assert.match(first.url, /^http:\/\/127\.0\.0\.1:\d+\/mcp/);
       assert.notEqual(first.headers[0].value, 'Bearer ' + input.environment.DSH_DELEGATE_TOKEN);
@@ -1322,4 +1324,65 @@ test('Adapter 返回 unsupported 拒绝插入时，消息延后到下一轮发�
   assert.match(JSON.stringify(commands[1].input),/teammate done/);
   assert.equal((await bindings.read(id)).pending,undefined,'会话没有暂停');
  }finally{await ctx.fiber.dispose();await rm(root,{recursive:true,force:true});}
+});
+
+test('共享技能清单遵循单条上限与总字符预算：先压缩说明，仍超预算时保留全部技能名并降级尾部，无 skill 工具时不注入', { timeout: 20000 }, async () => {
+  const openWith = async (skills, { withSkillTool = true } = {}) => {
+    const root = await mkdtemp(join(tmpdir(), 'dsh-skill-hint-')), ctx = new Context();
+    const settings = { ...defaultSettings(), shareMcpTools: false, shareSkills: true };
+    const opened = [], adapter = fakeAdapter(opened, {});
+    class Commands extends Service {
+      constructor(c) { super(c, 'sessionController'); }
+      async prompt() {} async fork() {} async selectModel() {} updateQueue() {}
+    }
+    try {
+      for (const plugin of [Llm, Sessions, Projections, Prompt, Tools, Agents, Typert, Commands, Skills]) await ctx.plugin(plugin);
+      ctx.provide('workingDirectory', { get: () => root, ensure: async () => root });
+      ctx.provide('userQuestions', {}); ctx.provide('fileUploads', {});
+      await ctx.plugin(LocalAttachments, { dshHome: root });
+      if (withSkillTool) await ctx.plugin(SkillTool);
+      for (const item of skills) ctx.skills.register(item);
+      await ctx.plugin({ inject, apply(scope) { new HarnessService(scope, root, { codex: adapter }, () => settings); } });
+      await ctx.plugin(Loop, { agents: [] });
+      const id = SessionId('skill-hint');
+      await ctx.harness.bindings.write({ version: 1, sessionId: id, harness: 'codex', cwd: root, locked: true });
+      const { agent } = await ctx.agents.create({ agentOptions: { provider: 'fixture', model: 'fixture' }, sessionId: id, meta: { cwd: root } });
+      agent.followup(createUserMessage({ content: [{ type: 'text', text: 'hi' }], source: { kind: 'user' } }));
+      await agent.whenIdle();
+      return opened.at(-1).instructions;
+    } finally { await ctx.fiber.dispose(); await rm(root, { recursive: true, force: true }); }
+  };
+  const extractBlock = instructions => {
+    const start = instructions.indexOf('当前 DSH 可共享技能');
+    if (start < 0) return '';
+    const end = instructions.indexOf('\n工具或技能不可用时', start);
+    return end < 0 ? instructions.slice(start) : instructions.slice(start, end);
+  };
+  const make = (name, description, whenToUse) => ({ name, provider: 'test', source: 'bundled', description, ...(whenToUse ? { whenToUse } : {}), content: '不应提前泄露的正文' });
+
+  // 1. 单条超长描述与换行会被清洗并截断到单条上限，绝不泄露正文
+  const single = extractBlock(await openWith([make('long-one', '第一行说明\n第二行' + '很'.repeat(300))]));
+  assert.match(single, /- long-one: 第一行说明 第二行很+…/);
+  assert.ok(single.split('\n')[1].length <= 270, '单条说明应被截断在上限内');
+  assert.doesNotMatch(single, /不应提前泄露的正文/);
+
+  // 2. 中量长描述技能（40 个）触发统一压缩：全部保留说明且总长 <= 6000
+  const mediumList = Array.from({ length: 40 }, (_, i) => make(`mid-skill-${String(i).padStart(2, '0')}`, `场景${i}：` + '说'.repeat(220)));
+  const medium = extractBlock(await openWith(mediumList));
+  assert.ok(medium.length > 0 && medium.length <= 6000, `中量清单应控制在 6000 字符内，实际 ${medium.length}`);
+  for (const s of mediumList) assert.match(medium, new RegExp(`- ${s.name}: 场景\\d+：`), `${s.name} 应保留压缩后的说明`);
+
+  // 3. 大量技能（120 个）触发尾部降级 name-only：保留全部技能名，头部带说明、尾部仅名字，总长 <= 6000
+  const manyList = Array.from({ length: 120 }, (_, i) => make(`bulk-skill-${String(i).padStart(3, '0')}`, `批量技能${i}的触发说明` + '字'.repeat(120)));
+  const many = extractBlock(await openWith(manyList));
+  assert.ok(many.length > 0 && many.length <= 6000, `海量清单应控制在 6000 字符内，实际 ${many.length}`);
+  assert.match(many, /dsh_search_skills/);
+  for (const s of manyList) assert.match(many, new RegExp(`^- ${s.name}(?:: |$)` ,'m'), `即使超预算也必须保留技能名 ${s.name}`);
+  assert.match(many, /^- bulk-skill-000: /m, '头部技能应保留精简说明');
+  assert.match(many, /^- bulk-skill-119$/m, '超预算的尾部技能应降级为仅列名称');
+
+  // 4. 宿主未提供 skill 工具时不应注入共享技能目录
+  const noTool = await openWith([make('blocked-skill', '不可见')], { withSkillTool: false });
+  assert.equal(extractBlock(noTool), '');
+  assert.doesNotMatch(noTool, /blocked-skill/);
 });
