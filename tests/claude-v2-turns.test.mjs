@@ -202,3 +202,64 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
   assert.equal(idle?.stopReason, 'end_turn', JSON.stringify(idle));
   assert.equal(calls.at(-1), 'cancelled', JSON.stringify(calls));
 });
+
+test('打包的 claude-agent-acp v2 在参数流式生成阶段不下发残缺 rawInput，参数完整后一次性上报', { timeout: 20000 }, async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'claude-v2-partial-input-')), cli = join(dir, 'claude');
+  const fullSearch = { limit: 10, query: '监控 cpu' };
+  const fullEdit = { file_path: join(dir, 'a.ts'), old_string: 'old', new_string: 'new' };
+  await writeFile(cli, `#!${process.execPath}
+const send = message => process.stdout.write(JSON.stringify(message) + '\\n');
+const base = { session_id: 's', uuid: '00000000-0000-4000-8000-000000000001', parent_tool_use_id: null };
+const stream = event => send({ ...base, type: 'stream_event', event });
+const assistant = (id, content) => send({ ...base, type: 'assistant', uuid: '00000000-0000-4000-8000-00000000000' + id, message: { id: 'm' + id, type: 'message', role: 'assistant', model: 'x', content, stop_reason: null, usage: { input_tokens: 1, output_tokens: 1 } } });
+const user = (id, content) => send({ ...base, type: 'user', uuid: '00000000-0000-4000-8000-00000000001' + id, message: { role: 'user', content } });
+const fullSearch = ${JSON.stringify(fullSearch)};
+const fullEdit = ${JSON.stringify(fullEdit)};
+require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+  const message = JSON.parse(line);
+  if (message.type === 'control_request') return send({ type: 'control_response', response: { subtype: 'success', request_id: message.request_id, response: { commands: [], agents: [], models: [{ value: 'default', displayName: 'Default', description: '' }], account: {}, output_style: 'default', available_output_styles: [] } } });
+  if (message.type !== 'user') return;
+  send({ ...base, type: 'system', subtype: 'init', cwd: process.cwd(), tools: [], mcp_servers: [], model: 'x', permissionMode: 'default', slash_commands: [], apiKeySource: 'none', claude_code_version: '2.1.355', output_style: 'default', agents: [], skills: [], plugins: [] });
+  send({ ...message, session_id: 's', isReplay: true });
+  stream({ type: 'message_start', message: { id: 'm2', type: 'message', role: 'assistant', model: 'x', content: [], stop_reason: null, usage: { input_tokens: 1, output_tokens: 1 } } });
+  stream({ type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: 'tu_search', name: 'mcp__dsh_bridge__dsh_search_mcp_tools', input: {} } });
+  stream({ type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: '{"limit":10,' } });
+  stream({ type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: '"query":"监控 cpu"}' } });
+  stream({ type: 'content_block_stop', index: 0 });
+  stream({ type: 'content_block_start', index: 1, content_block: { type: 'tool_use', id: 'tu_edit', name: 'Edit', input: {} } });
+  stream({ type: 'content_block_delta', index: 1, delta: { type: 'input_json_delta', partial_json: ${JSON.stringify(JSON.stringify({ file_path: fullEdit.file_path }).slice(0, -1) + ',')} } });
+  stream({ type: 'content_block_delta', index: 1, delta: { type: 'input_json_delta', partial_json: '"old_string":"old","new_string":"new"}' } });
+  stream({ type: 'content_block_stop', index: 1 });
+  stream({ type: 'message_stop' });
+  assistant(2, [
+    { type: 'tool_use', id: 'tu_search', name: 'mcp__dsh_bridge__dsh_search_mcp_tools', input: fullSearch },
+    { type: 'tool_use', id: 'tu_edit', name: 'Edit', input: fullEdit },
+  ]);
+  user(2, [
+    { type: 'tool_result', tool_use_id: 'tu_search', content: '搜索结果' },
+    { type: 'tool_result', tool_use_id: 'tu_edit', content: '已修改' },
+  ]);
+  assistant(3, [{ type: 'text', text: 'done' }]);
+  send({ ...base, type: 'result', subtype: 'success', is_error: false, result: 'done', duration_ms: 1, duration_api_ms: 1, num_turns: 1, stop_reason: 'end_turn', total_cost_usd: 0, usage: { input_tokens: 1, output_tokens: 1, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 }, modelUsage: {}, permission_denials: [] });
+  send({ ...base, type: 'system', subtype: 'session_state_changed', state: 'idle' });
+});
+`);
+  await chmod(cli, 0o755);
+  const child = spawn(process.execPath, ['dist/claude-agent-acp.mjs'], { stdio: ['pipe', 'pipe', 'ignore'], env: { ...process.env, CLAUDE_CONFIG_DIR: dir, CLAUDE_CODE_EXECUTABLE: cli, CLAUDE_AGENT_ACP_PROTOCOL: 'v2' } });
+  t.after(async () => { child.kill(); await rm(dir, { recursive: true, force: true }); });
+  const post = (id, method, params) => child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
+  post(1, 'initialize', { protocolVersion: 2, info: { name: 'test', version: '1' }, capabilities: {} });
+  const rawInputs = { tu_search: [], tu_edit: [] };
+  for await (const line of createInterface({ input: child.stdout })) {
+    const message = JSON.parse(line), update = message.params?.update;
+    assert.equal(message.error, undefined, line);
+    if (message.id === 1) post(2, 'session/new', { cwd: dir, mcpServers: [] });
+    if (message.id === 2) post(3, 'session/prompt', { sessionId: message.result.sessionId, prompt: [{ type: 'text', text: 'go' }] });
+    if (update?.sessionUpdate === 'tool_call_update' && update.toolCallId in rawInputs && update.rawInput !== undefined) {
+      rawInputs[update.toolCallId].push(update.rawInput);
+    }
+    if (update?.sessionUpdate === 'state_update' && update.state === 'idle') break;
+  }
+  assert.deepEqual(rawInputs.tu_search, [fullSearch], 'MCP 多参数工具不应收到空对象或残缺 rawInput');
+  assert.deepEqual(rawInputs.tu_edit, [fullEdit], 'Edit 工具不应收到空对象或只有 file_path 的残缺 rawInput');
+});

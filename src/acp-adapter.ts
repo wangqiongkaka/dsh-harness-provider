@@ -2069,7 +2069,8 @@ class AcpSession implements HarnessSession {
             edits.forEach((diff, index) => this.#emitDone(active, diffItem(`${toolCallId}#${index}`, diff), outcome));
             return;
           }
-          if ((this.#profile.kind ?? this.harnessId) === 'workbuddy') {
+          const kind = this.#profile.kind ?? this.harnessId;
+          if (kind === 'workbuddy') {
             // DSH persists the first row's arguments. WorkBuddy marks complete input, including {}.
             if (!ended && merged._meta?.['codebuddy.ai/toolArgumentsComplete'] !== true) {
               // WorkBuddy echoes each input fragment as text alongside its partial rawInput.
@@ -2078,6 +2079,10 @@ class AcpSession implements HarnessSession {
             }
             // A status-only completion without a marker must keep any earlier output.
             if (ended) update = { ...update, content: merged.content ?? undefined, rawOutput: merged.rawOutput };
+          } else if (kind === 'pi') {
+            // pi-acp streams partial arguments (including `{ partialArgs }`) while `pending`;
+            // `tool_execution_start` switches to `in_progress` with the complete args (including `{}`).
+            if (!ended && merged.status === 'pending') return;
           } else {
             // Claude streams Bash input one field at a time; wait for its required description before creating the DSH row.
             if (merged.name === 'Bash' && commandOf(merged.rawInput)
