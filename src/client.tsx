@@ -103,7 +103,7 @@ type Api = {
   confirmRewind(request: {sessionId: string; token: string; mode?: RewindMode}): Promise<RemoteResult<State>>;
 };
 const zh = {
-  workingDirectory: '工作目录', noWorkingDirectory: '未连接工作目录', collapseAllProjects: '折叠所有项目',
+  collapseAllProjects: '折叠所有项目',
   harness: '选择 Harness', model: '选择 Harness 模型', native: 'DSH 原生', defaultModel: '默认模型',
   retry: '重试', locked: '团队队友、旧版委派或受控会话不支持切换 Harness', teammatePermission: '团队队友不支持切换权限，请在设置的派发默认设置中配置', switchBusy: '请先等待当前请求或恢复完成后再切换 Harness',
   recovery: '上次请求结果未确认，已暂停发送以避免重复执行。', loading: '加载中', reloading: '插件正在重载，正在自动恢复…',
@@ -206,7 +206,7 @@ const zh = {
   ...subagentCleanupZh,
 };
 const en: Record<keyof typeof zh,string> = {
-  workingDirectory: 'Working directory', noWorkingDirectory: 'No working directory connected', collapseAllProjects: 'Collapse all projects',
+  collapseAllProjects: 'Collapse all projects',
   harness:'Select Harness', model:'Select Harness model', native:'Native DSH', defaultModel:'Default model',
   retry:'Retry', locked:'Team teammates, legacy delegated sessions, and managed sessions cannot switch Harness.', teammatePermission:'Team teammates cannot switch permission; set it in Dispatch defaults in Settings.', switchBusy:'Wait for the current request or recovery to finish before switching Harness.',
   recovery:'The previous request was not confirmed. Sending is paused to avoid duplicate execution.', loading:'Loading', reloading:'Plugin is reloading, recovering…',
@@ -2740,18 +2740,9 @@ ${nativeContextColors}
 [data-composer-dock]:has(.hp-context)>span[style*="--dsh-context-"]{display:none}
 .hp-panel{position:absolute;bottom:calc(100% + 8px);z-index:100;box-sizing:border-box;width:264px;padding:12px;border:0;border-radius:12px;background:var(--dsw-specific-menu);--dsw-elevation-stroke-color:var(--dsw-alias-border-l1);box-shadow:var(--dsw-elevation-prominent);font-size:12px;line-height:20px;font-weight:400;color:var(--dsw-alias-label-secondary);text-align:left;white-space:normal;cursor:default;-webkit-backdrop-filter:var(--dsw-menu-backdrop-filter);backdrop-filter:var(--dsw-menu-backdrop-filter)}
 .hp-panel-head{display:flex;align-items:center;gap:6px}
-.hp-directory-trigger{display:inline-flex;align-items:center;gap:5px;min-height:28px;padding:3px 7px;border:0;border-radius:6px;background:transparent;color:var(--dsw-alias-label-tertiary);font:inherit;font-size:12px;white-space:nowrap;cursor:pointer}
-.hp-directory-trigger:hover,.hp-directory-trigger:focus-visible,.hp-directory-trigger[aria-expanded=true]{color:var(--dsw-alias-label-primary)}
-.hp-directory-trigger svg{flex:none;width:14px;height:14px}
-@container (max-width:480px){.hp-directory-label{display:none}}
 /* Narrow composer row (the host's 460px cut): the host drops the permission mode's text there and keeps only its glyph;
    keep the text whole, as external Harness sessions show it, and make room by dropping the quota chip's words. */
 @container (max-width:460px){[class*="_modes"]{flex-shrink:0}[class*="_modes"] [class*="_triggerLabel"]{display:block!important}.hp-quota-word{display:none}.hp-root{gap:6px}}
-.hp-panel.hp-directory-panel{--hp-directory-width:min(420px,calc(100vw - 32px));position:fixed;inset:auto;z-index:1100;top:calc(anchor(bottom) + 8px);left:clamp(16px,calc(anchor(right) - var(--hp-directory-width)),calc(100vw - 16px - var(--hp-directory-width)));position-try-fallbacks:--hp-directory-above,--hp-directory-window;width:var(--hp-directory-width);max-height:calc(100dvh - max(16px,var(--dsh-frame-overlay-top,16px)) - 16px);overflow-y:auto}
-.hp-directory-panel[data-hp-menu-surface]{background:transparent}
-@position-try --hp-directory-above{top:auto;bottom:calc(anchor(top) + 8px)}
-@position-try --hp-directory-window{position-area:none;top:max(16px,var(--dsh-frame-overlay-top,16px));left:16px;right:16px;bottom:16px;margin:0;justify-self:safe end;align-self:safe start}
-.hp-directory-path{margin-top:8px;white-space:pre-wrap;overflow-wrap:anywhere;user-select:text}
 .hp-panel-icon{display:inline-flex;color:var(--dsw-alias-label-tertiary)}
 .hp-panel-title{font-weight:500;color:var(--dsw-alias-label-primary)}
 .hp-figure{margin-left:auto;font-weight:500;font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-primary)}
@@ -3840,45 +3831,6 @@ export function SessionTools({ sessionId, workflow, reports, review, handoff, tr
   </>;
 }
 
-function WorkingDirectoryAction({ sessionId, useSessions, loadDirectory, t }: Pick<PropsRuntime<'conversation.session.header.actions'>, 'sessionId' | 'useSessions'> & PropsLocale<'harness'> & {
-  loadDirectory: (id: string) => Promise<string | undefined>;
-}) {
-  const { MenuSurface, useDismissOnOutsidePointer } = require('@deepseek-ai/dsh-client-ui-primitives') as typeof import('@deepseek-ai/dsh-client-ui-primitives');
-  const Surface = MenuSurface ?? 'div';
-  const anchorName = `--hp-directory-${useId().replaceAll(':', '')}`;
-  const anchor = useRef<HTMLButtonElement>(null), panel = useRef<HTMLDivElement>(null);
-  const [open, setOpen] = useState(false);
-  const [resolved, setResolved] = useState<{ id: string; cwd?: string }>();
-  useDismissOnOutsidePointer(anchor, open, setOpen, panel);
-  const summaryCwd = useSessions(state => {
-    const summary = state.byId[sessionId], values = summary?.projectionValues;
-    return values && 'workingDirectory' in values && typeof values.workingDirectory === 'string' ? values.workingDirectory : summary?.cwd;
-  });
-  useEffect(() => {
-    if (!open) return;
-    const dismiss = (event: KeyboardEvent) => { if (event.key === 'Escape') { setOpen(false); anchor.current?.focus(); } };
-    document.addEventListener('keydown', dismiss);
-    return () => document.removeEventListener('keydown', dismiss);
-  }, [open]);
-  useEffect(() => {
-    if (!open) return;
-    let active = true;
-    setResolved(undefined);
-    void loadDirectory(sessionId).then(cwd => { if (active) setResolved({ id: sessionId, cwd }); }, () => {});
-    return () => { active = false; };
-  }, [sessionId, open, loadDirectory, summaryCwd]);
-  const cwd = (resolved?.id === sessionId ? resolved.cwd : undefined) ?? summaryCwd;
-  return <div data-hp-directory-action>
-    <button ref={anchor} type="button" className="hp-directory-trigger" style={{ anchorName }} aria-label={t('workingDirectory')} aria-haspopup="dialog" aria-expanded={open}
-      onClick={() => setOpen(value => !value)}><FolderIcon /><span className="hp-directory-label">{t('workingDirectory')}</span></button>
-    {open && createPortal(<Surface ref={panel} className="hp-panel hp-directory-panel" role="dialog" aria-label={t('workingDirectory')} data-hp-menu-surface={typeof MenuSurface === 'undefined' ? undefined : ''}
-      style={{ positionAnchor: anchorName }}>
-      <div className="hp-panel-head">{t('workingDirectory')}</div>
-      <div className="hp-directory-path">{cwd || t('noWorkingDirectory')}</div>
-    </Surface>, document.body)}
-  </div>;
-}
-
 export async function apply(ctx: Context): Promise<void> {
   const unmount = await ctx.remote.$mount(contribution);
   ctx.effect(() => unmount, 'harness: Remote client');
@@ -4302,10 +4254,6 @@ export async function apply(ctx: Context): Promise<void> {
   // The sidebar's Agent card. The host row menu's own operations (ui-workspace) and the Session Controller rename are
   // read at call time, so a build without them still shows the card and only that action fails.
   ctx.inject(['slots', 'remote.harness'], scope => {
-    scope.effect(() => scope.slots.inject('conversation.session.header.actions', () => scope.slots.register({
-      name: 'conversation.session.header.actions', id: 'harness-working-directory', locale: 'harness',
-      inject: () => ({ loadDirectory: async (sessionId: string) => (await value(scope.remote.harness.harnesses({ sessionIds: [sessionId] })))[sessionId]?.cwd }),
-    }, WorkingDirectoryAction)), 'harness: working directory action');
     const workspace = (): UiWorkspace => {
       const service = ctx.get('uiWorkspace') as UiWorkspace | undefined;
       if (service === undefined) throw new Error('uiWorkspace is not mounted');
