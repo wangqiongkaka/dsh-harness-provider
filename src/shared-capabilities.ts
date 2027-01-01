@@ -109,8 +109,8 @@ export function sharingInstructions(sharing: Sharing, mcpServers: readonly (stri
   return [
     '\n\n[DSH 共享能力]',
     'dsh-bridge 共享能力会随用户设置变化，以当前工具目录为准。若工具延迟加载，先用当前 Harness 的工具搜索查找该服务或完整工具名。不要调用已移除的工具。',
-    sharing.shareMcpTools && `优先使用当前 Harness 的原生 MCP。仅在确认原生工具不存在时才通过 dsh-bridge 查找和调用。原生调用失败或被拒绝时，不自动改用桥接。用 dsh_search_mcp_tools 按关键词搜索（工具名和描述常为英文，可用英文短词或中英混搜，如 "pod logs 日志"；可用 server 或 +必含词 限定范围），唯一命中已含 inputSchema，无需重复取参。已知完整工具名时，直接用 dsh_get_mcp_tool_schema 单条或用 names 批量获取（按需工具会自动加载）。用 dsh_call_mcp_tool 传入完整工具名 name 和 arguments。调用 load_tools 后重新搜索。需要浏览目录时用分页的 dsh_list_mcp_tools。${serverHint(mcpServers)}`,
-    sharing.shareSkills && '任务匹配技能或以 /技能名 开头时，优先使用同名原生技能。用 dsh_search_skills 按关键词查找 DSH 技能，只返回摘要。已知技能名时直接用 dsh_load_skill 加载正文。需要浏览目录时用 dsh_list_skills。配套文本用 dsh_read_skill_resource 按相对路径读取。命令和脚本仍须通过当前 Harness 的授权工具执行。',
+    sharing.shareMcpTools && `优先使用当前 Harness 的原生 MCP。仅在确认原生工具不存在时才通过 dsh-bridge 查找和调用。原生调用失败或被拒绝时，不自动改用桥接。用 dsh_search_mcp_tools 按关键词搜索（工具名和描述常为英文，可用英文短词或中英混搜，如 "pod logs 日志"；可用 server 或 +必含词 限定范围，浏览单个服务时可仅传 server 分页查看），唯一命中已含 inputSchema，无需重复取参。已知完整工具名时，直接用 dsh_get_mcp_tool_schema 单条或用 names 批量获取（按需工具会自动加载）。用 dsh_call_mcp_tool 传入完整工具名 name 和 arguments。调用 load_tools 后重新搜索。${serverHint(mcpServers)}`,
+    sharing.shareSkills && '任务匹配技能或以 /技能名 开头时，优先使用同名原生技能。用 dsh_search_skills 按关键词查找 DSH 技能，只返回摘要。已知技能名时直接用 dsh_load_skill 加载正文。配套文本用 dsh_read_skill_resource 按相对路径读取。命令和脚本仍须通过当前 Harness 的授权工具执行。',
     sharing.shareSkills && skillHint(skills),
     '工具或技能不可用时如实告知，不要读取账号凭据或尝试绕过审批。',
     '[/DSH 共享能力]',
@@ -130,13 +130,12 @@ const nativeInventory = z.array(z.unknown());
 const nativeMeta = z.object({ 'dsh/nativeMcpTools': nativeInventory });
 const invoke = lookup.extend({ arguments: z.record(z.string(), z.unknown()).optional() });
 const defaultSearchLimit = 5;
-const defaultListLimit = 20;
+const maxSearchLimit = 20;
 const paging = z.strictObject({
-  limit: z.number().int().min(1).max(50).optional(),
+  limit: z.number().int().min(1).max(maxSearchLimit).optional(),
   offset: z.number().int().nonnegative().optional(),
 });
 const serverFilter = z.string().trim().min(1).max(128);
-const mcpList = paging.extend({ server: serverFilter.optional() });
 const skillSearch = paging.extend({ query: z.string().trim().min(1).max(512) });
 const mcpSearch = paging.extend({
   query: z.string().trim().min(1).max(512).optional(),
@@ -145,12 +144,10 @@ const mcpSearch = paging.extend({
 const request = z.object({ jsonrpc: z.literal('2.0'), id: z.union([z.string(), z.number().int()]).nullish(), method: z.string(),
   params: z.record(z.string(), z.unknown()).optional() });
 const entries = [
-  { group: 'shareMcpTools', name: 'dsh_list_mcp_tools', description: `分页列出当前会话的 DSH MCP 工具摘要，不含参数定义。默认每页 ${defaultListLimit} 项，可用 server、offset、limit 筛选与翻页。优先按关键词搜索。`, schema: mcpList },
-  { group: 'shareMcpTools', name: 'dsh_search_mcp_tools', description: `按工具名、描述、参数和加载提示进行 BM25 检索。工具名和描述常为英文，可用英文短词或中英混搜（如 "pod logs 日志"）；+词为必含词，也可用 server 限定服务。唯一全命中返回含 inputSchema 的完整定义，其余只返回摘要。默认每页 ${defaultSearchLimit} 项，可用 offset 和 limit 分页。`, schema: mcpSearch },
+  { group: 'shareMcpTools', name: 'dsh_search_mcp_tools', description: `按工具名、描述、参数和加载提示进行 BM25 检索。工具名和描述常为英文，可用英文短词或中英混搜（如 "pod logs 日志"）；+词为必含词，也可用 server 限定服务（仅浏览单个服务时可省略 query）。唯一全命中返回含 inputSchema 的完整定义，其余只返回摘要。默认每页 ${defaultSearchLimit} 项（上限 ${maxSearchLimit}），可用 offset 和 limit 分页。`, schema: mcpSearch },
   { group: 'shareMcpTools', name: 'dsh_get_mcp_tool_schema', description: '按完整工具名 name 或批量 names（最多 10 个）获取 DSH MCP 工具的说明、inputSchema 和加载提示；按需工具会自动加载。', schema: schemaLookup },
   { group: 'shareMcpTools', name: 'dsh_call_mcp_tool', description: '按完整工具名和参数调用 DSH MCP 工具；按需工具会自动加载。加载新工具后重新查询目录。', schema: invoke },
-  { group: 'shareSkills', name: 'dsh_list_skills', description: `分页列出当前会话可加载的 DSH 技能摘要。默认每页 ${defaultListLimit} 项，可用 offset 和 limit 翻页。优先按关键词搜索。`, schema: paging },
-  { group: 'shareSkills', name: 'dsh_search_skills', description: `按技能名、说明和适用场景进行 BM25 检索。支持中英文分词、+必含词和部分命中兜底。只返回摘要，默认每页 ${defaultSearchLimit} 项，可用 offset 和 limit 分页。`, schema: skillSearch },
+  { group: 'shareSkills', name: 'dsh_search_skills', description: `按技能名、说明和适用场景进行 BM25 检索。支持中英文分词、+必含词和部分命中兜底。只返回摘要，默认每页 ${defaultSearchLimit} 项（上限 ${maxSearchLimit}），可用 offset 和 limit 分页。`, schema: skillSearch },
   { group: 'shareSkills', name: 'dsh_load_skill', description: '按名称 name 直接加载指定 DSH 技能的完整指令。', schema: skill },
   { group: 'shareSkills', name: 'dsh_read_skill_resource', description: '读取 DSH 技能本机目录中的资料。path 为相对路径，offset 从第 1 行开始。', schema: resource },
 ] as const;
@@ -545,21 +542,19 @@ export function sharedHandler(ctx: Context, agent: Agent, granted: Sharing, sett
           const name = typeof toolOrName === 'string' ? toolOrName : toolOrName.name;
           return !duplicates.has(name) && !isExcludedMcp(toolOrName, excluded);
         };
-        if (entry.name === 'dsh_list_mcp_tools' || entry.name === 'dsh_search_mcp_tools') {
-          const isSearch = entry.name === 'dsh_search_mcp_tools';
+        if (entry.name === 'dsh_search_mcp_tools') {
           const offset = data.offset ?? 0;
-          const limit = data.limit ?? (isSearch ? defaultSearchLimit : defaultListLimit);
+          const limit = data.limit ?? defaultSearchLimit;
           const list = tools.list().filter(tool => mcpName.safeParse(tool.name).success && allowedMcp(tool) && (!data.server || matchesServerName(tool, data.server)));
-          const result = catalog(list.map(tool => describeTool(tool, native)), { query: data.query, limit, offset, expandUnique: isSearch });
+          const result = catalog(list.map(tool => describeTool(tool, native)), { query: data.query, limit, offset, expandUnique: true });
           return reply(pagedMessage(result.items, result.total, offset, 'dsh_search_mcp_tools'));
         }
         if (entry.group === 'shareSkills' && !tools.get('skill')) return reply(denied());
-        if (entry.name === 'dsh_list_skills' || entry.name === 'dsh_search_skills') {
+        if (entry.name === 'dsh_search_skills') {
           if (!agent.ctx.get('skills')) return reply(denied());
           const summaries = await visibleSharedSkills(agent, signal, nativeSkills);
-          const isSearch = entry.name === 'dsh_search_skills';
           const offset = data.offset ?? 0;
-          const limit = data.limit ?? (isSearch ? defaultSearchLimit : defaultListLimit);
+          const limit = data.limit ?? defaultSearchLimit;
           const result = catalog(summaries, { query: data.query, limit, offset, expandUnique: false });
           return reply(pagedMessage(result.items, result.total, offset, 'dsh_search_skills'));
         }
