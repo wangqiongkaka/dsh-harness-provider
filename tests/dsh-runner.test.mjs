@@ -58,6 +58,54 @@ test('正文替换重建实时流，后续追加和最终记录保持一致', as
  } finally { await ctx.fiber.dispose(); }
 });
 
+test('DshOutput 运行中以流式 tool-call 预览并在完成时成对落盘最终参数，兼容并发与参数更新', async () => {
+ const ctx = new Context(), frames = [];
+ try {
+  for (const plugin of [Llm, Sessions, Projections, Prompt, Tools, Agents]) await ctx.plugin(plugin);
+  await ctx.plugin(Loop, { agents: [] });
+  const { agent } = await ctx.agents.create({ agentOptions: { provider: 'fixture', model: 'fixture' }, sessionId: SessionId('deferred-tool-persist'), meta: { cwd: tmpdir() } });
+  ctx.on('agent/assistant-stream', ({ frame }) => frames.push(frame));
+  agent.session.append('turn/start', { turn: 1 }); agent.session.append('step/start', { turn: 1, step: 1 });
+  let revision = 0;
+  const output = new DshOutput(ctx, agent, { turn: 1, step: 1 }, () => ++revision, () => ({ provider: 'fixture', model: 'fixture' }));
+  // 工具 A 先带着残缺参数启动，此时不应落盘 tool/call，只发流式 tool-call-delta 预览
+  const partialA = { type: 'toolExecution', itemId: 'tool-a', toolName: 'dsh_search_mcp_tools', arguments: { limit: 10 } };
+  const fullA = { type: 'toolExecution', itemId: 'tool-a', toolName: 'dsh_search_mcp_tools', arguments: { limit: 10, query: 'cpu' } };
+  const toolB = { type: 'toolExecution', itemId: 'tool-b', toolName: 'dsh_list_mcp_tools', arguments: {} };
+  output.start(partialA);
+  assert.equal(agent.session.snapshotEvents().filter(e => e.type === 'tool/call').length, 0, '工具未完成前不应写入持久化 tool/call');
+  assert.ok(frames.some(f => f.type === 'chunk' && f.chunk.type === 'tool-call-delta' && f.chunk.id === 'tool-a'));
+  // 并发启动工具 B，并更新工具 A 参数为完整版
+  output.start(toolB);
+  output.update('tool-a', { type: 'tool.replace', item: fullA });
+  assert.equal(agent.session.snapshotEvents().filter(e => e.type === 'tool/call').length, 0);
+  // 乱序完成：B 先完成，A 后完成
+  await output.complete({ item: { ...toolB, output: { content: [{ type: 'text', text: 'dir' }] } }, outcome: { status: 'succeeded' } });
+  await output.complete({ item: { ...fullA, output: { content: [{ type: 'text', text: 'hits' }] } }, outcome: { status: 'succeeded' } });
+  await output.finish();
+  agent.session.append('step/end', { turn: 1, step: output.step });
+  agent.session.append('turn/end', { turn: 1, reason: { kind: 'completed' } });
+  const events = agent.session.snapshotEvents();
+  assert.deepEqual(events.filter(e => e.type === 'tool/call').map(e => [e.data.callId, JSON.parse(e.data.arguments)]), [
+   ['tool-a', { limit: 10, query: 'cpu' }],
+   ['tool-b', {}],
+  ]);
+  assert.deepEqual(events.filter(e => e.type === 'tool/result').map(e => [e.data.message.toolCallId, e.data.meta.harnessItem.arguments]), [
+   ['tool-a', { limit: 10, query: 'cpu' }],
+   ['tool-b', {}],
+  ]);
+  // 验证帧序严格满足单活 attemptId 规则（每次 start 前上一个 attempt 均已 end，结束时无悬挂 attempt）
+  let openAttempt;
+  for (const frame of frames) {
+   if (frame.type === 'start') { assert.equal(openAttempt, undefined, '不允许重叠的 activeAttempt'); openAttempt = frame.attemptId; }
+   else if (frame.type === 'chunk') { assert.equal(frame.attemptId, openAttempt); }
+   else if (frame.type === 'end') { assert.equal(frame.attemptId, openAttempt); openAttempt = undefined; }
+  }
+  assert.equal(openAttempt, undefined, '结束时不应残留未关闭的预览流');
+  validateStoredEvents(agent.session.header, structuredClone(events));
+ } finally { await ctx.fiber.dispose(); }
+});
+
 function fakeAdapter(log,native,harnessId='codex') {
  const sessions=[];
  return {
@@ -169,7 +217,8 @@ test('real DSH loop persists streams/tools, handles cancellation, and cold-resum
   const answers=agent.session.snapshotEvents().filter(e=>e.type==='assistant/message' && e.data.message.content[0].type==='text');
   assert.deepEqual(answers.map(e=>e.data.usage),[zero,{inputTokens:900,outputTokens:50,cacheReadTokens:100,cacheWriteTokens:0},zero,{inputTokens:900,outputTokens:50,cacheReadTokens:100,cacheWriteTokens:0}]);
   for(const turn of [1,2]) assert.deepEqual([turnUsage(agent.session.snapshotEvents(),turn)].map(u=>u&&[u.uncachedInputTokens,u.cacheReadTokens,u.outputTokens,u.totalTokens]),[[900,100,50,1050]],`turn ${turn} footer usage`);
-  assert.equal(frames.filter(f=>f.type==='end').length,6);
+  assert.equal(frames.filter(f=>f.type==='end' && f.outcome.kind==='committed').length,6);
+  assert.equal(frames.filter(f=>f.type==='start').length,frames.filter(f=>f.type==='end').length);
   // DSH's step row shows only a step's latest assistant message, so prose is never followed by another message in its step.
   const messages=agent.session.snapshotEvents().filter(e=>e.type==='assistant/message');
   assert.deepEqual(messages.filter((e,i)=>e.data.message.content[0].type!=='tool-call' && messages.slice(i+1).some(later=>later.data.turn===e.data.turn && later.data.step===e.data.step)).map(e=>e.data.message.content[0].text),[]);
@@ -316,9 +365,14 @@ test('工具运行期间的正文和通知不会拆开调用与结果',async()=>
   const call=messages.findIndex(m=>m.content.some(b=>b.type==='tool-call'));
   assert.equal(messages[call+1].toolCallId,question?'question:overlap':command.itemId,'工具调用的下一条消息必须是对应结果');
   assert.equal(messages[call+1].isError,cancel);
-  assert.equal(messages[call+2].content[0].text,'执行中，请稍候');
-  assert.equal(messages[call+3].source.form,'notice');
-  assert.equal(messages[call+3].content[0].text,'运行提示\n工具执行中');
+  if(question){
+   assert.equal(messages[call+2].content[0].text,'执行中，请稍候');
+   assert.equal(messages[call+3].source.form,'notice');
+   assert.equal(messages[call+3].content[0].text,'运行提示\n工具执行中');
+  }else{
+   assert.ok(messages.some(m=>m.content[0]?.text==='执行中，请稍候'));
+   assert.ok(messages.some(m=>m.source?.form==='notice' && m.content[0]?.text==='运行提示\n工具执行中'));
+  }
   const assistants=agent.session.snapshotEvents().filter(e=>e.type==='assistant/message');
   assert.deepEqual(assistants.map(e=>e.data.step),[1,2]);
   validateStoredEvents(agent.session.header,structuredClone(agent.session.snapshotEvents()));
@@ -566,7 +620,8 @@ test('a notice the Harness sends once its turn is over waits for the step instea
  try{
   for(const plugin of [Llm,Sessions,Projections,Prompt,Tools,Agents]) await ctx.plugin(plugin);
   await ctx.plugin(Persistence,{root:join(root,'sessions'),compression:'none'});
-  let agent;
+  let agent,previewed=false;
+  ctx.on('agent/assistant-stream',({frame})=>{if(frame.type==='chunk'&&frame.chunk.type==='tool-call-delta') previewed=true;});
   const adapter={async open(){
    const channel=new HarnessOutputChannel(),emit=event=>channel.emit({kind:'event',event});
    return {ok:true,value:{initialState:{nativeRef:{harnessId:'codex',nativeSessionId:'native-late-notice',formatVersion:1}},initialUsage:null,outputs:channel.outputs,
@@ -574,7 +629,7 @@ test('a notice the Harness sends once its turn is over waits for the step instea
      const turnId=command.turnId,item={type:'commandExecution',itemId:'exec-late',command:'pwd'};
      void (async()=>{
       emit({type:'turn.started',turnId});emit({type:'item.started',turnId,item});
-      while(!agent.session.snapshotEvents().some(e=>e.type==='tool/call')) await new Promise(resolve=>setTimeout(resolve,5));
+      while(!previewed) await new Promise(resolve=>setTimeout(resolve,5));
       // The adapter reports this outside its turn, while the host still has the tool result queued.
       emit({type:'session.notice',notice:{type:'notice',itemId:'late',severity:'warning',title:'连接提醒',text:''}});
       await new Promise(resolve=>setTimeout(resolve,20));

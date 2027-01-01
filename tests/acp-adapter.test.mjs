@@ -734,13 +734,13 @@ test('WorkBuddy 在参数完整时记录工具调用，缺少完成标记时使�
     agent.followup(createUserMessage({ content: [{ type: 'text', text: 'wire' }], source: { kind: 'user' } }));
     await agent.whenIdle();
     const log = agent.session.snapshotEvents();
-    const expected = [['search', search], ['list', {}], ['schema', schema]];
+    const expected = [['search', search], ['schema', schema], ['list', {}]];
     assert.deepEqual(log.filter(e => e.type === 'tool/call').map(({ data }) => [data.callId, JSON.parse(data.arguments)]), expected);
     const blocks = log.filter(e => e.type === 'assistant/message').flatMap(e => e.data.message.content);
     assert.deepEqual(blocks.filter(b => b.type === 'tool-call').map(b => [b.id, JSON.parse(b.arguments)]), expected);
     assert.deepEqual(log.filter(e => e.type === 'tool/result').map(({ data }) =>
       [data.message.toolCallId, data.meta.harnessItem.arguments, data.meta.outcome.status, data.message.content[0].text]), [
-      ['search', search, 'succeeded', '搜索结果'], ['list', {}, 'succeeded', '工具目录'], ['schema', schema, 'failed', '未找到工具'],
+      ['search', search, 'succeeded', '搜索结果'], ['schema', schema, 'failed', '未找到工具'], ['list', {}, 'succeeded', '工具目录'],
     ]);
   } finally { await ctx.fiber.dispose(); await adapter.close(); await f.close(); }
 });
@@ -773,13 +773,13 @@ test('Pi 在工具开始执行（in_progress）时记录完整参数，不写入
     agent.followup(createUserMessage({ content: [{ type: 'text', text: 'wire' }], source: { kind: 'user' } }));
     await agent.whenIdle();
     const log = agent.session.snapshotEvents();
-    const expected = [['search', search], ['list', {}], ['aborted', { name: 'mcp__api__a' }]];
+    const expected = [['search', search], ['aborted', { name: 'mcp__api__a' }], ['list', {}]];
     assert.deepEqual(log.filter(e => e.type === 'tool/call').map(({ data }) => [data.callId, JSON.parse(data.arguments)]), expected);
     const blocks = log.filter(e => e.type === 'assistant/message').flatMap(e => e.data.message.content);
     assert.deepEqual(blocks.filter(b => b.type === 'tool-call').map(b => [b.id, JSON.parse(b.arguments)]), expected);
     assert.deepEqual(log.filter(e => e.type === 'tool/result').map(({ data }) =>
       [data.message.toolCallId, data.meta.harnessItem.arguments, data.meta.outcome.status]), [
-      ['search', search, 'succeeded'], ['list', {}, 'succeeded'], ['aborted', { name: 'mcp__api__a' }, 'failed'],
+      ['search', search, 'succeeded'], ['aborted', { name: 'mcp__api__a' }, 'failed'], ['list', {}, 'succeeded'],
     ]);
   } finally { await ctx.fiber.dispose(); await adapter.close(); await f.close(); }
 });
@@ -798,12 +798,15 @@ test('DSH Stop clears a wedged Codex tool and the next message resumes the sessi
     await ctx.plugin(Loop, { agents: [] });
     const { agent } = await ctx.agents.create({ agentOptions: { provider: 'fixture', model: 'fixture' }, sessionId: 'wedged-tool', meta: { cwd: f.root } });
     await bindings.write({ version: 1, sessionId: agent.id, harness: 'codex', cwd: f.root, locked: true });
+    let previewed = false;
+    ctx.on('agent/assistant-stream', ({ frame }) => { if (frame.type === 'chunk' && frame.chunk.type === 'tool-call-delta') previewed = true; });
     agent.followup(createUserMessage({ content: [{ type: 'text', text: 'stuck' }], source: { kind: 'user' } }));
-    for (let i = 0; i < 100 && !agent.session.snapshotEvents().some(event => event.type === 'tool/call'); i++)
+    for (let i = 0; i < 100 && !previewed; i++)
       await new Promise(resolve => setTimeout(resolve, 10));
-    assert.ok(agent.session.snapshotEvents().some(event => event.type === 'tool/call'), 'the tool reached DSH before Stop');
+    assert.ok(previewed, 'the tool reached DSH preview before Stop');
     agent.cancel({ kind: 'user' });
     await agent.whenIdle();
+    assert.ok(agent.session.snapshotEvents().some(event => event.type === 'tool/call'), 'cancelled tool still settles to DSH log');
     assert.equal(agent.session.snapshotEvents().filter(event => event.type === 'turn/end').at(-1).data.reason.kind, 'aborted');
     assert.equal((await bindings.read(agent.id)).pending, undefined);
     agent.followup(createUserMessage({ content: [{ type: 'text', text: 'next' }], source: { kind: 'user' } }));

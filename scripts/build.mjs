@@ -148,20 +148,6 @@ const quietBypassNotice = {
         loader: 'js',
       };
     });
-    // DSH persists the first tool row's arguments. Keep v2 aligned with AIR by omitting rawInput until the full tool_use arrives.
-    pluginBuild.onLoad({ filter: /claude-agent-acp[\\/]dist[\\/]tool-calls[\\/]renderer\.js$/ }, async ({ path }) => {
-      let source = await readFile(path, 'utf8');
-      for (const [seam, replacement] of [
-        ['...(options.inputComplete === false && this.capabilities.air.client',
-          '...(options.inputComplete === false && (this.capabilities.air.client || this.capabilities.v2)'],
-        ['...(this.capabilities.air.client ? {} : { rawInput: input }),',
-          '...(this.capabilities.air.client || this.capabilities.v2 ? {} : { rawInput: input }),'],
-      ]) {
-        if (source.split(seam).length !== 2) throw new Error('claude-agent-acp tool call renderer partial rawInput seam changed');
-        source = source.replace(seam, replacement);
-      }
-      return { contents: source, loader: 'js' };
-    });
     // Ducc sets its policy from --model. Forward that startup model into v2's sessionModels().
     pluginBuild.onLoad({ filter: /claude-agent-acp[\\/]dist[\\/]v2[\\/]agent\.js$/ }, async ({ path }) => {
       let source = await readFile(path, 'utf8');

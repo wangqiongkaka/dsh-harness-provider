@@ -29,6 +29,11 @@ const ZERO: TokenUsage = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, 
 const QUESTION_TOOL: ToolSchema = { name: 'ask_user_question', description: 'Ask the user and wait for their answer.',
   parameters: { type: 'object', properties: { questions: { type: 'array', items: { type: 'object' } }, timeout: { type: 'integer', const: -1 } }, required: ['questions'] } };
 
+const isProse = (item: HostItem): item is Extract<HostItem, { type: 'agentMessage' | 'reasoning' }> =>
+  item.type === 'agentMessage' || item.type === 'reasoning';
+const isTool = (item: HostItem): item is Extract<HostItem, { type: 'commandExecution' | 'toolExecution' | 'fileChange' }> =>
+  item.type === 'commandExecution' || item.type === 'toolExecution' || item.type === 'fileChange';
+
 /** Projects external activities into DSH's existing message/tool/stream contracts. */
 export class DshOutput {
   private readonly active = new Map<string, {
@@ -36,6 +41,11 @@ export class DshOutput {
   }>();
   /** The last agent message waits for the turn's usage so the native stats fold sees tokens on the message that produced them. */
   private deferred?: { data: SessionEventMap['assistant/message']; attemptId: ReturnType<typeof LlmAttemptId>; index: number };
+  /** One transient assistant-stream preview shared by all currently running tools until they settle with complete arguments. */
+  private toolPreview?: { attemptId: ReturnType<typeof LlmAttemptId>; index: number; blocks: number; position: { turn: number; step: number } };
+  /** Tools settle in start order once each head completes, so parallel completions never reorder calls or drop finished results on cancel. */
+  private readonly toolQueue: Array<{ id: string; item: HostItem; completion?: { snapshot: HostItemSnapshot; interrupted: boolean } }> = [];
+  private interrupting = false;
   /** Whether the open step already holds an assistant message, and its calls still awaiting results. */
   private stepMessages = false;
   private openCalls = 0;
@@ -50,20 +60,31 @@ export class DshOutput {
 
   start(item: HostItem): void {
     if (this.active.has(item.itemId)) throw new Error('Duplicate Harness item');
-    if (!this.openCalls) this.flush();
-    const prose = item.type === 'agentMessage' || item.type === 'reasoning';
+    const prose = isProse(item);
+    const tool = isTool(item);
+    if (prose) this.abandonToolPreview();
+    if (!tool && !this.openCalls) this.flush();
     if (prose && !this.openCalls) this.enter();
     const entry = { item: structuredClone(item), stream: new AssistantStreamAccumulator(),
       attemptId: LlmAttemptId(`harness:${randomUUID()}`), index: 0, position: this.position };
     this.active.set(item.itemId, entry);
-    // Keep every durable message behind the pending tool result, including prose and notices.
+    if (tool) {
+      this.toolQueue.push({ id: item.itemId, item: entry.item });
+      if (!this.openCalls && !this.hasActiveProse() && !this.interrupting) {
+        if (this.toolPreview && this.toolPreview.position.turn === this.position.turn && this.toolPreview.position.step === this.position.step) {
+          this.pushToolPreviewBlock(entry.item);
+        } else {
+          this.syncToolPreview();
+        }
+      }
+      return;
+    }
+    // Keep every durable message behind the pending question result, including prose and notices.
     if (this.openCalls) { this.waitingItems.push({ item: entry.item }); return; }
     if (prose) {
       this.emit({ type: 'start', attemptId: entry.attemptId, revision: this.revision(), ...this.position });
       this.push(item.itemId, { type: 'block-start', index: 0, blockType: item.type === 'reasoning' ? 'reasoning' : 'text' });
       if (item.text) this.push(item.itemId, { type: item.type === 'reasoning' ? 'reasoning-delta' : 'text-delta', index: 0, text: item.text });
-    } else if (item.type !== 'contextCompaction' && item.type !== 'subagentDelegation' && item.type !== 'notice') {
-      this.call(toolCall(item));
     }
   }
 
@@ -71,7 +92,7 @@ export class DshOutput {
     const entry = this.active.get(id);
     if (!entry) throw new Error('Harness updated an unknown item');
     const item = entry.item;
-    if (update.type === 'text.replace' && (item.type === 'agentMessage' || item.type === 'reasoning')) {
+    if (update.type === 'text.replace' && isProse(item)) {
       item.text = update.text;
       if (!this.waitingItems.some(pending => pending.item.itemId === id)) {
         this.emit({ type: 'end', attemptId: entry.attemptId, revision: this.revision(), index: entry.index, outcome: { kind: 'abandoned' } });
@@ -80,10 +101,18 @@ export class DshOutput {
         this.push(id, { type: 'block-start', index: 0, blockType: item.type === 'reasoning' ? 'reasoning' : 'text' });
         if (item.text) this.push(id, { type: item.type === 'reasoning' ? 'reasoning-delta' : 'text-delta', index: 0, text: item.text });
       }
-    } else if (update.type === 'text.append' && (item.type === 'agentMessage' || item.type === 'reasoning')) {
+    } else if (update.type === 'text.append' && isProse(item)) {
       item.text += update.text;
       if (!this.waitingItems.some(pending => pending.item.itemId === id)) {
         this.push(id, { type: item.type === 'reasoning' ? 'reasoning-delta' : 'text-delta', index: 0, text: update.text });
+      }
+    } else if (update.type === 'tool.replace' && isTool(item)) {
+      entry.item = structuredClone(update.item);
+      const queued = this.toolQueue.find(candidate => candidate.id === id);
+      if (queued) queued.item = entry.item;
+      if (!this.openCalls && !this.hasActiveProse() && !this.interrupting) {
+        this.abandonToolPreview();
+        this.syncToolPreview();
       }
     } else if (update.type === 'output.append' && item.type === 'commandExecution') item.output = (item.output ?? '') + update.text;
     else if (update.type === 'output.replace' && item.type === 'toolExecution') item.output = update.output;
@@ -94,6 +123,20 @@ export class DshOutput {
 
   async complete(snapshot: HostItemSnapshot, interrupted = false): Promise<void> {
     const item = snapshot.item;
+    if (isTool(item)) {
+      this.active.delete(item.itemId);
+      let queued = this.toolQueue.find(candidate => candidate.id === item.itemId);
+      if (!queued) {
+        queued = { id: item.itemId, item: structuredClone(item) };
+        this.toolQueue.push(queued);
+      } else {
+        queued.item = structuredClone(item);
+      }
+      queued.completion = { snapshot, interrupted };
+      await this.drain();
+      if (!this.interrupting) this.syncToolPreview();
+      return;
+    }
     if (!this.active.has(item.itemId)) this.start(item);
     const waiting = this.waitingItems.find(pending => pending.item.itemId === item.itemId);
     if (waiting) {
@@ -102,7 +145,7 @@ export class DshOutput {
     }
     const entry = this.active.get(item.itemId)!;
     if (entry.item.type !== item.type) throw new Error('Harness item changed type');
-    if (item.type === 'agentMessage' || item.type === 'reasoning') {
+    if (isProse(item)) {
       const block: ContentBlock = { type: item.type === 'reasoning' ? 'reasoning' : 'text', text: rewriteLocalFileLinks(item.text) };
       this.push(item.itemId, { type: 'block-end', index: 0, block });
       this.push(item.itemId, { type: 'finish', reason: interrupted ? { kind: 'aborted', failure: { code: 'UNKNOWN', message: 'Harness item interrupted' } } : { kind: 'stop' } });
@@ -112,29 +155,39 @@ export class DshOutput {
         stream: [...entry.stream.snapshot()], ...(interrupted ? { interrupted: true as const } : {}),
       } };
       if (item.type === 'reasoning') this.flush();
-    } else if (item.type === 'contextCompaction' || item.type === 'subagentDelegation' || item.type === 'notice') {
+    } else {
+      this.abandonToolPreview();
       this.flush();
       this.agent.session.append('user/message', createUserMessage({
         source: { kind: 'dsh-harness-provider', form: 'notice',
           summary: item.type === 'notice' ? item.title : item.type === 'contextCompaction' ? 'Harness context compaction' : 'Harness subagent activity' },
         content: [{ type: 'text', text: item.type === 'notice' ? `${item.title}${item.text ? `\n${item.text}` : ''}` : JSON.stringify(snapshot) }],
       }), { surfaceOp: 'append' });
-    } else {
-      this.flush();
-      this.agent.session.append('tool/result', { ...this.position,
-        message: createToolResultMessage({ callId: ToolCallId(item.itemId),
-          content: await toolOutput(this.ctx, item), isError: snapshot.outcome.status !== 'succeeded' }),
-        meta: { harnessItem: JSON.parse(JSON.stringify(item.type === 'toolExecution' && item.output?.content.some(part => part.type !== 'text') ? { ...item, output: undefined } : item)), outcome: JSON.parse(JSON.stringify(snapshot.outcome)),
-          ...editDiffs(item) },
-      }, { surfaceOp: 'append' });
-      this.openCalls--;
     }
     this.active.delete(item.itemId);
     await this.drain();
+    if (!this.interrupting) this.syncToolPreview();
   }
 
   private async drain(): Promise<void> {
-    while (this.openCalls === 0 && this.waitingItems.length) {
+    while (this.openCalls === 0 && !this.hasActiveProse()) {
+      if (this.toolQueue[0]?.completion) {
+        const next = this.toolQueue.shift()!;
+        const { snapshot } = next.completion!;
+        const item = snapshot.item;
+        this.abandonToolPreview();
+        this.flush();
+        this.call(toolCall(item));
+        this.agent.session.append('tool/result', { ...this.position,
+          message: createToolResultMessage({ callId: ToolCallId(item.itemId),
+            content: await toolOutput(this.ctx, item), isError: snapshot.outcome.status !== 'succeeded' }),
+          meta: { harnessItem: JSON.parse(JSON.stringify(item.type === 'toolExecution' && item.output?.content.some(part => part.type !== 'text') ? { ...item, output: undefined } : item)), outcome: JSON.parse(JSON.stringify(snapshot.outcome)),
+            ...editDiffs(item) },
+        }, { surfaceOp: 'append' });
+        this.openCalls--;
+        continue;
+      }
+      if (!this.waitingItems.length) break;
       const next = this.waitingItems.shift()!;
       this.active.delete(next.item.itemId);
       this.start(next.item);
@@ -144,6 +197,7 @@ export class DshOutput {
 
   /** A Harness question as DSH's native `ask_user_question` row: waiting while the user answers, then the answers or the verdict. */
   async question<T extends { answers: readonly unknown[] }>(id: string, questions: readonly AskUserQuestionItem[], ask: (callId: ReturnType<typeof ToolCallId>) => Promise<T>): Promise<T> {
+    this.abandonToolPreview();
     this.flush();
     const header = this.agent.session.requestHeader();
     // A named Client card is removed by projection refresh unless the log lists its unanswered call.
@@ -161,6 +215,7 @@ export class DshOutput {
         message: createToolResultMessage({ callId: call.id, content: [{ type: 'text', text }], isError: !!error }), ...(error ? { error } : {}) }, { surfaceOp: 'append' });
       this.openCalls--;
       await this.drain();
+      if (!this.interrupting) this.syncToolPreview();
     };
     let answer: T;
     try {
@@ -177,8 +232,21 @@ export class DshOutput {
   }
 
   async interrupt(): Promise<void> {
-    for (const entry of [...this.active.values()]) {
-      if (this.active.has(entry.item.itemId)) await this.complete({ item: entry.item, outcome: { status: 'cancelled' } }, true);
+    this.interrupting = true;
+    this.abandonToolPreview();
+    try {
+      for (const entry of [...this.active.values()]) {
+        if (!isTool(entry.item) && this.active.has(entry.item.itemId)) await this.complete({ item: entry.item, outcome: { status: 'cancelled' } }, true);
+      }
+      for (const queued of this.toolQueue) {
+        if (!queued.completion) {
+          this.active.delete(queued.id);
+          queued.completion = { snapshot: { item: queued.item, outcome: { status: 'cancelled' } }, interrupted: true };
+        }
+      }
+      await this.drain();
+    } finally {
+      this.interrupting = false;
     }
   }
   /** Commit the deferred agent message with the turn's token usage; without one, a surface-less attempt still carries the count. */
@@ -190,6 +258,46 @@ export class DshOutput {
     const stream = new AssistantStreamAccumulator();
     stream.push({ time: Date.now(), chunk: { type: 'usage', usage } });
     this.agent.session.append('assistant/attempt', { ...this.position, stream: [...stream.snapshot()] });
+  }
+  private hasActiveProse(): boolean {
+    for (const entry of this.active.values()) {
+      if (isProse(entry.item) && !this.waitingItems.some(pending => pending.item.itemId === entry.item.itemId)) return true;
+    }
+    return false;
+  }
+  private activeTools(): HostItem[] {
+    const tools: HostItem[] = [];
+    for (const entry of this.active.values()) if (isTool(entry.item)) tools.push(entry.item);
+    return tools;
+  }
+  private abandonToolPreview(): void {
+    const preview = this.toolPreview;
+    if (!preview) return;
+    this.toolPreview = undefined;
+    this.emit({ type: 'end', attemptId: preview.attemptId, revision: this.revision(), index: preview.index, outcome: { kind: 'abandoned' } });
+  }
+  private syncToolPreview(): void {
+    if (this.toolPreview || this.openCalls || this.hasActiveProse()) return;
+    const tools = this.activeTools();
+    if (!tools.length) return;
+    this.flush();
+    // Advance past a committed step so ClientAssistantStream retires any retained attempt before a new start frame.
+    if (this.stepMessages) this.next();
+    const attemptId = LlmAttemptId(`harness:${randomUUID()}`);
+    this.toolPreview = { attemptId, index: 0, blocks: 0, position: this.position };
+    this.emit({ type: 'start', attemptId, revision: this.revision(), ...this.position });
+    for (const item of tools) this.pushToolPreviewBlock(item);
+  }
+  private pushToolPreviewBlock(item: HostItem): void {
+    const preview = this.toolPreview;
+    if (!preview) return;
+    const blockIndex = preview.blocks++;
+    const call = toolCall(item);
+    const now = Date.now();
+    this.emit({ type: 'chunk', attemptId: preview.attemptId, revision: this.revision(), index: preview.index++, time: now,
+      chunk: { type: 'block-start', index: blockIndex, blockType: 'tool-call' } });
+    this.emit({ type: 'chunk', attemptId: preview.attemptId, revision: this.revision(), index: preview.index++, time: now,
+      chunk: { type: 'tool-call-delta', index: blockIndex, id: call.id, name: call.name, argumentsDelta: call.arguments } });
   }
   /** `null`: the final message of a turn whose usage the Harness did not report. */
   private flush(usage: TokenUsage | null = ZERO): void {
@@ -236,6 +344,7 @@ export class DshOutput {
     this.emit({ type: 'chunk', attemptId: entry.attemptId, revision: this.revision(), index: entry.index++, ...timed });
   }
   private emit(frame: AssistantStreamFrame): void {
+    if (typeof (this.ctx as { emit?: unknown } | undefined)?.emit !== 'function') return;
     agentEvents(this.ctx, this.agent).emit('agent/assistant-stream', { frame });
   }
 }
@@ -246,9 +355,9 @@ function editDiffs(item: HostItem): { diffs?: Array<{ path: string; oldText: str
   return typeof path === 'string' && typeof newText === 'string' ? { diffs: [{ path, oldText: typeof oldText === 'string' && oldText ? oldText : null, newText }] } : {};
 }
 function toolCall(item: HostItem): Extract<ContentBlock, { type: 'tool-call' }> {
-  const name = item.type === 'commandExecution' ? 'bash' : item.type === 'toolExecution' ? item.toolName : item.type;
+  const name = (item.type === 'commandExecution' ? 'bash' : item.type === 'toolExecution' ? item.toolName : item.type) || 'tool';
   const args = item.type === 'toolExecution' ? item.arguments : item;
-  return { type: 'tool-call', id: ToolCallId(item.itemId), name, arguments: JSON.stringify(args) };
+  return { type: 'tool-call', id: ToolCallId(item.itemId), name, arguments: args === undefined ? '{}' : JSON.stringify(args) };
 }
 const TOOL_IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'] as const;
 /** A local image a tool points at, read within the host's image limits. */

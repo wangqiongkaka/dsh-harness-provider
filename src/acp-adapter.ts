@@ -2069,34 +2069,23 @@ class AcpSession implements HarnessSession {
             edits.forEach((diff, index) => this.#emitDone(active, diffItem(`${toolCallId}#${index}`, diff), outcome));
             return;
           }
-          const kind = this.#profile.kind ?? this.harnessId;
-          if (kind === 'workbuddy') {
-            // DSH persists the first row's arguments. WorkBuddy marks complete input, including {}.
-            if (!ended && merged._meta?.['codebuddy.ai/toolArgumentsComplete'] !== true) {
-              // WorkBuddy echoes each input fragment as text alongside its partial rawInput.
-              if (hasInput(update.rawInput) && update.content) delete merged.content;
-              return;
-            }
-            // A status-only completion without a marker must keep any earlier output.
-            if (ended) update = { ...update, content: merged.content ?? undefined, rawOutput: merged.rawOutput };
-          } else if (kind === 'pi') {
-            // pi-acp streams partial arguments (including `{ partialArgs }`) while `pending`;
-            // `tool_execution_start` switches to `in_progress` with the complete args (including `{}`).
-            if (!ended && merged.status === 'pending') return;
-          } else {
-            // Claude streams Bash input one field at a time; wait for its required description before creating the DSH row.
-            if (merged.name === 'Bash' && commandOf(merged.rawInput)
-              && !text(record(merged.rawInput).description, 200) && !ended) return;
-            // A terminal call's title becomes its command only once it runs (pi-acp titles it "bash" while its input streams).
-            if (!hasInput(merged.rawInput) && !ended && !(merged.kind === 'execute' && merged.status === 'in_progress' && terminalCall(merged))) return;
-          }
+          // Skip empty placeholder announcements until input arrives, execution starts for terminal-only calls, or the call ends.
+          if (!hasInput(merged.rawInput) && !ended && !(merged.kind === 'execute' && merged.status === 'in_progress' && terminalCall(merged))) return;
           if (!merged.title && !merged.name) return;
           item = toolItem({ ...merged, title: merged.title ?? merged.name ?? 'tool' });
           active.tools.set(update.toolCallId, item);
           this.#emit({ type: 'item.started', turnId, item });
+        } else if (!fileRow(item)) {
+          const next = toolItem({ ...merged, title: merged.title ?? merged.name ?? 'tool' });
+          const updated = next.type === 'commandExecution'
+            ? { ...next, ...(item.type === 'commandExecution' ? { ...(item.output !== undefined ? { output: item.output } : {}), ...(item.outputTruncated ? { outputTruncated: true } : {}), ...(item.exitCode !== undefined && next.exitCode === undefined ? { exitCode: item.exitCode } : {}) } : {}) }
+            : { ...next, ...(item.type === 'toolExecution' && item.output !== undefined ? { output: item.output } : {}) };
+          if (JSON.stringify(updated) !== JSON.stringify(item)) {
+            item = updated;
+            active.tools.set(update.toolCallId, item);
+            this.#emit({ type: 'item.updated', turnId, itemId: item.itemId, update: { type: 'tool.replace', item } });
+          }
         }
-        const native = dshTool(merged);
-        if (item.type === 'toolExecution' && native && !fileRow(item)) item = { ...item, toolName: native.toolName, arguments: native.arguments };
         // An update that delivers the input describes the call (Claude Code repeats the Bash description there); its content is not output.
         const terminal = update.status === 'completed' || update.status === 'failed';
         const describing = hasInput(update.rawInput) && !terminal;
