@@ -25,6 +25,8 @@ import type { Settings } from './settings.js';
 import type { UiWorkspace } from '@deepseek-ai/dsh-client-ui-workspace/client';
 import { AgentBoard, agentsEn, agentsZh, type AgentBoardInjected } from './agent-board-view.js';
 import { SubagentCleanup, SubagentCleanupFooter, subagentCleanupEn, subagentCleanupStyles, subagentCleanupZh, type SubagentCleanupInjected } from './subagent-cleanup.js';
+import { McpSharingOverlay, findCustomServerPage, mcpSharingEn, mcpSharingStyles, mcpSharingZh, nextExcludedMcpServers } from './mcp-sharing-toggle.js';
+export { McpSharingOverlay, findCustomServerPage, mcpSharingEn, mcpSharingStyles, mcpSharingZh, nextExcludedMcpServers };
 import { pickElement } from './browser-reference.js';
 import { parseLocalFileUrl, sessionFileResource } from './file-links.js';
 import { contribution, SETTINGS_ENTRY, type stateSchema, type modelsSchema, type usageSchema, type quotaSchema, type secretStatusSchema, type subagentsSchema, type pluginsSchema, type settingsViewSchema, type updateSettingsRequest, type workspacesSchema, type directoriesSchema } from './remote.js';
@@ -204,6 +206,7 @@ const zh = {
   'setting.acpStderr': 'ACP 调试输出', 'setting.acpStderr.hint': '把 Agent 进程的 stderr 输出到 DSH 日志，仅用于排查启动问题；可能包含提示词或凭据。',
   ...agentsZh,
   ...subagentCleanupZh,
+  ...mcpSharingZh,
 };
 const en: Record<keyof typeof zh,string> = {
   collapseAllProjects: 'Collapse all projects',
@@ -307,6 +310,7 @@ const en: Record<keyof typeof zh,string> = {
   'setting.acpStderr':'ACP debug output', 'setting.acpStderr.hint':'Sends the agent process stderr to the DSH log, for startup problems only; it may contain prompts or credentials.',
   ...agentsEn,
   ...subagentCleanupEn,
+  ...mcpSharingEn,
 };
 type Key = keyof typeof zh;
 /** The Session Controller call ui-workspace's rename dialog makes. */
@@ -3838,7 +3842,7 @@ export async function apply(ctx: Context): Promise<void> {
   ctx.effect(() => {
     const style=document.createElement('style');
     style.setAttribute('data-plugin', 'dsh-harness-provider');
-    style.textContent=styles+subagentCleanupStyles;
+    style.textContent=styles+subagentCleanupStyles+mcpSharingStyles;
     document.head.append(style);return ()=>style.remove();
   }, 'harness: selector styles');
   ctx.effect(() => {
@@ -4221,10 +4225,17 @@ export async function apply(ctx: Context): Promise<void> {
     if (processLocalForm(form)) return;
     const loadAvailableHarnesses = availableHarnessesOf(scope.remote?.harness);
     const loadHarnessCatalog = harnessCatalogOf(scope.remote?.harness), loadDispatchModels = dispatchModelsOf(scope.remote?.harness);
-    scope.effect(() => scope.configForms.whileServed([SETTINGS_ENTRY], () => scope.slots.inject('settings.section', () => scope.slots.register({
-      name: 'settings.section', id: 'harness', order: 25, label: () => t('settingsNav'), locale: 'harness',
-      inject: () => ({ hooks: { harnessSettings: form }, form, localPaths: true, loadAvailableHarnesses, loadHarnessCatalog, loadDispatchModels }),
-    }, HarnessSettingsSection))), 'harness: settings page');
+    scope.effect(() => scope.configForms.whileServed([SETTINGS_ENTRY], () => {
+      const offSection = scope.slots.inject('settings.section', () => scope.slots.register({
+        name: 'settings.section', id: 'harness', order: 25, label: () => t('settingsNav'), locale: 'harness',
+        inject: () => ({ hooks: { harnessSettings: form }, form, localPaths: true, loadAvailableHarnesses, loadHarnessCatalog, loadDispatchModels }),
+      }, HarnessSettingsSection));
+      const offMcpSharing = scope.slots.inject('shell.overlay', () => scope.slots.register({
+        name: 'shell.overlay', id: 'harness-mcp-sharing', locale: 'harness',
+        inject: () => ({ hooks: { harnessSettings: form }, form }),
+      }, McpSharingOverlay as never));
+      return () => { offMcpSharing(); offSection(); };
+    }), 'harness: settings page');
   });
   // A legacy remote browser (before the Host persisted browser preferences) gets a process-local Host form that never
   // loads; the same page then reads and writes this plugin's namespace through the Harness RPC, and the row follows
@@ -4239,10 +4250,17 @@ export async function apply(ctx: Context): Promise<void> {
       let off: (() => void) | undefined;
       const sync = () => {
         const ready = form.getSnapshot().status === 'ready';
-        if (ready && !off) off = scope.slots.inject('settings.section', () => scope.slots.register({
-          name: 'settings.section', id: 'harness', order: 25, label: () => t('settingsNav'), locale: 'harness',
-          inject: () => ({ hooks: { harnessSettings: form }, form, loadAvailableHarnesses, loadHarnessCatalog, loadDispatchModels }),
-        }, HarnessSettingsSection));
+        if (ready && !off) {
+          const offSection = scope.slots.inject('settings.section', () => scope.slots.register({
+            name: 'settings.section', id: 'harness', order: 25, label: () => t('settingsNav'), locale: 'harness',
+            inject: () => ({ hooks: { harnessSettings: form }, form, loadAvailableHarnesses, loadHarnessCatalog, loadDispatchModels }),
+          }, HarnessSettingsSection));
+          const offMcpSharing = scope.slots.inject('shell.overlay', () => scope.slots.register({
+            name: 'shell.overlay', id: 'harness-mcp-sharing', locale: 'harness',
+            inject: () => ({ hooks: { harnessSettings: form }, form }),
+          }, McpSharingOverlay as never));
+          off = () => { offMcpSharing(); offSection(); };
+        }
         else if (!ready && off) { off(); off = undefined; }
       };
       const disposers = [form.subscribe(sync), scope.remote.$on('settings/document-updated', ns => { if (ns === SETTINGS_ENTRY) reload(); }),
