@@ -65,6 +65,8 @@ export const Config = Schema.object({
   idleCloseSeconds: count(5, 60),
   shareMcpTools: Schema.boolean().default(false).volatile(),
   excludedSharedMcpServers: Schema.array(Schema.string().pattern(/^[A-Za-z0-9_-]{1,32}$/)).default([]).volatile(),
+  /** Host tool names ordinary external sessions may call through dsh-bridge; YAML-only, since a page-editable field is writable by every remote connection. */
+  sharedHostTools: Schema.array(Schema.string().pattern(/^[A-Za-z0-9_-]{1,64}$/)).default([]),
   shareSkills: Schema.boolean().default(false).volatile(),
   sharedSkillsDir: Schema.string().pattern(skillDirectory).default('~/.agents/skills/').volatile(),
   progressFeedback: Schema.boolean().default(true).volatile(),

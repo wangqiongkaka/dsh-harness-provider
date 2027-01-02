@@ -91,6 +91,8 @@ dsh --profile web
 
 **原生工具优先**　同一服务的同名原生工具会从桥接目录和搜索结果中移除，不能通过桥接获取参数或调用。同一服务里仅 DSH 提供的工具仍可用。原生调用失败或被拒绝时，不自动改走桥接。`excludedSharedMcpServers` 仍可整项排除服务（兼容含特殊字符和超长服务名）。
 
+**共享 DSH Host 工具**　开启「共享 DSH MCP 工具」后，把工具名列入 Profile `cordis.patch.yml` 中本插件的 `sharedHostTools`，普通外部会话即可通过 `dsh_search_host_tools` 搜索、`dsh_get_host_tool_schema` 取参、`dsh_call_host_tool` 调用这些 DSH 原生工具（例如插件注册的工具）。白名单默认为空，此时桥接不暴露这三个工具；未列出的工具不出现在目录里，也不能调用。调用仍走 DSH 的工具策略和审批，子代理、委派、只读、计划和讨论会话不适用。该项只能在 YAML 中配置，因为设置页可编辑的字段对每个远程连接都可写。
+
 Codex 和 Claude Code（含使用这两种适配器的自定义 Harness）查询当前原生会话，Pi 使用可调用工具清单中的原始名称。全部服务已就绪时同轮内短时间复用清单，临时查询失败或存在待就绪服务时立即重试并沿用当前进程最近一次成功的清单。没有可靠清单时保留 DSH 允许的工具，仍优先使用原生工具。清单不跨进程复用。
 
 **技能发现**　开局系统说明会注入受预算控制的轻量技能目录（含全部技能名与单行说明）。按需搜索时用 `dsh_search_skills({ "query": "日志 排查" })` 按技能名、说明和适用场景进行本地 BM25 检索（支持中英文分词、`+必含词` 与部分命中兜底）。精确名称优先，默认每页 5 项，`limit` 可设为 1 到 20，`offset` 从 0 开始。即使只匹配一个技能，也只返回摘要。
@@ -283,6 +285,7 @@ Claude 原生连接丢失或报告会话已结束时，插件会关闭失效连�
 | 会话 | `harnessConfigs` Harness 启动配置 | 全部未设置 | 按 Harness id（含 `dsh` 和自定义 id）存 `model`、`thinking`、`permission`，在内置 / 自定义 Harness 行内选择。新会话、切换到该 Harness，以及派发默认设置中未设置的项使用它；未设置或已不提供的项用 Harness 默认（权限用上文的初始默认，DSH 原生用宿主默认）。下次新建、切换或派发生效 |
 | 会话 | `idleCloseSeconds` 空闲回收（秒） | 60 | 下一次空闲扫描 |
 | 会话 | `shareMcpTools` 共享 DSH MCP 工具 | 关闭 | 下一轮接入，关闭立即拒绝新调用 |
+| 会话 | `sharedHostTools` 共享的 DSH Host 工具名 | 空（仅 YAML） | 下一轮接入，关闭共享立即拒绝新调用 |
 | 会话 | `shareSkills` 共享 DSH 技能 | 关闭 | 菜单随设置刷新，下一轮接入，关闭立即拒绝新读取 |
 | 会话 | `sharedSkillsDir` 共享技能目录 | `~/.agents/skills/` | 保存后更新 DSH 技能来源，管理插件下次刷新或同步时读取新目录 |
 | 会话 | `progressFeedback` / `progressFeedbackText` 是否向外部 Harness（Codex、Claude Code、Antigravity、Pi、OpenCode）注入中文进展反馈说明，及其文本 | 开 / 内置说明 | 原生进程下次启动 |

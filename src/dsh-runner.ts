@@ -19,7 +19,7 @@ import { modelValue } from './acp-adapter.js';
 import { delegationInstructions, type DelegationBridge } from './delegation.js';
 import { TEAM_HINT, TEAMMATE_REQUEST_PREFIX, teamEnabled } from './team.js';
 import { branchTranscript } from './branch-context.js';
-import { sharedHandler, sharedMcpServers, sharedSkills, sharingFor, sharingInstructions } from './shared-capabilities.js';
+import { sharedHandler, sharedHostTools, sharedMcpServers, sharedSkills, sharingFor, sharingInstructions } from './shared-capabilities.js';
 import { defaultSettings, type SettingsSource } from './settings.js';
 import { workingDirectory, workspaceDirectory } from './working-directory.js';
 import { BackgroundJobs } from './background-jobs.js';
@@ -346,16 +346,17 @@ export class DshRunner {
         return current && current.session === session && current.turnId && current.sharedTurn && !current.ended
           ? { session, signal: current.sharedTurn, turnId: current.turnId } : undefined;
       })) : undefined;
-      const [mcpServers, skills] = sharing && access ? await Promise.all([
+      const [mcpServers, skills, hostTools] = sharing && access ? await Promise.all([
         sharing.shareMcpTools ? sharedMcpServers(this.ctx, agent, this.settings, signal) : [],
         sharing.shareSkills ? sharedSkills(this.ctx, agent, signal) : [],
-      ]) : [[], []];
+        sharing.shareMcpTools ? sharedHostTools(this.ctx, agent, this.settings, signal) : [],
+      ]) : [[], [], []];
       const hints = { ...(managed ? { ...managed, instructions: managed.instructions + carried + linkedNote }
         : discussion ? { discussion, instructions: binding.delegation!.requestHash.startsWith(TEAMMATE_REQUEST_PREFIX)
           ? '当前是只读会话。只分析和提出建议；不能修改文件、执行有副作用的操作或创建子会话。需要授权的操作会请用户逐条批准，被拒绝时换用其他方式继续。'
           : '当前是只读会话。只分析和提出建议；不能修改文件、执行有副作用的操作、创建子会话或请求用户授权。' + carried }
         : delegation ? { environment: { ...process.env, ...access }, instructions: delegationInstructions(this.discussionHarnesses?.()) + carried + linkedNote
-            + (sharing ? sharingInstructions(sharing, mcpServers, skills) : ''), ...(shared ? { sharedMcpServer: shared.server } : {}) }
+            + (sharing ? sharingInstructions(sharing, mcpServers, skills, hostTools) : ''), ...(shared ? { sharedMcpServer: shared.server } : {}) }
         : carried || linkedNote ? { instructions: carried + linkedNote } : {}),
         ...(linked.length ? { additionalDirectories: linked.map(workspace => workspace.path) } : {}),
         ...(binding.model ? { model: binding.model } : {}), ...(binding.thinking ? { thinkingOptionId: binding.thinking } : {}),

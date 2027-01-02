@@ -105,11 +105,12 @@ function skillHint(skills: readonly SharedSkillSummary[]): string {
   return `${partialHeader}\n${lines.join('\n')}`;
 }
 
-export function sharingInstructions(sharing: Sharing, mcpServers: readonly (string | McpServerSummary)[] = [], skills: readonly SharedSkillSummary[] = []): string {
+export function sharingInstructions(sharing: Sharing, mcpServers: readonly (string | McpServerSummary)[] = [], skills: readonly SharedSkillSummary[] = [], hostTools: readonly string[] = []): string {
   return [
     '\n\n[DSH 共享能力]',
     'dsh-bridge 共享能力会随用户设置变化，以当前工具目录为准。若工具延迟加载，先用当前 Harness 的工具搜索查找该服务或完整工具名。不要调用已移除的工具。',
     sharing.shareMcpTools && `优先使用当前 Harness 的原生 MCP。仅在确认原生工具不存在时才通过 dsh-bridge 查找和调用。原生调用失败或被拒绝时，不自动改用桥接。用 dsh_search_mcp_tools 按关键词搜索（工具名和描述常为英文，可用英文短词或中英混搜，如 "pod logs 日志"；可用 server 或 +必含词 限定范围，浏览单个服务时可仅传 server 分页查看），唯一命中已含 inputSchema，无需重复取参。已知完整工具名时，直接用 dsh_get_mcp_tool_schema 单条或用 names 批量获取（按需工具会自动加载）。用 dsh_call_mcp_tool 传入完整工具名 name 和 arguments。调用 load_tools 后重新搜索。${serverHint(mcpServers)}`,
+    hostTools.length > 0 && `当前 DSH 可共享的 Host 工具：${hostTools.join('、')}。当前 Harness 已有同名原生工具时优先用原生的。用 dsh_search_host_tools 按关键词搜索（不传 query 浏览全部），唯一命中已含 inputSchema；已知完整工具名时用 dsh_get_host_tool_schema 取参。用 dsh_call_host_tool 传入完整工具名 name 和 arguments。`,
     sharing.shareSkills && '任务匹配技能或以 /技能名 开头时，优先使用同名原生技能。用 dsh_search_skills 按关键词查找 DSH 技能，只返回摘要。已知技能名时直接用 dsh_load_skill 加载正文。配套文本用 dsh_read_skill_resource 按相对路径读取。命令和脚本仍须通过当前 Harness 的授权工具执行。',
     sharing.shareSkills && skillHint(skills),
     '工具或技能不可用时如实告知，不要读取账号凭据或尝试绕过审批。',
@@ -141,6 +142,14 @@ const mcpSearch = paging.extend({
   query: z.string().trim().min(1).max(512).optional(),
   server: serverFilter.optional(),
 });
+const hostToolName = z.string().min(1).max(64);
+const hostLookup = z.strictObject({ name: hostToolName });
+const hostSchemaLookup = z.strictObject({
+  name: hostToolName.optional(),
+  names: z.array(hostToolName).min(1).max(10).optional(),
+});
+const hostInvoke = hostLookup.extend({ arguments: z.record(z.string(), z.unknown()).optional() });
+const hostSearch = paging.extend({ query: z.string().trim().min(1).max(512).optional() });
 const request = z.object({ jsonrpc: z.literal('2.0'), id: z.union([z.string(), z.number().int()]).nullish(), method: z.string(),
   params: z.record(z.string(), z.unknown()).optional() });
 const entries = [
@@ -150,6 +159,9 @@ const entries = [
   { group: 'shareSkills', name: 'dsh_search_skills', description: `按技能名、说明和适用场景进行 BM25 检索。支持中英文分词、+必含词和部分命中兜底。只返回摘要，默认每页 ${defaultSearchLimit} 项（上限 ${maxSearchLimit}），可用 offset 和 limit 分页。`, schema: skillSearch },
   { group: 'shareSkills', name: 'dsh_load_skill', description: '按名称 name 直接加载指定 DSH 技能的完整指令。', schema: skill },
   { group: 'shareSkills', name: 'dsh_read_skill_resource', description: '读取 DSH 技能本机目录中的资料。path 为相对路径，offset 从第 1 行开始。', schema: resource },
+  { group: 'shareMcpTools', host: true, name: 'dsh_search_host_tools', description: '按工具名、描述和参数进行 BM25 检索 DSH Host 工具（仅含用户列入 sharedHostTools 的工具）。不传 query 时分页浏览全部。', schema: hostSearch },
+  { group: 'shareMcpTools', host: true, name: 'dsh_get_host_tool_schema', description: '按工具名 name 或批量 names（最多 10 个）获取 DSH Host 工具的说明和 inputSchema。', schema: hostSchemaLookup },
+  { group: 'shareMcpTools', host: true, name: 'dsh_call_host_tool', description: '按完整工具名 name 和 arguments 调用 DSH Host 工具。', schema: hostInvoke },
 ] as const;
 
 const message = (text: string, isError = false) => ({ content: [{ type: 'text', text }], ...(isError ? { isError } : {}) });
@@ -158,6 +170,7 @@ const nativeToolDenied = () => message('当前会话未开放该桥接工具：�
 const nativeSkillDenied = () => message('当前会话未开放该桥接技能：当前 Harness 已提供同名原生技能，请直接使用原生技能。', true);
 const excludedServerDenied = () => message('当前会话未开放该服务：该 MCP 服务已在共享设置中排除。', true);
 const toolNotFound = (name: string) => message(`未找到可用的 DSH MCP 工具 "${name}"；请用 dsh_search_mcp_tools 重新搜索，或确认对应按需加载服务已连接。`, true);
+const hostToolNotFound = (name: string) => message(`未找到可共享的 DSH Host 工具 "${name}"；请用 dsh_search_host_tools 重新搜索，或确认它已列入 sharedHostTools。`, true);
 const NATIVE_CACHE_MS = 3_000;
 // Match dsh-mcp-client's publicToolName, including its suffix for lossy names.
 function publicToolName(server: string, tool: string) {
@@ -234,6 +247,19 @@ export async function sharedMcpServers(ctx: Context, agent: Agent, settings: Set
     const tools = await resolveHostTools(ctx, agent, signal);
     try { return sharedMcpServerSummaries(tools.list(), settings().excludedSharedMcpServers ?? []); }
     finally { tools.dispose(); }
+  } catch {
+    return [];
+  }
+}
+
+/** Names of the Host tools an ordinary external session may call: the `sharedHostTools` allowlist intersected with what the Agent's scope admits. */
+export async function sharedHostTools(ctx: Context, agent: Agent, settings: SettingsSource, signal: AbortSignal): Promise<string[]> {
+  try {
+    const tools = await resolveHostTools(ctx, agent, signal);
+    try {
+      const allowed = new Set(settings().sharedHostTools ?? []);
+      return tools.list().filter(tool => allowed.has(tool.name)).map(tool => tool.name);
+    } finally { tools.dispose(); }
   } catch {
     return [];
   }
@@ -479,13 +505,21 @@ export function sharedHandler(ctx: Context, agent: Agent, granted: Sharing, sett
     }
   }
   const enabled = (group: keyof Sharing) => granted[group] && settings()[group];
+  const hostToolNames = () => {
+    const allowed = new Set(settings().sharedHostTools ?? []);
+    return (agent.ctx.get('tools')?.getAll(agent) ?? []).flatMap(tool => allowed.has(tool.name) ? [tool.name] : []);
+  };
   const describeEntry = (entry: (typeof entries)[number]) => {
+    if (entry.name === 'dsh_search_host_tools') {
+      const names = hostToolNames();
+      return names.length ? `${entry.description} 当前 DSH 可共享的 Host 工具：${names.join('、')}。` : entry.description;
+    }
     if (entry.name !== 'dsh_search_mcp_tools') return entry.description;
     const hostTools = agent.ctx.get('tools')?.getAll(agent) ?? [];
     const hint = serverHint(sharedMcpServerSummaries(hostTools, settings().excludedSharedMcpServers ?? []));
     return hint ? `${entry.description} ${hint}` : entry.description;
   };
-  const available = () => entries.filter(entry => enabled(entry.group));
+  const available = () => entries.filter(entry => enabled(entry.group) && (!('host' in entry) || hostToolNames().length > 0));
   return async (input: unknown, disconnected: AbortSignal) => {
     const { id, method, params = {} } = request.parse(input);
     if (id == null) {
@@ -508,7 +542,7 @@ export function sharedHandler(ctx: Context, agent: Agent, granted: Sharing, sett
     const args = entry.schema.safeParse(params.arguments === undefined ? {} : params.arguments);
     if (!args.success || pending.has(id)) return reply(message('工具参数无效或请求编号重复。', true));
     const data = args.data as { name?: string; names?: string[]; query?: string; server?: string; limit?: number; offset?: number; arguments?: Record<string, unknown>; path?: string };
-    if ((entry.name === 'dsh_get_mcp_tool_schema' && Boolean(data.name) === Boolean(data.names))
+    if (((entry.name === 'dsh_get_mcp_tool_schema' || entry.name === 'dsh_get_host_tool_schema') && Boolean(data.name) === Boolean(data.names))
       || (entry.name === 'dsh_search_mcp_tools' && !data.query && !data.server)) {
       return reply(message('工具参数无效或请求编号重复。', true));
     }
@@ -523,7 +557,7 @@ export function sharedHandler(ctx: Context, agent: Agent, granted: Sharing, sett
         }
         if (signal.aborted || !enabled(entry.group)) return reply(denied());
         if (data.name && nativeSkills.has(data.name)) return reply(nativeSkillDenied());
-      } else if (active.session.listNativeMcpTools) {
+      } else if (!('host' in entry) && active.session.listNativeMcpTools) {
         const cacheFresh = active.turnId !== undefined && active.turnId === refreshedTurn && Date.now() - refreshedAt < NATIVE_CACHE_MS;
         if (!cacheFresh) {
           await (refreshing ??= refresh(active.session, active.turnId).catch(() => { refreshedAt = -Infinity; /* Keep the last confirmed inventory. */ })
@@ -537,6 +571,32 @@ export function sharedHandler(ctx: Context, agent: Agent, granted: Sharing, sett
       let tools = await resolveHostTools(ctx, agent, signal);
       try {
         if (!enabled(entry.group) || signal.aborted) return reply(denied());
+        if ('host' in entry) {
+          // The allowlist is the grant: only listed names that the Agent's scope admits are discoverable or callable.
+          const allowed = new Set(settings().sharedHostTools ?? []);
+          const shared = tools.list().filter(tool => allowed.has(tool.name));
+          const find = (name: string | undefined) => shared.find(tool => tool.name === name);
+          if (entry.name === 'dsh_search_host_tools') {
+            const offset = data.offset ?? 0;
+            const limit = data.limit ?? defaultSearchLimit;
+            const result = catalog(shared.map(tool => describeTool(tool, native)), { query: data.query, limit, offset, expandUnique: true });
+            return reply(pagedMessage(result.items, result.total, offset, 'dsh_search_host_tools'));
+          }
+          if (entry.name === 'dsh_get_host_tool_schema') {
+            if (data.names) {
+              const out = data.names.map(name => {
+                const tool = find(name);
+                return (tool && describeTool(tool, native)) ?? { name, error: hostToolNotFound(name).content[0]!.text };
+              });
+              return reply(message(JSON.stringify(out), out.every(item => 'error' in item)));
+            }
+            const tool = find(data.name);
+            return tool ? reply(message(JSON.stringify(describeTool(tool, native)))) : reply(hostToolNotFound(data.name ?? ''));
+          }
+          const tool = find(data.name);
+          if (!tool) return reply(hostToolNotFound(data.name ?? ''));
+          return reply(await mcpResult(ctx, await tools.execute(tool.name, data.arguments ?? {}, 'bridge'), signal));
+        }
         const excluded: string[] = settings().excludedSharedMcpServers ?? [];
         const allowedMcp = (toolOrName: ToolDefinition | string) => {
           const name = typeof toolOrName === 'string' ? toolOrName : toolOrName.name;
