@@ -252,12 +252,19 @@ export async function sharedMcpServers(ctx: Context, agent: Agent, settings: Set
   }
 }
 
-/** Names of the Host tools an ordinary external session may call: the `sharedHostTools` allowlist intersected with what the Agent's scope admits. */
+const EMPTY_NATIVE: NativeTools = new Map();
+
+function hostAllowed(settings: Settings): Set<string> {
+  return new Set(((settings.sharedHostTools ?? []) as readonly string[]).filter(name => !mcpName.safeParse(name).success));
+}
+
+/** Names of the Host tools an ordinary external session may call: the non-MCP `sharedHostTools` allowlist intersected with what the Agent's scope admits. */
 export async function sharedHostTools(ctx: Context, agent: Agent, settings: SettingsSource, signal: AbortSignal): Promise<string[]> {
+  const allowed = hostAllowed(settings());
+  if (!allowed.size) return [];
   try {
     const tools = await resolveHostTools(ctx, agent, signal);
     try {
-      const allowed = new Set(settings().sharedHostTools ?? []);
       return tools.list().filter(tool => allowed.has(tool.name)).map(tool => tool.name);
     } finally { tools.dispose(); }
   } catch {
@@ -505,9 +512,14 @@ export function sharedHandler(ctx: Context, agent: Agent, granted: Sharing, sett
     }
   }
   const enabled = (group: keyof Sharing) => granted[group] && settings()[group];
+  const safeGetAll = () => {
+    try { return agent.ctx.get('tools')?.getAll(agent) ?? []; }
+    catch { return []; }
+  };
   const hostToolNames = () => {
-    const allowed = new Set(settings().sharedHostTools ?? []);
-    return (agent.ctx.get('tools')?.getAll(agent) ?? []).flatMap(tool => allowed.has(tool.name) ? [tool.name] : []);
+    const allowed = hostAllowed(settings());
+    if (!allowed.size) return [];
+    return safeGetAll().flatMap(tool => allowed.has(tool.name) ? [tool.name] : []);
   };
   const describeEntry = (entry: (typeof entries)[number]) => {
     if (entry.name === 'dsh_search_host_tools') {
@@ -515,11 +527,13 @@ export function sharedHandler(ctx: Context, agent: Agent, granted: Sharing, sett
       return names.length ? `${entry.description} 当前 DSH 可共享的 Host 工具：${names.join('、')}。` : entry.description;
     }
     if (entry.name !== 'dsh_search_mcp_tools') return entry.description;
-    const hostTools = agent.ctx.get('tools')?.getAll(agent) ?? [];
-    const hint = serverHint(sharedMcpServerSummaries(hostTools, settings().excludedSharedMcpServers ?? []));
+    const hint = serverHint(sharedMcpServerSummaries(safeGetAll(), settings().excludedSharedMcpServers ?? []));
     return hint ? `${entry.description} ${hint}` : entry.description;
   };
-  const available = () => entries.filter(entry => enabled(entry.group) && (!('host' in entry) || hostToolNames().length > 0));
+  const available = () => {
+    const hasHost = hostAllowed(settings()).size > 0;
+    return entries.filter(entry => enabled(entry.group) && (!('host' in entry) || hasHost));
+  };
   return async (input: unknown, disconnected: AbortSignal) => {
     const { id, method, params = {} } = request.parse(input);
     if (id == null) {
@@ -572,26 +586,27 @@ export function sharedHandler(ctx: Context, agent: Agent, granted: Sharing, sett
       try {
         if (!enabled(entry.group) || signal.aborted) return reply(denied());
         if ('host' in entry) {
-          // The allowlist is the grant: only listed names that the Agent's scope admits are discoverable or callable.
-          const allowed = new Set(settings().sharedHostTools ?? []);
+          // The allowlist is the grant: only listed non-MCP names that the Agent's scope admits are discoverable or callable.
+          const allowed = hostAllowed(settings());
           const shared = tools.list().filter(tool => allowed.has(tool.name));
           const find = (name: string | undefined) => shared.find(tool => tool.name === name);
           if (entry.name === 'dsh_search_host_tools') {
             const offset = data.offset ?? 0;
             const limit = data.limit ?? defaultSearchLimit;
-            const result = catalog(shared.map(tool => describeTool(tool, native)), { query: data.query, limit, offset, expandUnique: true });
+            const result = catalog(shared.map(tool => describeTool(tool, EMPTY_NATIVE)), { query: data.query, limit, offset, expandUnique: true });
             return reply(pagedMessage(result.items, result.total, offset, 'dsh_search_host_tools'));
           }
           if (entry.name === 'dsh_get_host_tool_schema') {
             if (data.names) {
               const out = data.names.map(name => {
                 const tool = find(name);
-                return (tool && describeTool(tool, native)) ?? { name, error: hostToolNotFound(name).content[0]!.text };
+                return (tool && describeTool(tool, EMPTY_NATIVE)) ?? { name, error: hostToolNotFound(name).content[0]!.text };
               });
               return reply(message(JSON.stringify(out), out.every(item => 'error' in item)));
             }
             const tool = find(data.name);
-            return tool ? reply(message(JSON.stringify(describeTool(tool, native)))) : reply(hostToolNotFound(data.name ?? ''));
+            const detail = tool && describeTool(tool, EMPTY_NATIVE);
+            return detail ? reply(message(JSON.stringify(detail))) : reply(hostToolNotFound(data.name ?? ''));
           }
           const tool = find(data.name);
           if (!tool) return reply(hostToolNotFound(data.name ?? ''));

@@ -387,6 +387,7 @@ test('remote pages read and write only the plugin settings namespace through the
   await assert.rejects(h.updateSettings({ops:[{op:'set',path:['sharedSkillsDir'],value:'/tmp/evil'}]}),'nor the shared skills directory');
   await assert.rejects(h.updateSettings({ops:[{op:'set',path:['acpStderr','deep'],value:true}]}));
   await assert.rejects(h.updateSettings({ops:[{op:'set',path:['customHarnesses'],value:[]}]}),'custom Harness launch fields stay YAML-only');
+  await assert.rejects(h.updateSettings({ops:[{op:'set',path:['sharedHostTools'],value:['read']}]}),/不能修改设置项 sharedHostTools/,'Host tool allowlist stays YAML-only');
   assert.equal(mutations.length,2,'rejected keys never reach the settings service');
   present=false;
   assert.equal(await h.readSettings({}),null,'a namespace the Host does not serve reads as null');

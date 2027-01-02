@@ -2894,7 +2894,7 @@ export class HarnessService extends TypertRemoteService {
   async updateSettings(raw: unknown) {
     const { ops, revision } = updateSettingsRequest.parse(raw);
     // State/config directories and executables stay off the page, so a remote page cannot redirect native processes.
-    const bad = ops.find(op => ['root', 'codexCommand', 'codexConfigDir', 'claudeCommand', 'claudeConfigDir', 'sharedSkillsDir', 'customHarnesses'].includes(op.path[0]) || !Object.hasOwn(Config.dict!, op.path[0]));
+    const bad = ops.find(op => ['root', 'codexCommand', 'codexConfigDir', 'claudeCommand', 'claudeConfigDir', 'sharedSkillsDir', 'customHarnesses', 'sharedHostTools'].includes(op.path[0]) || !Object.hasOwn(Config.dict!, op.path[0]));
     if (bad) throw new RemoteError('gateway/bad-request', `不能修改设置项 ${bad.path[0]}`, {});
     const settings = this.ctx.get('settings');
     if (!settings) return null;

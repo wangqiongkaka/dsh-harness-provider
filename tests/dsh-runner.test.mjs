@@ -1242,28 +1242,31 @@ test('普通会话共享 DSH 工具和技能：按会话授权、动态发现、
       assert.equal((await hits()).length, 2);
     }, 'closes');
     assert.equal((await post(opened.at(-1).sharedMcpServer, 'tools/list')).status, 403, '进程自行退出也应撤权');
-    // Host tools: only names listed in sharedHostTools are discoverable or callable, and the Host policy still applies.
+    // Host tools: only non-MCP names listed in sharedHostTools are discoverable or callable, and the Host policy still applies.
     const removeHost = register('infoflow_send_user_message', { users: { type: 'string', required: true }, content: { type: 'string', required: true } }, args => 'sent:' + args.users);
     const removeHidden = register('host_hidden', {}, () => '不应运行');
     const removeDenied = register('host_denied', {}, () => '不应运行');
     ctx.tools.guard(exec => exec.name === 'host_denied' ? '策略拒绝' : undefined);
-    settings.sharedHostTools = ['infoflow_send_user_message', 'host_denied', 'host_missing'];
+    settings.excludedSharedMcpServers = ['demo'];
+    settings.sharedHostTools = ['infoflow_send_user_message', 'host_denied', 'host_missing', 'mcp__demo__masked'];
     calls.length = 0;
     await prompt(async input => {
       const server = input.sharedMcpServer;
       assert.match(input.instructions, /当前 DSH 可共享的 Host 工具：[^\n]*infoflow_send_user_message/);
       assert.match(input.instructions, /当前 DSH 可共享的 Host 工具：[^\n]*host_denied/);
+      assert.doesNotMatch(input.instructions, /当前 DSH 可共享的 Host 工具：[^\n]*mcp__demo__masked/, 'Host 白名单不得暴露 MCP 工具');
       assert.doesNotMatch(input.instructions, /host_hidden/);
       assert.deepEqual(await names(server), ['dsh_call_host_tool', 'dsh_call_mcp_tool', 'dsh_get_host_tool_schema', 'dsh_get_mcp_tool_schema', 'dsh_search_host_tools', 'dsh_search_mcp_tools']);
       assert.match((await rpc(server, 'tools/list')).tools.find(t => t.name === 'dsh_search_host_tools').description, /infoflow_send_user_message/, '搜索工具描述应附带当前可共享的 Host 工具名');
       const hostSearch = async (query, options) => JSON.parse((await call(server, 'dsh_search_host_tools', { query, ...options })).content[0].text);
       assert.deepEqual((await hostSearch('infoflow')).map(t => t.name), ['infoflow_send_user_message']);
-      assert.deepEqual((await hostSearch()).map(t => t.name).sort(), ['host_denied', 'infoflow_send_user_message'], '不传 query 时浏览全部白名单工具');
+      assert.deepEqual((await hostSearch()).map(t => t.name).sort(), ['host_denied', 'infoflow_send_user_message'], '不传 query 时浏览全部白名单工具（不含 MCP 工具）');
       assert.equal((await hostSearch('host_hidden')).some(t => t.name === 'host_hidden'), false, '未列入白名单的工具不出现在搜索结果里');
       const definition = JSON.parse((await call(server, 'dsh_get_host_tool_schema', { name: 'infoflow_send_user_message' })).content[0].text);
       assert.deepEqual(definition.inputSchema.required, ['users', 'content']);
       assert.equal((await call(server, 'dsh_get_host_tool_schema', { name: 'host_hidden' })).isError, true);
       assert.equal((await call(server, 'dsh_get_host_tool_schema', { name: 'host_missing' })).isError, true);
+      assert.equal((await call(server, 'dsh_get_host_tool_schema', { name: 'mcp__demo__masked' })).isError, true, 'MCP 工具不得通过 Host 桥接取参');
       assert.equal((await call(server, 'dsh_get_host_tool_schema', { name: 'infoflow_send_user_message', names: ['host_denied'] })).isError, true, 'name 与 names 不能同时传入');
       assert.equal((await call(server, 'dsh_get_host_tool_schema', {})).isError, true);
       const batch = JSON.parse((await call(server, 'dsh_get_host_tool_schema', { names: ['infoflow_send_user_message', 'host_hidden'] })).content[0].text);
@@ -1272,6 +1275,7 @@ test('普通会话共享 DSH 工具和技能：按会话授权、动态发现、
       const runHost = (name, args) => call(server, 'dsh_call_host_tool', { name, arguments: args });
       assert.equal((await runHost('host_hidden')).isError, true, '未列入白名单的 Host 工具不得调用');
       assert.equal((await runHost('host_missing')).isError, true);
+      assert.equal((await runHost('mcp__demo__masked')).isError, true, 'MCP 工具不得借 Host 桥接绕过排除与去重');
       assert.equal((await runHost('host_denied')).isError, true, '宿主策略拒绝仍然生效');
       assert.equal(calls.length, 0);
       assert.equal((await runHost('infoflow_send_user_message', { users: 'zhangsan' })).isError, true, '缺少必填参数应被工具校验拒绝');
@@ -1281,11 +1285,32 @@ test('普通会话共享 DSH 工具和技能：按会话授权、动态发现、
       assert.equal((await call(server, 'dsh_search_host_tools', { query: 'infoflow' })).isError, true, '关闭共享后立即拒绝');
       settings.shareMcpTools = true;
     });
+    settings.excludedSharedMcpServers = [];
+    // Delayed Host tool registration: allowlisted tools registered after startup tools/list remain discoverable and callable.
+    settings.sharedHostTools = ['late_host_tool'];
+    await prompt(async input => {
+      const server = input.sharedMcpServer;
+      assert.deepEqual(await names(server), ['dsh_call_host_tool', 'dsh_call_mcp_tool', 'dsh_get_host_tool_schema', 'dsh_get_mcp_tool_schema', 'dsh_search_host_tools', 'dsh_search_mcp_tools'], '白名单非空时启动期即暴露 Host 桥接工具');
+      const removeLate = register('late_host_tool', {}, () => 'late-ok');
+      try {
+        assert.deepEqual(JSON.parse((await call(server, 'dsh_search_host_tools', { query: 'late_host_tool' })).content[0].text).map(t => t.name), ['late_host_tool']);
+        assert.deepEqual((await call(server, 'dsh_call_host_tool', { name: 'late_host_tool', arguments: {} })).content, [{ type: 'text', text: 'late-ok' }]);
+      } finally { removeLate(); }
+    });
+    // Empty allowlist short-circuits before resolveHostTools on session open and tools/list.
     settings.sharedHostTools = [];
     removeHost(); removeHidden(); removeDenied();
-    await prompt(async input => {
-      assert.deepEqual(await names(input.sharedMcpServer), ['dsh_call_mcp_tool', 'dsh_get_mcp_tool_schema', 'dsh_search_mcp_tools'], '白名单为空时不暴露 Host 工具桥接');
-    });
+    const origGetAll = ctx.tools.getAll.bind(ctx.tools);
+    let getAllCalls = 0;
+    ctx.tools.getAll = (...args) => { getAllCalls++; return origGetAll(...args); };
+    try {
+      await prompt(async input => {
+        assert.equal(getAllCalls, 1, '白名单为空时打开会话只应为 MCP 服务解析一次宿主工具');
+        getAllCalls = 0;
+        assert.deepEqual(await names(input.sharedMcpServer), ['dsh_call_mcp_tool', 'dsh_get_mcp_tool_schema', 'dsh_search_mcp_tools'], '白名单为空时不暴露 Host 工具桥接');
+        assert.equal(getAllCalls, 1, '白名单为空时 tools/list 只应为 dsh_search_mcp_tools 读取一次工具目录');
+      });
+    } finally { ctx.tools.getAll = origGetAll; }
     settings.shareMcpTools = false;
     await prompt(async input => { assert.equal(input.sharedMcpServer, undefined); assert.doesNotMatch(input.instructions, /dsh_list_/); });
     settings.shareSkills = settings.shareMcpTools = true;
